@@ -4,7 +4,8 @@
 Solana:   Registry, IndexSpec (rule JSON + chosen weights)                     never delegated
 Rollup:   Payer (delegated sponsor)
           TokenBoard pages, IndexState, LevelBoard pages                       ephemeral, never committed
-depthmarkd (Rust): universe -> depth -> selection -> SetWeights (Solana), Reseed + PostPrices (rollup)
+depthmarkd (Rust): universe -> depth -> selection -> SetWeights (Solana), Reseed + PostPrices (rollup); read API
+Worker:   relay for CreateIndex, proxy to the read API, daily note
 Hydra:    UpdateLevel per index, Roll daily
 Consumer: any rollup program, through crates/depthmark-reader
 ```
@@ -78,6 +79,12 @@ Not done: liquidity added in the last 72 hours is not subtracted (no endpoint li
 * Nobody is trusted for levels: they are arithmetic on the board, and `UpdateLevel` takes no signer.
 * The guardian can pause and never unpause; the admin sets roles.
 
+## The Worker
+
+* **Relay.** A creator signs `CreateIndex`; the relayer pays the fee and the rent. The relayer's signature goes on a transaction only if it is exactly that: fee payer the relayer, one `CreateIndex` of this program with one other signer as creator, nothing else but compute budget instructions, no lookup tables (`workers/src/relay.ts`). Three indices an account, counted in D1.
+* **Notes.** Once a day the Worker fetches each index's facts (`GET /v1/index/{id}/week`: every figure already rounded the way it is to be printed), asks a language model for a headline, a body and up to four captions, and rejects the answer if it is not that shape or contains any number that is not in the facts (`workers/src/guard.ts`). It asks once more, then gives up: no note is better than a wrong one. A note lives in KV for 24 hours.
+* **Proxy.** `/api/...` to the service's `/v1/...`, cached five seconds.
+
 ## Budget
 
-At the hackathon key's 500,000 calls a month, one index of 20 constituents costs about 43,000 calls a month for prices (`tokens/multi`, one call a minute for up to 30 tokens) and about 36,000 for depth every two hours (up to 100 trade calls a pass). The service refuses to start on a polling plan over its budget.
+The service plans for prices once a minute for up to 60 tokens (two `tokens/multi` calls: 86,400 a month) and a depth pass of up to 120 calls every two hours (43,200 a month): 129,600 of the hackathon key's 500,000. One index of 20 constituents uses about half of that. `Budget::plan` refuses the plan at startup if the key cannot carry it; the demo plan's 10,000 a month cannot.
