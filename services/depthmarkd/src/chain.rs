@@ -212,7 +212,8 @@ impl Program {
         self.ix(vec![opcode::UPDATE_LEVEL], accounts)
     }
 
-    /// 13 `Roll`.
+    /// 13 `Roll`. A crank sends it; the service only builds it in tests.
+    #[allow(dead_code)]
     pub fn roll(&self, id: u32, pages: &[u8]) -> Instruction {
         let mut accounts = vec![r(self.spec(id)), w(self.state(id)), w(self.level_page(id))];
         accounts.extend(self.boards(pages, false));
@@ -251,7 +252,9 @@ impl Program {
         self.ix(data, accounts)
     }
 
-    /// 15 `CloseState`.
+    /// 15 `CloseState`. Not sent by any loop yet: closing a retired
+    /// index's state is an operator step.
+    #[allow(dead_code)]
     pub fn close_state(&self, reporter: &Pubkey, id: u32, pages: &[u8]) -> Instruction {
         let mut accounts = vec![
             ws(*reporter),

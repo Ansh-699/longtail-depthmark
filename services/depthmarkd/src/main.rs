@@ -4,6 +4,7 @@
 //! depthmarkd snapshot --rule rule.json --fixtures services/depthmarkd/fixtures
 //! depthmarkd snapshot --rule rule.json             # live, needs COINGECKO_API_KEY
 //! depthmarkd audit    --rule rule.json --quotes quotes.json [--fixtures dir]
+//! depthmarkd run                                   # the service; see .env.example
 //! ```
 //! `snapshot` runs one pass of the method and prints the index it gives;
 //! `audit` compares that pass with an aggregator's quotes. `--json` prints
@@ -14,6 +15,7 @@ mod history;
 mod http;
 mod rebalance;
 mod reporter;
+mod run;
 mod snapshot;
 mod source;
 
@@ -85,7 +87,13 @@ async fn main() -> Result<()> {
                 std::process::exit(1);
             }
         }
-        _ => bail!("usage: depthmarkd snapshot|audit --rule <file> [--fixtures <dir>] [--quotes <file>] [--json]"),
+        Some("run") => {
+            let plan = Plan::from_env()?;
+            let budget = Arc::new(Budget::from_env(plan.kind)?);
+            let source = Source::live(Client::new(plan, budget.clone())?, Duration::from_secs(30));
+            run::run(run::Config::from_env()?, http::App::new(source), &budget).await?;
+        }
+        _ => bail!("usage: depthmarkd run | snapshot|audit --rule <file> [--fixtures <dir>] [--quotes <file>] [--json]"),
     }
     Ok(())
 }

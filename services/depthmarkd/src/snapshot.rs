@@ -49,6 +49,12 @@ pub struct TokenRow {
     /// The market cap is the FDV: CoinGecko has no circulating supply.
     pub fdv_as_cap: bool,
     pub sellable_usd: f64,
+    /// The token's price in its deepest counted pool, to check the price
+    /// feed against.
+    pub pool_price_usd: Option<f64>,
+    /// How far its counted pools disagree on the price: the confidence
+    /// the reporter posts with.
+    pub price_spread_bps: Option<u16>,
     pub pools: Vec<PoolRow>,
 }
 
@@ -275,7 +281,20 @@ pub async fn build(
         }
         let depth_pools: Vec<_> = seen_pools.iter().map(|(_, pool)| pool.clone()).collect();
         let sellable = sellable_value(&depth_pools, rule.impact_bps);
+        // Prices of the counted pools, deepest first.
+        let prices: Vec<f64> = sellable
+            .pools
+            .iter()
+            .filter_map(|counted| {
+                let (info, _) = seen_pools
+                    .iter()
+                    .find(|(info, _)| info.address == counted.address)?;
+                cg::pool_price(info, &coin.mint)
+            })
+            .collect();
         rows.push(TokenRow {
+            pool_price_usd: prices.first().copied(),
+            price_spread_bps: crate::reporter::dispersion_bps(&prices),
             mint: coin.mint.clone(),
             symbol: coin.symbol.clone(),
             name: coin.name.clone(),
@@ -579,10 +598,18 @@ mod tests {
         );
         assert!(ddd.sellable_usd < 100.0, "{}", ddd.sellable_usd);
 
+        // Its pools agree on the price, which the reporter posts as a
+        // tight confidence; a token with no counted pool has neither.
+        assert_eq!(
+            (aaa.pool_price_usd, aaa.price_spread_bps),
+            (Some(0.82), Some(0))
+        );
+
         // GGG: a concentrated pool with three sells cannot be measured.
         let ggg = token(&snapshot, "GGG");
         assert_eq!(ggg.pools[0].method, "not counted: too few sells to measure");
         assert_eq!(ggg.sellable_usd, 0.0);
+        assert_eq!((ggg.pool_price_usd, ggg.price_spread_bps), (None, None));
 
         // FFF: its second pool is ten hours old, and it has no market cap,
         // so its FDV stands in.

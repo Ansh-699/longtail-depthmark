@@ -1,0 +1,20 @@
+# Never started in this round: there is no deployed program for it to serve.
+[Unit]
+Description=Depthmark service (depth, weights, price reporter, read API)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/depthmarkd run
+# Names in .env.example; the file itself is not in the repository.
+EnvironmentFile=/etc/depthmark/depthmarkd.env
+User=depthmark
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
