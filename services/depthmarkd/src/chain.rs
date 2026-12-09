@@ -222,6 +222,7 @@ impl Program {
 
     /// 14 `ScheduleCrank`: `kind` from `crank_kind`; `remaining` 0 is
     /// forever.
+    #[allow(clippy::too_many_arguments)]
     pub fn schedule_crank(
         &self,
         reporter: &Pubkey,

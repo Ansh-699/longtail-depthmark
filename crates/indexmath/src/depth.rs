@@ -675,7 +675,7 @@ mod tests {
             sells: sells_into(1_600_000.0, 4),
             ..pool(200_000.0)
         };
-        let value = sellable_value(&[quiet.clone()], 200);
+        let value = sellable_value(std::slice::from_ref(&quiet), 200);
         assert_eq!((value.usd, value.pools.len()), (0.0, 0));
         assert!(value.usd.is_sign_positive(), "zero, not minus zero");
         assert_eq!(

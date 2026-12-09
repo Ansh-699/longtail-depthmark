@@ -35,7 +35,7 @@ use indexmath::rules::Rule;
 use crate::{
     cg,
     chain::{pages_of, read, Program},
-    http::{history_of, level_view, slug, App, IndexView},
+    http::{history_of, level_view, slug, App},
     rebalance::weekly_due,
     reporter::{assign_slots, crank_lagging, cross_checked, plan_posts, Reading},
     snapshot::{self, MULTI},
@@ -252,7 +252,7 @@ pub async fn refresh_chain(config: &Config, app: &App) -> Result<Vec<OnChain>> {
         let name = String::from_utf8_lossy(&spec.name)
             .trim_end_matches('\0')
             .to_string();
-        let view = views.entry(index.id).or_insert_with(IndexView::default);
+        let view = views.entry(index.id).or_default();
         view.id = index.id;
         view.slug = slug(&name, index.id);
         view.name = name;

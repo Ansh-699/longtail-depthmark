@@ -161,7 +161,7 @@ pub fn select(rule: &Rule, candidates: &[Candidate]) -> Selection {
         });
     }
     passed.truncate(usize::from(rule.select.top));
-    passed.sort_by(|a, b| a.1.cmp(&b.1));
+    passed.sort_by_key(|entry| entry.1);
 
     let active = passed.len() >= usize::from(rule.min_constituents());
     let column = |by: By| -> Vec<u16> {

@@ -730,7 +730,7 @@ mod tests {
         // A member stays below the entry floor, down to half of it.
         let rule = Rule::parse(&strict).unwrap();
         let fff = token(&snapshot_, "FFF").mint.clone();
-        let kept = build(&fixtures(), &rule, &[fff.clone()], NOW)
+        let kept = build(&fixtures(), &rule, std::slice::from_ref(&fff), NOW)
             .await
             .unwrap();
         assert!(kept.selection.constituents.iter().any(|c| c.mint == fff));
