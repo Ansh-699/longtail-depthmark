@@ -966,11 +966,14 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
+ "depthmark",
  "feed-kit",
  "indexmath",
+ "rollup-kit",
  "serde",
  "serde_json",
  "tokio",
+ "tracing",
 ]
 
 [[package]]

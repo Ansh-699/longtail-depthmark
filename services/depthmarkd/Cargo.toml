@@ -7,6 +7,10 @@ publish = false
 description = "Depthmark's service: universe, depth, weights, the price reporter, cranks and the read API"
 
 [dependencies]
+# The program crate as a host library: its layouts, opcodes, seeds and
+# price caps are used as they are, so the service cannot drift from it.
+depthmark = { path = "../../programs/depthmark" }
+rollup-kit = { path = "../../../rollup-kit/crates/rollup-kit" }
 feed-kit = { path = "../../../rollup-kit/crates/feed-kit" }
 indexmath = { path = "../../crates/indexmath" }
 anyhow = "1"
@@ -14,3 +18,4 @@ axum = "0.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "sync", "signal", "net"] }
+tracing = "0.1"
