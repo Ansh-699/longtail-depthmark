@@ -107,7 +107,7 @@ describe("the weekly note", () => {
         const next = list[model.asked++];
         if (next instanceof Error) throw next;
         return next;
-      }) as NoteModel & { asked: number };
+      }) as unknown as NoteModel & { asked: number };
       model.asked = 0;
       return model;
     };

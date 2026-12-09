@@ -1,0 +1,22 @@
+{
+  // Never deployed: the ids below are placeholders.
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "depthmark-api",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-09-22",
+  "compatibility_flags": ["nodejs_compat"],
+  // Notes are rewritten every day: they may not be kept longer than 24 hours.
+  "triggers": { "crons": ["0 1 * * *"] },
+  "ai": { "binding": "AI" },
+  "kv_namespaces": [{ "binding": "NOTES", "id": "<kv namespace id>" }],
+  "d1_databases": [{ "binding": "DB", "database_name": "depthmark", "database_id": "<d1 database id>", "migrations_dir": "migrations" }],
+  "vars": {
+    "DEPTHMARK_API_URL": "",
+    "DEPTHMARK_PROGRAM_ID": "",
+    "L1_RPC_URL": "",
+    "PRIVY_APP_ID": "",
+    "PRIVY_VERIFICATION_KEY": ""
+  },
+  "observability": { "enabled": true }
+  // Secrets, set with `wrangler secret put`: RELAYER_KEYPAIR_JSON, SERVICE_TOKEN
+}

@@ -3,8 +3,13 @@
     "target": "ES2022",
     "module": "ESNext",
     "moduleResolution": "Bundler",
-    "lib": ["ES2022", "DOM"],
-    "types": ["node"],
+    "lib": [
+      "ES2022",
+      "DOM"
+    ],
+    "types": [
+      "node"
+    ],
     "strict": true,
     "noUnusedLocals": true,
     "noUnusedParameters": true,
@@ -12,5 +17,10 @@
     "resolveJsonModule": true,
     "noEmit": true
   },
-  "include": ["clients/depthmark/src", "clients/depthmark/test"]
+  "include": [
+    "clients/depthmark/src",
+    "clients/depthmark/test",
+    "workers/src",
+    "workers/test"
+  ]
 }
