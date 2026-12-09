@@ -162,14 +162,15 @@ def main():
             })
             if depth is not None:
                 write(f"trades.{address}.sample.json", tape(mint(i), quote, price, depth, sells))
-        # Thirty daily closes of the token's first pool: a slow drift that
-        # differs by token, newest first.
+        # Thirty daily closes of each pool: a slow drift that differs by
+        # token, newest first.
         candles = []
         for day in range(30):
             close = price * (1 + 0.004 * (i - 5) * (day - 29) / 2 + 0.01 * ((day * (i + 2)) % 5 - 2))
             candles.append([NOW - (29 - day) * DAY - NOW % DAY, close, close * 1.02, close * 0.98, close, 50_000.0])
         candles.reverse()
-        write(f"ohlcv.{addresses[0]}.sample.json", {"data": {"id": "x", "type": "ohlcv_request_response", "attributes": {"ohlcv_list": candles}}})
+        for address in addresses:
+            write(f"ohlcv.{address}.sample.json", {"data": {"id": "x", "type": "ohlcv_request_response", "attributes": {"ohlcv_list": candles}}})
 
     # A coin of the sector that is not on Solana.
     markets.append({"id": "jolt", "symbol": "jjj", "name": "Jolt", "current_price": 2.0, "market_cap": 700e6, "fully_diluted_valuation": 700e6})

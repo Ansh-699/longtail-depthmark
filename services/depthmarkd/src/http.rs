@@ -1,0 +1,647 @@
+//! The read API the web app and the Worker call. Everything it answers
+//! with is held in memory and rebuilt from the chain and from CoinGecko by
+//! the loops in `run`; nothing is stored.
+//!
+//! | Route | Answer |
+//! | --- | --- |
+//! | `GET /v1/indices` | one row an index: level, twin, gap, sellable share |
+//! | `GET /v1/index/{id}` | the whole view: rule, constituents, pools, level |
+//! | `GET /v1/index/{id}/history` | the 30-day backtest |
+//! | `GET /v1/index/{id}/week` | the facts the weekly note is written from |
+//! | `GET /v1/token/{mint}` | one token's exit ratio and pools |
+//! | `POST /v1/preview` | a rule nobody has published yet, run once |
+//! | `GET /status`, `/healthz` | the kit's status endpoints |
+
+use std::{
+    collections::BTreeMap,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, RwLock,
+    },
+};
+
+use axum::{
+    extract::{Path, State},
+    http::StatusCode,
+    routing::{get, post},
+    Json, Router,
+};
+use depthmark::state::{LevelSlot, FLAG_DEGRADED, FLAG_HALTED, LEVEL_SCALE};
+use indexmath::{rules::Rule, weights::level_spread};
+use serde::Serialize;
+use serde_json::{json, Value};
+
+use crate::{
+    cg::{self, ATTRIBUTION},
+    history::{backtest, change, Point},
+    snapshot::{self, Snapshot},
+    source::Source,
+};
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LevelView {
+    pub level: f64,
+    pub cap_level: f64,
+    /// Five-minute average.
+    pub ema: f64,
+    pub conf_bps: u16,
+    pub stale_bps: u16,
+    pub live: u8,
+    pub n: u8,
+    /// `live`, `degraded` or `halted`.
+    pub state: &'static str,
+    pub publish_time: i64,
+    pub updated_at: i64,
+    pub seq: u64,
+}
+
+/// A published level in index points. `None` for a slot never written.
+pub fn level_view(slot: &LevelSlot) -> Option<LevelView> {
+    if slot.index_id == 0 || slot.seq == 0 {
+        return None;
+    }
+    let points = |atoms: u64| atoms as f64 / LEVEL_SCALE as f64;
+    Some(LevelView {
+        level: points(slot.level),
+        cap_level: points(slot.cap_level),
+        ema: points(slot.ema_level),
+        conf_bps: slot.conf_bps,
+        stale_bps: slot.stale_bps,
+        live: slot.live,
+        n: slot.n,
+        state: if slot.flags & FLAG_HALTED != 0 {
+            "halted"
+        } else if slot.flags & FLAG_DEGRADED != 0 {
+            "degraded"
+        } else {
+            "live"
+        },
+        publish_time: slot.publish_time,
+        updated_at: slot.updated_at,
+        seq: slot.seq,
+    })
+}
+
+/// `ai-agents-3` for index 3 named "AI agents".
+pub fn slug(name: &str, id: u32) -> String {
+    let mut out = String::new();
+    for c in name.chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c.to_ascii_lowercase());
+        } else if !out.ends_with('-') && !out.is_empty() {
+            out.push('-');
+        }
+    }
+    format!("{}-{id}", out.trim_end_matches('-'))
+        .trim_start_matches('-')
+        .to_string()
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexView {
+    pub id: u32,
+    pub name: String,
+    pub slug: String,
+    /// `draft`, `active`, `suspended` or `retired`.
+    pub status: &'static str,
+    pub epoch: u32,
+    pub creator: String,
+    /// The IndexSpec account on Solana.
+    pub spec: String,
+    /// The rule exactly as published.
+    pub rule: String,
+    pub rebalanced_at: i64,
+    pub level: Option<LevelView>,
+    /// The latest depth pass.
+    pub snapshot: Option<Snapshot>,
+    pub history: Vec<Point>,
+}
+
+fn round(value: f64, places: i32) -> f64 {
+    let scale = 10f64.powi(places);
+    (value * scale).round() / scale
+}
+
+/// One row of the leaderboard.
+pub fn summary(view: &IndexView) -> Value {
+    let selection = view.snapshot.as_ref().map(|s| &s.selection);
+    json!({
+        "id": view.id,
+        "name": view.name,
+        "slug": view.slug,
+        "status": view.status,
+        "level": view.level.as_ref().map(|l| l.level),
+        "capLevel": view.level.as_ref().map(|l| l.cap_level),
+        "state": view.level.as_ref().map(|l| l.state),
+        // How far the sellable-weighted level is from its twin.
+        "gap": view.level.as_ref().and_then(|l| level_spread(l.level, l.cap_level)),
+        "change7d": change(&view.history, 7),
+        "sellableShare": selection.and_then(|s| s.sellable_share),
+        "activeShare": selection.map(|s| s.active_share),
+        "constituents": selection.map(|s| s.constituents.len()),
+    })
+}
+
+/// The facts the weekly note is written from. Every number a note may
+/// cite is in here, already rounded the way it is to be printed: the
+/// Worker rejects a note that contains any number this does not.
+pub fn week_facts(view: &IndexView) -> Value {
+    let selection = view.snapshot.as_ref().map(|s| &s.selection);
+    let mut by_gap: Vec<Value> = selection
+        .map(|s| {
+            let mut rows: Vec<_> = s.constituents.iter().collect();
+            rows.sort_by_key(|c| -(i32::from(c.w_sell_bps) - i32::from(c.w_cap_bps)).abs());
+            rows.into_iter()
+                .take(5)
+                .map(|c| {
+                    json!({
+                        "symbol": c.symbol,
+                        "sellableWeightPct": round(f64::from(c.w_sell_bps) / 100.0, 2),
+                        "capWeightPct": round(f64::from(c.w_cap_bps) / 100.0, 2),
+                        "exitRatioPct": round(c.exit_ratio * 100.0, 4),
+                        "sellableUsd": round(c.sellable_usd, 0),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    by_gap.truncate(5);
+    let cap_change = (view.history.len() > 7).then(|| {
+        let (last, then) = (
+            view.history[view.history.len() - 1],
+            view.history[view.history.len() - 8],
+        );
+        last.cap_level / then.cap_level - 1.0
+    });
+    json!({
+        "index": view.name,
+        "id": view.id,
+        "status": view.status,
+        "level": view.level.as_ref().map(|l| round(l.level, 2)),
+        "capWeightedLevel": view.level.as_ref().map(|l| round(l.cap_level, 2)),
+        "gapPct": view.level.as_ref().and_then(|l| level_spread(l.level, l.cap_level)).map(|g| round(g * 100.0, 2)),
+        "change7dPct": change(&view.history, 7).map(|c| round(c * 100.0, 2)),
+        "capWeightedChange7dPct": cap_change.map(|c| round(c * 100.0, 2)),
+        "constituents": selection.map(|s| s.constituents.len()),
+        "sellableUsd": selection.map(|s| round(s.sellable_usd, 0)),
+        "marketCapUsd": selection.map(|s| round(s.market_cap_usd, 0)),
+        "sellableSharePct": selection.and_then(|s| s.sellable_share).map(|s| round(s * 100.0, 4)),
+        "activeSharePct": selection.map(|s| round(s.active_share * 100.0, 1)),
+        "impactPct": view.snapshot.as_ref().map(|s| round(f64::from(s.impact_bps) / 100.0, 1)),
+        "largestWeightGaps": by_gap,
+        "leftOut": selection.map(|s| s.dropped.iter().map(|d| json!({"symbol": d.symbol, "reason": d.reason})).collect::<Vec<_>>()),
+        "source": ATTRIBUTION,
+    })
+}
+
+pub struct App {
+    pub indices: RwLock<BTreeMap<u32, IndexView>>,
+    pub source: Source,
+    /// Unix time of the last price post seen on the board.
+    pub last_landed: AtomicU64,
+}
+
+impl App {
+    pub fn new(source: Source) -> Arc<Self> {
+        Arc::new(Self {
+            indices: RwLock::new(BTreeMap::new()),
+            source,
+            last_landed: AtomicU64::new(0),
+        })
+    }
+}
+
+type Refusal = (StatusCode, Json<Value>);
+
+fn refuse(status: StatusCode, message: impl Into<String>) -> Refusal {
+    (status, Json(json!({"error": message.into()})))
+}
+
+fn with_index<T>(app: &App, id: u32, read: impl FnOnce(&IndexView) -> T) -> Result<T, Refusal> {
+    let indices = app.indices.read().expect("index lock");
+    indices
+        .get(&id)
+        .map(read)
+        .ok_or_else(|| refuse(StatusCode::NOT_FOUND, format!("no index {id}")))
+}
+
+/// The backtest of a snapshot's weights over freshly fetched daily closes
+/// of each constituent's deepest counted pool.
+pub async fn history_of(source: &Source, snapshot: &Snapshot) -> anyhow::Result<Vec<Point>> {
+    let mut weights = vec![];
+    let mut closes = std::collections::HashMap::new();
+    for chosen in &snapshot.selection.constituents {
+        let pool = snapshot
+            .tokens
+            .iter()
+            .find(|token| token.mint == chosen.mint)
+            .and_then(|token| {
+                token
+                    .pools
+                    .iter()
+                    .max_by(|a, b| a.sellable_usd.total_cmp(&b.sellable_usd))
+            });
+        let Some(pool) = pool else { return Ok(vec![]) };
+        let path = format!(
+            "onchain/networks/{}/pools/{}/ohlcv/day",
+            cg::NETWORK,
+            pool.address
+        );
+        let document = source
+            .get(
+                &path,
+                &[("aggregate", "1"), ("limit", "30"), ("currency", "usd")],
+            )
+            .await?;
+        closes.insert(chosen.mint.clone(), cg::parse_closes(&document));
+        weights.push((chosen.mint.clone(), chosen.w_sell_bps, chosen.w_cap_bps));
+    }
+    Ok(backtest(&weights, &closes))
+}
+
+async fn preview(
+    State(app): State<Arc<App>>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, Refusal> {
+    let text = match &body["rule"] {
+        Value::String(text) => text.clone(),
+        Value::Object(_) => body["rule"].to_string(),
+        _ => {
+            return Err(refuse(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "rule: a JSON object or its text",
+            ))
+        }
+    };
+    let rule = Rule::parse(&text)
+        .map_err(|error| refuse(StatusCode::UNPROCESSABLE_ENTITY, format!("rule: {error:?}")))?;
+    let unavailable = |error: anyhow::Error| refuse(StatusCode::BAD_GATEWAY, error.to_string());
+    let snapshot = snapshot::build(&app.source, &rule, &[], feed_kit::now_s())
+        .await
+        .map_err(unavailable)?;
+    let history = history_of(&app.source, &snapshot)
+        .await
+        .map_err(unavailable)?;
+    Ok(Json(json!({
+        "canonicalRule": rule.canonical(),
+        "params": {"minN": rule.params().min_n, "topN": rule.params().top_n, "capBps": rule.params().cap_bps, "impactBps": rule.params().impact_bps},
+        "snapshot": snapshot,
+        "history": history,
+        "attribution": ATTRIBUTION,
+    })))
+}
+
+pub fn router(app: Arc<App>) -> Router {
+    let api = Router::new()
+        .route(
+            "/v1/indices",
+            get(|State(app): State<Arc<App>>| async move {
+                let indices = app.indices.read().expect("index lock");
+                Json(json!({"indices": indices.values().map(summary).collect::<Vec<_>>(), "attribution": ATTRIBUTION}))
+            }),
+        )
+        .route(
+            "/v1/index/{id}",
+            get(|State(app): State<Arc<App>>, Path(id): Path<u32>| async move {
+                with_index(&app, id, |view| Json(json!({"index": view, "attribution": ATTRIBUTION})))
+            }),
+        )
+        .route(
+            "/v1/index/{id}/history",
+            get(|State(app): State<Arc<App>>, Path(id): Path<u32>| async move {
+                with_index(&app, id, |view| Json(json!({"id": id, "points": view.history, "kind": "backtest of the current weights", "attribution": ATTRIBUTION})))
+            }),
+        )
+        .route(
+            "/v1/index/{id}/week",
+            get(|State(app): State<Arc<App>>, Path(id): Path<u32>| async move { with_index(&app, id, |view| Json(week_facts(view))) }),
+        )
+        .route(
+            "/v1/token/{mint}",
+            get(|State(app): State<Arc<App>>, Path(mint): Path<String>| async move {
+                let indices = app.indices.read().expect("index lock");
+                let found = indices.values().find_map(|view| {
+                    let snapshot = view.snapshot.as_ref()?;
+                    let token = snapshot.tokens.iter().find(|token| token.mint == mint)?;
+                    Some(json!({"token": token, "impactBps": snapshot.impact_bps, "asOf": snapshot.as_of, "attribution": ATTRIBUTION}))
+                });
+                found.map(Json).ok_or_else(|| refuse(StatusCode::NOT_FOUND, "no index holds that token"))
+            }),
+        )
+        .route("/v1/preview", post(preview))
+        .with_state(app.clone());
+    let status = {
+        let (for_status, for_health) = (app.clone(), app);
+        feed_kit::status::router(
+            move || {
+                let indices = for_status.indices.read().expect("index lock");
+                json!({"indices": indices.len(), "lastLanded": for_status.last_landed.load(Ordering::Relaxed)})
+            },
+            move || Some(for_health.last_landed.load(Ordering::Relaxed)).filter(|at| *at > 0),
+        )
+    };
+    api.merge(status)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::{to_bytes, Body};
+    use axum::http::Request;
+    use std::path::PathBuf;
+    use tower::ServiceExt;
+
+    const NOW: u64 = 1_796_817_600;
+    const RULE: &str = r#"{"v":1,"universe":{"categories":["artificial-intelligence"]},"filter":{"sellable_min":5000,"pool_age_h_min":72},"select":{"by":"sellable","top":20},"weight":{"by":"sellable","cap_bps":2500},"impact_bps":200}"#;
+
+    fn fixtures() -> Source {
+        Source::Dir(PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/fixtures"
+        )))
+    }
+
+    fn slot(flags: u8) -> LevelSlot {
+        LevelSlot {
+            index_id: 3,
+            epoch: 2,
+            level: 1_042_500_000,
+            cap_level: 1_010_000_000,
+            ema_level: 1_040_000_000,
+            publish_time: 900,
+            updated_at: 901,
+            seq: 17,
+            conf_bps: 12,
+            stale_bps: 0,
+            live: 7,
+            n: 7,
+            flags,
+            _pad: [0; 9],
+        }
+    }
+
+    /// Index 3 over the sample sector, with a level and its backtest.
+    async fn app() -> Arc<App> {
+        let app = App::new(fixtures());
+        let snapshot = snapshot::build(&app.source, &Rule::parse(RULE).unwrap(), &[], NOW)
+            .await
+            .unwrap();
+        let history = history_of(&app.source, &snapshot).await.unwrap();
+        assert_eq!(history.len(), 30);
+        let view = IndexView {
+            id: 3,
+            name: "AI agents".into(),
+            slug: slug("AI agents", 3),
+            status: "active",
+            epoch: 2,
+            rule: RULE.into(),
+            level: level_view(&slot(0)),
+            snapshot: Some(snapshot),
+            history,
+            ..IndexView::default()
+        };
+        app.indices.write().unwrap().insert(3, view);
+        app
+    }
+
+    async fn call(app: &Arc<App>, request: Request<Body>) -> (StatusCode, Value) {
+        let response = router(app.clone()).oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), 1 << 22).await.unwrap();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    }
+
+    async fn get_(app: &Arc<App>, path: &str) -> (StatusCode, Value) {
+        call(app, Request::get(path).body(Body::empty()).unwrap()).await
+    }
+
+    #[test]
+    fn a_level_is_shown_in_index_points_with_its_state() {
+        let view = level_view(&slot(0)).unwrap();
+        assert_eq!(
+            (view.level, view.cap_level, view.ema, view.state),
+            (1_042.5, 1_010.0, 1_040.0, "live")
+        );
+        assert_eq!(level_view(&slot(FLAG_DEGRADED)).unwrap().state, "degraded");
+        assert_eq!(
+            level_view(&slot(FLAG_DEGRADED | FLAG_HALTED))
+                .unwrap()
+                .state,
+            "halted"
+        );
+        // A slot never written has no level.
+        assert_eq!(level_view(&LevelSlot::default()), None);
+        assert_eq!(level_view(&LevelSlot { seq: 0, ..slot(0) }), None);
+    }
+
+    #[test]
+    fn slugs_are_url_safe() {
+        assert_eq!(slug("AI agents", 3), "ai-agents-3");
+        assert_eq!(
+            slug("  Solana   Meme / Coins!! ", 12),
+            "solana-meme-coins-12"
+        );
+        assert_eq!(slug("xStocks", 1), "xstocks-1");
+        assert_eq!(slug("???", 9), "9");
+    }
+
+    #[tokio::test]
+    async fn the_leaderboard_and_the_index_page_read_the_same_view() {
+        let app = app().await;
+        let (status, list) = get_(&app, "/v1/indices").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(list["attribution"], "Powered by CoinGecko");
+        let row = &list["indices"][0];
+        assert_eq!(
+            (
+                row["id"].as_u64(),
+                row["slug"].as_str(),
+                row["constituents"].as_u64()
+            ),
+            (Some(3), Some("ai-agents-3"), Some(7))
+        );
+        assert_eq!(row["level"], 1_042.5);
+        // 1042.5 against a twin at 1010: +3.2%.
+        assert!((row["gap"].as_f64().unwrap() - (1_042.5 / 1_010.0 - 1.0)).abs() < 1e-12);
+        assert!(row["sellableShare"].as_f64().unwrap() < 0.000_2);
+        assert!(row["change7d"].is_number());
+
+        let (status, one) = get_(&app, "/v1/index/3").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(one["index"]["rule"], RULE);
+        assert_eq!(
+            one["index"]["snapshot"]["selection"]["constituents"]
+                .as_array()
+                .unwrap()
+                .len(),
+            7
+        );
+        assert_eq!(one["index"]["level"]["state"], "live");
+        assert_eq!(one["attribution"], "Powered by CoinGecko");
+
+        let (_, history) = get_(&app, "/v1/index/3/history").await;
+        assert_eq!(history["points"].as_array().unwrap().len(), 30);
+        assert_eq!(history["points"][0]["level"], 1_000.0);
+
+        // Unknown ids and malformed ones are refused, not answered empty.
+        assert_eq!(get_(&app, "/v1/index/4").await.0, StatusCode::NOT_FOUND);
+        assert_eq!(
+            get_(&app, "/v1/index/4/week").await.0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(get_(&app, "/v1/index/abc").await.0, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn a_token_card_and_the_weeks_facts() {
+        let app = app().await;
+        let mint = {
+            let indices = app.indices.read().unwrap();
+            indices[&3]
+                .snapshot
+                .as_ref()
+                .unwrap()
+                .tokens
+                .iter()
+                .find(|t| t.symbol == "HHH")
+                .unwrap()
+                .mint
+                .clone()
+        };
+        let (status, card) = get_(&app, &format!("/v1/token/{mint}")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(card["token"]["symbol"], "HHH");
+        assert_eq!(card["impactBps"], 200);
+        assert_eq!(
+            get_(&app, "/v1/token/nobody").await.0,
+            StatusCode::NOT_FOUND
+        );
+
+        let (status, facts) = get_(&app, "/v1/index/3/week").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(facts["index"], "AI agents");
+        assert_eq!(facts["level"], 1_042.5);
+        assert_eq!(facts["capWeightedLevel"], 1_010.0);
+        assert_eq!(facts["gapPct"], 3.22);
+        assert_eq!(facts["constituents"], 7);
+        assert_eq!(facts["marketCapUsd"], 874_000_000.0);
+        assert_eq!(facts["impactPct"], 2.0);
+        assert_eq!(facts["source"], "Powered by CoinGecko");
+        let gaps = facts["largestWeightGaps"].as_array().unwrap();
+        assert_eq!(gaps.len(), 5);
+        // The widest gap first: CCC holds 25% by cap and about 15% by
+        // sellable value, a wider gap than HHH's.
+        assert_eq!(gaps[0]["symbol"], "CCC");
+        assert_eq!(facts["leftOut"].as_array().unwrap().len(), 2);
+        // Rounded the way a note prints them.
+        assert_eq!(gaps[0]["capWeightPct"], 25.0);
+        let printed = gaps[0]["sellableWeightPct"].to_string();
+        assert!(
+            printed
+                .split('.')
+                .nth(1)
+                .is_none_or(|decimals| decimals.len() <= 2),
+            "{printed}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_preview_runs_a_rule_nobody_published() {
+        let app = app().await;
+        let post_ = |body: Value| {
+            Request::post("/v1/preview")
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap()
+        };
+        // As text or as an object, with keys in any order.
+        let spaced = RULE.replace(",", ", ");
+        for rule in [
+            json!(RULE),
+            serde_json::from_str::<Value>(RULE).unwrap(),
+            json!(spaced),
+        ] {
+            let (status, preview) = call(&app, post_(json!({"rule": rule}))).await;
+            assert_eq!(status, StatusCode::OK, "{preview}");
+            assert_eq!(preview["canonicalRule"], RULE);
+            assert_eq!(
+                preview["params"],
+                json!({"minN": 5, "topN": 20, "capBps": 2500, "impactBps": 200})
+            );
+            assert_eq!(
+                preview["snapshot"]["selection"]["constituents"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                7
+            );
+            assert_eq!(preview["history"].as_array().unwrap().len(), 30);
+            assert_eq!(preview["attribution"], "Powered by CoinGecko");
+        }
+        // A rule outside its bounds, and something that is not a rule.
+        let (status, refusal) = call(
+            &app,
+            post_(json!({"rule": RULE.replace("\"impact_bps\":200", "\"impact_bps\":900")})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(
+            refusal["error"].as_str().unwrap().contains("Impact"),
+            "{refusal}"
+        );
+        assert_eq!(
+            call(&app, post_(json!({"rule": 7}))).await.0,
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        assert_eq!(
+            call(&app, post_(json!({}))).await.0,
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        // A sector the source cannot answer for is the source's failure.
+        let missing = RULE.replace("artificial-intelligence", "no-such-category");
+        assert_eq!(
+            call(&app, post_(json!({"rule": missing}))).await.0,
+            StatusCode::BAD_GATEWAY
+        );
+    }
+
+    #[tokio::test]
+    async fn health_follows_the_last_landed_post() {
+        let app = app().await;
+        // Just started, nothing landed yet: healthy for the first 30 s.
+        assert_eq!(
+            router(app.clone())
+                .oneshot(Request::get("/healthz").body(Body::empty()).unwrap())
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        app.last_landed
+            .store(feed_kit::now_s() - 31, Ordering::Relaxed);
+        assert_eq!(
+            router(app.clone())
+                .oneshot(Request::get("/healthz").body(Body::empty()).unwrap())
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        app.last_landed.store(feed_kit::now_s(), Ordering::Relaxed);
+        assert_eq!(
+            router(app.clone())
+                .oneshot(Request::get("/healthz").body(Body::empty()).unwrap())
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        let (_, status) = get_(&app, "/status").await;
+        assert_eq!(status["indices"], 1);
+    }
+}

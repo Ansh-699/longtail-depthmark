@@ -11,6 +11,7 @@
 mod cg;
 mod chain;
 mod history;
+mod http;
 mod rebalance;
 mod reporter;
 mod snapshot;
