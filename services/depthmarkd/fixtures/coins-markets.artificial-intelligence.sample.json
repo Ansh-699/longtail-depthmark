@@ -1,0 +1,100 @@
+[
+ {
+  "id": "jolt",
+  "symbol": "jjj",
+  "name": "Jolt",
+  "current_price": 2.0,
+  "market_cap": 700000000.0,
+  "fully_diluted_valuation": 700000000.0
+ },
+ {
+  "id": "alpha-agents",
+  "symbol": "aaa",
+  "name": "Alpha Agents",
+  "current_price": 0.82,
+  "market_cap": 400000000.0,
+  "fully_diluted_valuation": 900000000.0,
+  "total_volume": 1000000.0,
+  "last_updated": "2026-12-09T11:59:00Z"
+ },
+ {
+  "id": "beta-brain",
+  "symbol": "bbb",
+  "name": "Beta Brain",
+  "current_price": 3.1,
+  "market_cap": 250000000.0,
+  "fully_diluted_valuation": 250000000.0,
+  "total_volume": 1000000.0,
+  "last_updated": "2026-12-09T11:59:00Z"
+ },
+ {
+  "id": "cortex-coin",
+  "symbol": "ccc",
+  "name": "Cortex Coin",
+  "current_price": 0.0421,
+  "market_cap": 120000000.0,
+  "fully_diluted_valuation": 400000000.0,
+  "total_volume": 1000000.0,
+  "last_updated": "2026-12-09T11:59:00Z"
+ },
+ {
+  "id": "deep-dream",
+  "symbol": "ddd",
+  "name": "Deep Dream",
+  "current_price": 0.0077,
+  "market_cap": 80000000.0,
+  "fully_diluted_valuation": 80000000.0,
+  "total_volume": 1000000.0,
+  "last_updated": "2026-12-09T11:59:00Z"
+ },
+ {
+  "id": "echo-engine",
+  "symbol": "eee",
+  "name": "Echo Engine",
+  "current_price": 1.47,
+  "market_cap": 60000000.0,
+  "fully_diluted_valuation": 61000000.0,
+  "total_volume": 1000000.0,
+  "last_updated": "2026-12-09T11:59:00Z"
+ },
+ {
+  "id": "ghost-graph",
+  "symbol": "ggg",
+  "name": "Ghost Graph",
+  "current_price": 0.19,
+  "market_cap": 15000000.0,
+  "fully_diluted_valuation": 40000000.0,
+  "total_volume": 1000000.0,
+  "last_updated": "2026-12-09T11:59:00Z"
+ },
+ {
+  "id": "hive-hand",
+  "symbol": "hhh",
+  "name": "Hive Hand",
+  "current_price": 0.064,
+  "market_cap": 9000000.0,
+  "fully_diluted_valuation": 9000000.0,
+  "total_volume": 1000000.0,
+  "last_updated": "2026-12-09T11:59:00Z"
+ },
+ {
+  "id": "iris",
+  "symbol": "iii",
+  "name": "Iris",
+  "current_price": 0.0052,
+  "market_cap": 5000000.0,
+  "fully_diluted_valuation": 12000000.0,
+  "total_volume": 1000000.0,
+  "last_updated": "2026-12-09T11:59:00Z"
+ },
+ {
+  "id": "fathom",
+  "symbol": "fff",
+  "name": "Fathom",
+  "current_price": 0.0003,
+  "market_cap": null,
+  "fully_diluted_valuation": 30000000.0,
+  "total_volume": 1000000.0,
+  "last_updated": "2026-12-09T11:59:00Z"
+ }
+]

@@ -1,0 +1,82 @@
+[
+ {
+  "id": "alpha-agents",
+  "symbol": "aaa",
+  "name": "Alpha Agents",
+  "platforms": {
+   "solana": "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi"
+  }
+ },
+ {
+  "id": "beta-brain",
+  "symbol": "bbb",
+  "name": "Beta Brain",
+  "platforms": {
+   "solana": "8qbHbw2BbbTHBW1sbeqakYXVKRQM8Ne7pLK7m6CVfeR"
+  }
+ },
+ {
+  "id": "cortex-coin",
+  "symbol": "ccc",
+  "name": "Cortex Coin",
+  "platforms": {
+   "solana": "CktRuQ2mttgRGkXJtyksdKHjUdc2C4TgDzyB98oEzy8"
+  }
+ },
+ {
+  "id": "deep-dream",
+  "symbol": "ddd",
+  "name": "Deep Dream",
+  "platforms": {
+   "solana": "GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq"
+  }
+ },
+ {
+  "id": "echo-engine",
+  "symbol": "eee",
+  "name": "Echo Engine",
+  "platforms": {
+   "solana": "LbUiWL3xVV8hTFYBVdbTNrpDo41NKS6o3LHHuDzjfcY"
+  }
+ },
+ {
+  "id": "fathom",
+  "symbol": "fff",
+  "name": "Fathom",
+  "platforms": {
+   "solana": "QWmroo4YnnMqYW3cnxWkFdaTxGD3P7vMSzwMHGbUzwF"
+  }
+ },
+ {
+  "id": "ghost-graph",
+  "symbol": "ggg",
+  "name": "Ghost Graph",
+  "platforms": {
+   "solana": "US517G5965aydkZ46HS38QLi7UQiSojurfbQfKCELFx"
+  }
+ },
+ {
+  "id": "hive-hand",
+  "symbol": "hhh",
+  "name": "Hive Hand",
+  "platforms": {
+   "solana": "YMN9Qj5jPNp7j14VPcML1B6xGgcPWVZUGLFU3Mnyfaf"
+  }
+ },
+ {
+  "id": "iris",
+  "symbol": "iii",
+  "name": "Iris",
+  "platforms": {
+   "solana": "cGfHiC6Kgg3FpFZvgwGcswsCRtp4aBP2fzuXRQPizuN"
+  }
+ },
+ {
+  "id": "jolt",
+  "symbol": "jjj",
+  "name": "Jolt",
+  "platforms": {
+   "ethereum": "0x00000000000000000000000000000000000000aa"
+  }
+ }
+]

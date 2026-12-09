@@ -1,0 +1,306 @@
+{
+ "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi": [
+  {
+   "inputMint": "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi",
+   "outputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+   "swapMode": "ExactIn",
+   "inAmount": "10753213744",
+   "outAmount": "8800000000",
+   "priceImpactPct": "0.002000",
+   "slippageBps": 50
+  },
+  {
+   "inputMint": "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi",
+   "outputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+   "swapMode": "ExactIn",
+   "inAmount": "26964088736",
+   "outAmount": "22000000000",
+   "priceImpactPct": "0.005000",
+   "slippageBps": 50
+  },
+  {
+   "inputMint": "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi",
+   "outputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+   "swapMode": "ExactIn",
+   "inAmount": "109507217521",
+   "outAmount": "88000000000",
+   "priceImpactPct": "0.020000",
+   "slippageBps": 50
+  },
+  {
+   "inputMint": "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi",
+   "outputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+   "swapMode": "ExactIn",
+   "inAmount": "282413350449",
+   "outAmount": "220000000000",
+   "priceImpactPct": "0.050000",
+   "slippageBps": 50
+  }
+ ],
+ "8qbHbw2BbbTHBW1sbeqakYXVKRQM8Ne7pLK7m6CVfeR": [
+  {
+   "inputMint": "8qbHbw2BbbTHBW1sbeqakYXVKRQM8Ne7pLK7m6CVfeR",
+   "outputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+   "swapMode": "ExactIn",
+   "inAmount": "775745038",
+   "outAmount": "2400000000",
+   "priceImpactPct": "0.002000",
+   "slippageBps": 50
+  },
+  {
+   "inputMint": "8qbHbw2BbbTHBW1sbeqakYXVKRQM8Ne7pLK7m6CVfeR",
+   "outputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+   "swapMode": "ExactIn",
+   "inAmount": "1945209920",
+   "outAmount": "6000000000",
+   "priceImpactPct": "0.005000",
+   "slippageBps": 50
+  },
+  {
+   "inputMint": "8qbHbw2BbbTHBW1sbeqakYXVKRQM8Ne7pLK7m6CVfeR",
+   "outputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+   "swapMode": "ExactIn",
+   "inAmount": "7899934167",
+   "outAmount": "24000000000",
+   "priceImpactPct": "0.020000",
+   "slippageBps": 50
+  },
+  {
+   "inputMint": "8qbHbw2BbbTHBW1sbeqakYXVKRQM8Ne7pLK7m6CVfeR",
+   "outputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+   "swapMode": "ExactIn",
+   "inAmount": "20373514431",
+   "outAmount": "60000000000",
+   "priceImpactPct": "0.050000",
+   "slippageBps": 50
+  }
+ ],
+ "CktRuQ2mttgRGkXJtyksdKHjUdc2C4TgDzyB98oEzy8": [
+  {
+   "inputMint": "CktRuQ2mttgRGkXJtyksdKHjUdc2C4TgDzyB98oEzy8",
+   "outputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+   "swapMode": "ExactIn",
+   "inAmount": "42841026470",
+   "outAmount": "1800000000",
+   "priceImpactPct": "0.002000",
+   "slippageBps": 50
+  },
+  {
+   "inputMint": "CktRuQ2mttgRGkXJtyksdKHjUdc2C4TgDzyB98oEzy8",
+   "outputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+   "swapMode": "ExactIn",
+   "inAmount": "107425488487",
+   "outAmount": "4500000000",
+   "priceImpactPct": "0.005000",
+   "slippageBps": 50
+  },
+  {
+   "inputMint": "CktRuQ2mttgRGkXJtyksdKHjUdc2C4TgDzyB98oEzy8",
+   "outputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+   "swapMode": "ExactIn",
+   "inAmount": "436279024674",
+   "outAmount": "18000000000",
+   "priceImpactPct": "0.020000",
+   "slippageBps": 50
+  },
+  {
+   "inputMint": "CktRuQ2mttgRGkXJtyksdKHjUdc2C4TgDzyB98oEzy8",
+   "outputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+   "swapMode": "ExactIn",
+   "inAmount": "1125140642580",
+   "outAmount": "45000000000",
+   "priceImpactPct": "0.050000",
+   "slippageBps": 50
+  }
+ ],
+ "GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq": [
+  {
+   "inputMint": "GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq",
+   "outputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+   "swapMode": "ExactIn",
+   "inAmount": "1561564687",
+   "outAmount": "12000000",
+   "priceImpactPct": "0.002000",
+   "slippageBps": 50
+  },
+  {
+   "inputMint": "GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq",
+   "outputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+   "swapMode": "ExactIn",
+   "inAmount": "3915682307",
+   "outAmount": "30000000",
+   "priceImpactPct": "0.005000",
+   "slippageBps": 50
+  },
+  {
+   "inputMint": "GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq",
+   "outputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+   "swapMode": "ExactIn",
+   "inAmount": "15902464882",
+   "outAmount": "120000000",
+   "priceImpactPct": "0.020000",
+   "slippageBps": 50
+  },
+  {
+   "inputMint": "GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq",
+   "outputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+   "swapMode": "ExactIn",
+   "inAmount": "41011619958",
+   "outAmount": "300000000",
+   "priceImpactPct": "0.050000",
+   "slippageBps": 50
+  }
+ ],
+ "LbUiWL3xVV8hTFYBVdbTNrpDo41NKS6o3LHHuDzjfcY": [
+  {
+   "inputMint": "LbUiWL3xVV8hTFYBVdbTNrpDo41NKS6o3LHHuDzjfcY",
+   "outputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+   "swapMode": "ExactIn",
+   "inAmount": "817962455",
+   "outAmount": "1200000000",
+   "priceImpactPct": "0.002000",
+   "slippageBps": 50
+  },
+  {
+   "inputMint": "LbUiWL3xVV8hTFYBVdbTNrpDo41NKS6o3LHHuDzjfcY",
+   "outputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+   "swapMode": "ExactIn",
+   "inAmount": "2051071684",
+   "outAmount": "3000000000",
+   "priceImpactPct": "0.005000",
+   "slippageBps": 50
+  },
+  {
+   "inputMint": "LbUiWL3xVV8hTFYBVdbTNrpDo41NKS6o3LHHuDzjfcY",
+   "outputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+   "swapMode": "ExactIn",
+   "inAmount": "8329862557",
+   "outAmount": "12000000000",
+   "priceImpactPct": "0.020000",
+   "slippageBps": 50
+  },
+  {
+   "inputMint": "LbUiWL3xVV8hTFYBVdbTNrpDo41NKS6o3LHHuDzjfcY",
+   "outputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+   "swapMode": "ExactIn",
+   "inAmount": "21482277121",
+   "outAmount": "30000000000",
+   "priceImpactPct": "0.050000",
+   "slippageBps": 50
+  }
+ ],
+ "QWmroo4YnnMqYW3cnxWkFdaTxGD3P7vMSzwMHGbUzwF": [
+  {
+   "inputMint": "QWmroo4YnnMqYW3cnxWkFdaTxGD3P7vMSzwMHGbUzwF",
+   "outputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+   "swapMode": "ExactIn",
+   "inAmount": "3674014696058",
+   "outAmount": "1100000000",
+   "priceImpactPct": "0.002000",
+   "slippageBps": 50
+  },
+  {
+   "inputMint": "QWmroo4YnnMqYW3cnxWkFdaTxGD3P7vMSzwMHGbUzwF",
+   "outputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+   "swapMode": "ExactIn",
+   "inAmount": "9212730318257",
+   "outAmount": "2750000000",
+   "priceImpactPct": "0.005000",
+   "slippageBps": 50
+  },
+  {
+   "inputMint": "QWmroo4YnnMqYW3cnxWkFdaTxGD3P7vMSzwMHGbUzwF",
+   "outputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+   "swapMode": "ExactIn",
+   "inAmount": "37414965986394",
+   "outAmount": "11000000000",
+   "priceImpactPct": "0.020000",
+   "slippageBps": 50
+  },
+  {
+   "inputMint": "QWmroo4YnnMqYW3cnxWkFdaTxGD3P7vMSzwMHGbUzwF",
+   "outputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+   "swapMode": "ExactIn",
+   "inAmount": "96491228070175",
+   "outAmount": "27500000000",
+   "priceImpactPct": "0.050000",
+   "slippageBps": 50
+  }
+ ],
+ "YMN9Qj5jPNp7j14VPcML1B6xGgcPWVZUGLFU3Mnyfaf": [
+  {
+   "inputMint": "YMN9Qj5jPNp7j14VPcML1B6xGgcPWVZUGLFU3Mnyfaf",
+   "outputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+   "swapMode": "ExactIn",
+   "inAmount": "21918837675",
+   "outAmount": "1400000000",
+   "priceImpactPct": "0.002000",
+   "slippageBps": 50
+  },
+  {
+   "inputMint": "YMN9Qj5jPNp7j14VPcML1B6xGgcPWVZUGLFU3Mnyfaf",
+   "outputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+   "swapMode": "ExactIn",
+   "inAmount": "54962311557",
+   "outAmount": "3500000000",
+   "priceImpactPct": "0.005000",
+   "slippageBps": 50
+  },
+  {
+   "inputMint": "YMN9Qj5jPNp7j14VPcML1B6xGgcPWVZUGLFU3Mnyfaf",
+   "outputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+   "swapMode": "ExactIn",
+   "inAmount": "223214285714",
+   "outAmount": "14000000000",
+   "priceImpactPct": "0.020000",
+   "slippageBps": 50
+  },
+  {
+   "inputMint": "YMN9Qj5jPNp7j14VPcML1B6xGgcPWVZUGLFU3Mnyfaf",
+   "outputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+   "swapMode": "ExactIn",
+   "inAmount": "575657894736",
+   "outAmount": "35000000000",
+   "priceImpactPct": "0.050000",
+   "slippageBps": 50
+  }
+ ],
+ "cGfHiC6Kgg3FpFZvgwGcswsCRtp4aBP2fzuXRQPizuN": [
+  {
+   "inputMint": "cGfHiC6Kgg3FpFZvgwGcswsCRtp4aBP2fzuXRQPizuN",
+   "outputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+   "swapMode": "ExactIn",
+   "inAmount": "200400801603",
+   "outAmount": "1040000000",
+   "priceImpactPct": "0.002000",
+   "slippageBps": 50
+  },
+  {
+   "inputMint": "cGfHiC6Kgg3FpFZvgwGcswsCRtp4aBP2fzuXRQPizuN",
+   "outputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+   "swapMode": "ExactIn",
+   "inAmount": "502512562814",
+   "outAmount": "2600000000",
+   "priceImpactPct": "0.005000",
+   "slippageBps": 50
+  },
+  {
+   "inputMint": "cGfHiC6Kgg3FpFZvgwGcswsCRtp4aBP2fzuXRQPizuN",
+   "outputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+   "swapMode": "ExactIn",
+   "inAmount": "2040816326530",
+   "outAmount": "10400000000",
+   "priceImpactPct": "0.020000",
+   "slippageBps": 50
+  },
+  {
+   "inputMint": "cGfHiC6Kgg3FpFZvgwGcswsCRtp4aBP2fzuXRQPizuN",
+   "outputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+   "swapMode": "ExactIn",
+   "inAmount": "5263157894736",
+   "outAmount": "26000000000",
+   "priceImpactPct": "0.050000",
+   "slippageBps": 50
+  }
+ ]
+}
