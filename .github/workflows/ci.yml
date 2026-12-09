@@ -1,0 +1,94 @@
+name: depthmark
+
+on:
+  workflow_dispatch:
+  push:
+  pull_request:
+
+# This workflow has never run: the repository has no remote. It also needs
+# rollup-kit checked out next to this repository (the crates depend on it by
+# path until that becomes a pinned git revision).
+jobs:
+  rust:
+    runs-on: ubuntu-24.04
+    env:
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: depthmark
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/rollup-kit
+          path: rollup-kit
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          components: rustfmt, clippy
+
+      - name: Install the pinned Agave toolchain
+        working-directory: depthmark
+        run: |
+          source toolchain/runtime.env
+          sh -c "$(curl --fail --location --proto '=https' --tlsv1.2 "https://release.anza.xyz/v${AGAVE_VERSION}/install")"
+          echo "$HOME/.local/share/solana/install/active_release/bin" >> "$GITHUB_PATH"
+
+      - name: Secret scan
+        working-directory: depthmark
+        run: bash scripts/secret-scan.sh
+
+      - name: Format
+        working-directory: depthmark
+        run: cargo fmt --all --check
+
+      - name: Host tests
+        working-directory: depthmark
+        run: |
+          cargo test -p indexmath
+          cargo test -p depthmarkd
+
+      - name: Build both programs for SBF
+        working-directory: depthmark
+        run: |
+          cargo build-sbf --manifest-path programs/depthmark/Cargo.toml --features bpf-entrypoint --sbf-out-dir target/deploy
+          cargo build-sbf --manifest-path programs/consumer/Cargo.toml --features bpf-entrypoint --sbf-out-dir target/deploy
+
+      # The real delegation program is not fetched here, so the two tests
+      # that need it print a notice and pass; the mock runs the same checks.
+      # abi_fixtures fails when clients/depthmark/fixtures is stale.
+      - name: LiteSVM tests against the built programs
+        working-directory: depthmark
+        run: cargo test -p depthmark --features runtime-tests
+
+      - name: The snapshot and the audit on the sample sector
+        working-directory: depthmark
+        run: |
+          F=services/depthmarkd/fixtures
+          cargo run -q -p depthmarkd -- snapshot --rule $F/rule.sample.json --fixtures $F
+          cargo run -q -p depthmarkd -- audit --rule $F/rule.sample.json --fixtures $F --quotes $F/jupiter-quotes.sample.json
+
+  typescript:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: depthmark
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/rollup-kit
+          path: rollup-kit
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: depthmark/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      # rollup-kit-web is consumed as built files.
+      - run: pnpm install --frozen-lockfile
+        working-directory: rollup-kit
+      - run: pnpm install --frozen-lockfile
+        working-directory: depthmark
+      - run: pnpm typecheck && pnpm test
+        working-directory: depthmark
+      - name: The scripts as dry runs
+        working-directory: depthmark
+        run: pnpm build:client && node scripts/init.mjs && node scripts/devnet-e2e.mjs

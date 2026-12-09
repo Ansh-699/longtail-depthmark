@@ -1,0 +1,5 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "noEmit": false, "outDir": "clients/depthmark/dist", "rootDir": "clients/depthmark/src", "declaration": true, "jsx": "preserve" },
+  "include": ["clients/depthmark/src"]
+}
