@@ -91,7 +91,8 @@ async fn main() -> Result<()> {
             let plan = Plan::from_env()?;
             let budget = Arc::new(Budget::from_env(plan.kind)?);
             let source = Source::live(Client::new(plan, budget.clone())?, Duration::from_secs(30));
-            run::run(run::Config::from_env()?, http::App::new(source), &budget).await?;
+            let token = std::env::var("SERVICE_TOKEN").ok();
+            run::run(run::Config::from_env()?, http::App::new(source, token), &budget).await?;
         }
         _ => bail!("usage: depthmarkd run | snapshot|audit --rule <file> [--fixtures <dir>] [--quotes <file>] [--json]"),
     }

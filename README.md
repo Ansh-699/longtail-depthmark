@@ -8,7 +8,7 @@ Built for the Analytics, Data & Media track. Working name.
 
 ## What is verified and what is not
 
-Verified means a command below ran and passed on 9 Dec 2026, in the working tree and again in a fresh clone. **Nothing has touched devnet or mainnet, no CoinGecko key was used, and nothing was opened in a browser.**
+Verified means a command below ran and passed on 9 Dec 2026; the test suites were run again in a fresh clone. **Nothing has touched devnet or mainnet, no CoinGecko key was used, and nothing was opened in a browser.**
 
 | Claim | How it was checked |
 | --- | --- |
@@ -21,7 +21,7 @@ Verified means a command below ran and passed on 9 Dec 2026, in the working tree
 | Another program can read a level safely | `runtime_reader`: `programs/consumer` built for SBF, 8 tests |
 | The TypeScript client and the Rust service build the same bytes as the program's tests | `clients/depthmark/fixtures/depthmark.json`, written by a LiteSVM run in which all 16 instructions succeed, is reproduced byte for byte by `pnpm test` and by `cargo test -p depthmarkd` |
 | The depth method, capped weights and the rule language | `cargo test -p indexmath`: 31 tests |
-| A rule becomes an index end to end; the read API; the reporter's decisions | `cargo test -p depthmarkd`: 40 tests on `services/depthmarkd/fixtures`, plus the `snapshot` and `audit` commands |
+| A rule becomes an index end to end; the read API; the reporter's decisions | `cargo test -p depthmarkd`: 41 tests on `services/depthmarkd/fixtures`, plus the `snapshot` and `audit` commands |
 | The note guard, the relay's check, Privy token verification, the rule form, the chart, the embed | `pnpm test`: 35 tests; `pnpm typecheck` |
 | The scripts | dry runs of `scripts/init.mjs` and `scripts/devnet-e2e.mjs` (they print every instruction and make no network call); `--send` was never used |
 
@@ -48,7 +48,7 @@ pnpm run build:program                               # depthmark.so and the cons
 
 cargo test -p indexmath                              # 31
 cargo test -p depthmark --features runtime-tests     # 84, needs both .so files
-cargo test -p depthmarkd                             # 40
+cargo test -p depthmarkd                             # 41
 pnpm test && pnpm typecheck                          # 35
 
 pnpm run snapshot                                    # one pass of the method on the sample sector

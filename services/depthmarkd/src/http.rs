@@ -199,15 +199,20 @@ pub fn week_facts(view: &IndexView) -> Value {
 pub struct App {
     pub indices: RwLock<BTreeMap<u32, IndexView>>,
     pub source: Source,
+    /// `SERVICE_TOKEN`: when set, a preview is run only for a caller that
+    /// presents it (the Worker, after it has verified a signed-in user).
+    /// Every preview spends CoinGecko calls.
+    pub token: Option<String>,
     /// Unix time of the last price post seen on the board.
     pub last_landed: AtomicU64,
 }
 
 impl App {
-    pub fn new(source: Source) -> Arc<Self> {
+    pub fn new(source: Source, token: Option<String>) -> Arc<Self> {
         Arc::new(Self {
             indices: RwLock::new(BTreeMap::new()),
             source,
+            token: token.filter(|token| !token.is_empty()),
             last_landed: AtomicU64::new(0),
         })
     }
@@ -261,10 +266,36 @@ pub async fn history_of(source: &Source, snapshot: &Snapshot) -> anyhow::Result<
     Ok(backtest(&weights, &closes))
 }
 
+/// Whether `presented` (an `Authorization` header) is `Bearer <expected>`.
+/// Compared without stopping at the first difference.
+fn authorized(expected: &str, presented: Option<&str>) -> bool {
+    let Some(presented) = presented.and_then(|header| header.strip_prefix("Bearer ")) else {
+        return false;
+    };
+    presented.len() == expected.len()
+        && presented
+            .bytes()
+            .zip(expected.bytes())
+            .fold(0u8, |diff, (a, b)| diff | (a ^ b))
+            == 0
+}
+
 async fn preview(
     State(app): State<Arc<App>>,
+    headers: axum::http::HeaderMap,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, Refusal> {
+    if let Some(expected) = &app.token {
+        let presented = headers
+            .get(axum::http::header::AUTHORIZATION)
+            .and_then(|value| value.to_str().ok());
+        if !authorized(expected, presented) {
+            return Err(refuse(
+                StatusCode::UNAUTHORIZED,
+                "previews are run for the Worker only",
+            ));
+        }
+    }
     let text = match &body["rule"] {
         Value::String(text) => text.clone(),
         Value::Object(_) => body["rule"].to_string(),
@@ -384,7 +415,7 @@ mod tests {
 
     /// Index 3 over the sample sector, with a level and its backtest.
     async fn app() -> Arc<App> {
-        let app = App::new(fixtures());
+        let app = App::new(fixtures(), None);
         let snapshot = snapshot::build(&app.source, &Rule::parse(RULE).unwrap(), &[], NOW)
             .await
             .unwrap();
@@ -608,6 +639,45 @@ mod tests {
             call(&app, post_(json!({"rule": missing}))).await.0,
             StatusCode::BAD_GATEWAY
         );
+    }
+
+    #[tokio::test]
+    async fn with_a_service_token_only_its_holder_gets_a_preview() {
+        let app = App::new(fixtures(), Some("s3cret".into()));
+        let post_ = |auth: Option<&str>| {
+            let mut request =
+                Request::post("/v1/preview").header("content-type", "application/json");
+            if let Some(auth) = auth {
+                request = request.header("authorization", auth);
+            }
+            request
+                .body(Body::from(json!({"rule": RULE}).to_string()))
+                .unwrap()
+        };
+        assert_eq!(
+            call(&app, post_(Some("Bearer s3cret"))).await.0,
+            StatusCode::OK
+        );
+        for auth in [
+            None,
+            Some("Bearer wrong!"),
+            Some("Bearer s3cre"),
+            Some("Bearer s3cret1"),
+            Some("s3cret"),
+            Some("Basic s3cret"),
+            Some("Bearer "),
+        ] {
+            assert_eq!(
+                call(&app, post_(auth)).await.0,
+                StatusCode::UNAUTHORIZED,
+                "{auth:?}"
+            );
+        }
+        // Reads stay open: they cost nothing.
+        assert_eq!(get_(&app, "/v1/indices").await.0, StatusCode::OK);
+        // An empty token is no token: a service started without one is open.
+        let open = App::new(fixtures(), Some(String::new()));
+        assert_eq!(call(&open, post_(None)).await.0, StatusCode::OK);
     }
 
     #[tokio::test]
