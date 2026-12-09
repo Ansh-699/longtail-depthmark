@@ -947,6 +947,7 @@ dependencies = [
  "pinocchio-system",
  "rollup-kit",
  "rollup-kit-test",
+ "serde_json",
  "solana-message 4.4.1",
  "solana-transaction",
 ]
