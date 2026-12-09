@@ -1,0 +1,14 @@
+[package]
+name = "depthmark-reader"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+description = "Reads a Depthmark index level from another rollup program, with the checks a consumer needs"
+
+[dependencies]
+rollup-kit = { path = "../../../rollup-kit/crates/rollup-kit" }
+pinocchio = { version = "=0.11.2", default-features = false, features = ["cpi"] }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("solana"))', 'cfg(target_feature, values("static-syscalls"))'] }

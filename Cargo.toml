@@ -1,6 +1,12 @@
 [workspace]
 resolver = "2"
-members = ["crates/indexmath"]
+members = [
+    "crates/depthmark-reader",
+    "crates/indexmath",
+    "programs/consumer",
+    "programs/depthmark",
+    "services/depthmarkd",
+]
 
 # Same release profile as rollup-kit, so SBF artifacts of shared dependencies
 # are reused from a shared target directory.

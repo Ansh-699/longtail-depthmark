@@ -10,9 +10,8 @@ pub mod depth;
 pub mod rules;
 pub mod weights;
 
-/// The most constituents an index can hold. `SetWeights` carries every
-/// mint and both weights in one transaction; 25 is what fits a 1,232-byte
-/// packet next to the compute budget instructions.
+/// The most constituents an index can hold: what the program's
+/// `SetWeights` carries in one transaction with room to spare.
 pub const MAX_CONSTITUENTS: usize = 25;
 /// The fewest constituents an index may be defined with.
 pub const MIN_CONSTITUENTS: usize = 5;

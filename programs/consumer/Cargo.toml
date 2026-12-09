@@ -1,0 +1,21 @@
+[package]
+name = "level-consumer"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+description = "Test program: reads a Depthmark level through depthmark-reader, the way a consumer in the rollup would"
+
+[lib]
+crate-type = ["cdylib", "lib"]
+
+[features]
+default = []
+bpf-entrypoint = []
+
+[dependencies]
+depthmark-reader = { path = "../../crates/depthmark-reader" }
+pinocchio = { version = "=0.11.2", default-features = false, features = ["cpi"] }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("solana"))', 'cfg(target_feature, values("static-syscalls"))'] }
