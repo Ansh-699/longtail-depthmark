@@ -360,7 +360,8 @@ pub fn sellable_value(pools: &[Pool], impact_bps: u16) -> Sellable {
     out.pools.sort_by(|a, b| b.usd.total_cmp(&a.usd));
     out.extra_pools = out.pools.len().saturating_sub(MAX_POOLS);
     out.pools.truncate(MAX_POOLS);
-    out.usd = out.pools.iter().map(|pool| pool.usd).sum();
+    // An empty sum of floats is -0.0; adding zero makes it a plain 0.
+    out.usd = out.pools.iter().map(|pool| pool.usd).sum::<f64>() + 0.0;
     out
 }
 
@@ -676,6 +677,7 @@ mod tests {
         };
         let value = sellable_value(&[quiet.clone()], 200);
         assert_eq!((value.usd, value.pools.len()), (0.0, 0));
+        assert!(value.usd.is_sign_positive(), "zero, not minus zero");
         assert_eq!(
             value.skipped,
             [("pool".to_string(), Ineligible::Unmeasured)]
