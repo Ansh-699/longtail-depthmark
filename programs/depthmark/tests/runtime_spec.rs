@@ -648,6 +648,101 @@ fn the_creator_or_the_admin_retires_and_closes() {
     assert_eq!(world.next_id(), 3);
 }
 
+#[test]
+fn a_role_named_without_its_signature_is_nobody() {
+    let mut world = World::local();
+    let admin = world.admin();
+    let guardian = world.guardian.pubkey();
+    let creator = world.creator.pubkey();
+    let mallory = outsider(&mut world);
+    let id = world.create_index(&IndexParams::default());
+    world.set_weights(id, 1, 0, &good()).unwrap();
+    let before = world.env.data(&registry());
+
+    // Mallory pays and signs; the role's address is only named.
+    let mut roles = vec![SET_ROLES];
+    for key in [mallory.pubkey(), guardian, mallory.pubkey(), SYSTEM] {
+        roles.extend_from_slice(key.as_ref());
+    }
+    roles.push(3);
+    let set_roles = world.env.ix(roles, vec![r(admin), w(registry())]);
+    assert_err(world.env.send(set_roles, &[&mallory]), Error::Unauthorized);
+    for role in [admin, guardian] {
+        let pause = world
+            .env
+            .ix(vec![SET_PAUSE, PAUSE_ALL], vec![r(role), w(registry())]);
+        assert_err(world.env.send(pause, &[&mallory]), Error::Unauthorized);
+    }
+    assert_eq!(world.env.data(&registry()), before);
+
+    for role in [creator, admin] {
+        let retire = world.env.ix(
+            vec![RETIRE_INDEX],
+            vec![r(role), r(registry()), w(spec(id))],
+        );
+        assert_err(world.env.send(retire, &[&mallory]), Error::Unauthorized);
+    }
+    assert_eq!(world.spec(id).status, status::ACTIVE);
+    let creator_key = world.creator.insecure_clone();
+    world.retire_as(&creator_key, id).unwrap();
+    for role in [creator, admin] {
+        let close = world.env.ix(
+            vec![CLOSE_INDEX],
+            vec![r(role), r(registry()), w(spec(id)), w(admin)],
+        );
+        assert_err(world.env.send(close, &[&mallory]), Error::Unauthorized);
+    }
+    assert!(world.env.exists(&spec(id)));
+}
+
+#[test]
+fn init_payer_needs_the_admin_and_the_payers_own_address() {
+    let mut world = World::new();
+    world.init_registry(LOCAL).unwrap();
+    let admin = world.admin_key();
+    let mallory = outsider(&mut world);
+    let data = || {
+        let mut data = vec![INIT_PAYER];
+        data.extend_from_slice(&1_000_000u64.to_le_bytes());
+        data
+    };
+
+    assert_err(world.init_payer_as(&mallory, 0), Error::Unauthorized);
+    // The admin named, Mallory signing.
+    let unsigned = world.env.ix(
+        data(),
+        vec![w(admin.pubkey()), r(registry()), w(payer()), r(SYSTEM)],
+    );
+    assert_err(world.env.send(unsigned, &[&mallory]), Error::Unauthorized);
+    // Some other address in the payer's place: even one that signs, which
+    // the System program would happily create.
+    let other = Keypair::new_from_array([77; 32]);
+    let wrong = world.env.ix(
+        data(),
+        vec![
+            ws(admin.pubkey()),
+            r(registry()),
+            ws(other.pubkey()),
+            r(SYSTEM),
+        ],
+    );
+    assert_err(
+        world.env.send(wrong, &[&admin, &other]),
+        KitError::InvalidAccount,
+    );
+    assert!(!world.env.exists(&other.pubkey()));
+    assert!(!world.env.exists(&payer()));
+
+    // The real thing, funded with what was asked.
+    world.init_payer(1_000_000).unwrap();
+    let rent = world.env.lamports(&payer()) - 1_000_000;
+    assert!(rent > 0);
+    assert_eq!(world.env.get::<Payer>(&payer()).disc, *b"DMPAYER_");
+    // Once.
+    assert!(world.init_payer(1).is_err());
+    assert_eq!(world.env.lamports(&payer()), rent + 1_000_000);
+}
+
 /// `ComputeBudget111111111111111111111111111111`.
 const COMPUTE_BUDGET: Address = Address::new_from_array([
     3, 6, 70, 111, 229, 33, 23, 50, 255, 236, 173, 186, 114, 195, 155, 231, 188, 140, 229, 187,

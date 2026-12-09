@@ -176,6 +176,34 @@ fn only_a_level_page_of_the_depthmark_program_is_read() {
 }
 
 #[test]
+fn a_page_the_program_no_longer_owns_is_not_read() {
+    // The page's own address and bytes, in another program's hands (on
+    // Solana a delegated account is owned by the delegation program).
+    let (mut world, id) = live();
+    ask(&mut world, Ask::of(id)).unwrap();
+    world.env.set_owner(level_page(id), DELEGATION_PROGRAM);
+    refused(ask(&mut world, Ask::of(id)), ReadError::NotALevelBoard);
+    world.env.set_owner(level_page(id), ID);
+    ask(&mut world, Ask::of(id)).unwrap();
+}
+
+#[test]
+fn a_slot_that_holds_another_index_is_not_this_index() {
+    // The program never writes one index into another's slot; a reader
+    // still takes the level only from a slot that names the index asked.
+    let (mut world, id) = live();
+    let offset = core::mem::offset_of!(LevelBoard, slots)
+        + slot_of(id) * size_of::<LevelSlot>()
+        + core::mem::offset_of!(LevelSlot, index_id);
+    let mut bytes = world.env.data(&level_page(id));
+    assert_eq!(bytes[offset..offset + 4], id.to_le_bytes());
+    bytes[offset..offset + 4].copy_from_slice(&(id + SLOTS_PER_PAGE).to_le_bytes());
+    world.env.set_data(level_page(id), bytes);
+    assert_ne!(world.level(id).seq, 0);
+    refused(ask(&mut world, Ask::of(id)), ReadError::UnknownIndex);
+}
+
+#[test]
 fn an_index_is_read_from_its_own_page_and_slot() {
     let (mut world, id) = live();
     // Jump the registry's counter so the next index lands on page 1.
