@@ -1,0 +1,253 @@
+import { readFileSync } from "node:fs";
+import { AccountRole, address, type AccountMeta, type Address, type Instruction } from "@solana/kit";
+import { describe, expect, it } from "vitest";
+import { addressBytes, delegationPdas, MAGIC_PROGRAM_ID, MAGIC_VAULT_ID, programError } from "rollup-kit-web";
+
+import * as dm from "../src/index.js";
+
+// Written by `programs/depthmark/tests/abi_fixtures.rs` from a LiteSVM run in
+// rollup mode in which every recorded instruction succeeded.
+const fixture = JSON.parse(readFileSync(new URL("../fixtures/depthmark.json", import.meta.url), "utf8"));
+const hex = (bytes: ArrayLike<number>) => Buffer.from(Uint8Array.from(bytes)).toString("hex");
+const bytes = (h: string) => new Uint8Array(Buffer.from(h, "hex"));
+
+const program = address(fixture.programId);
+const input = fixture.inputs;
+const pdas = fixture.pdas as Record<string, Address>;
+const id: number = input.indexId;
+const [admin, guardian, creator, reporter, secondReporter, validator] = [input.admin, input.guardian, input.creator, input.reporter, input.secondReporter, input.validator].map((a: string) => address(a));
+
+/** An instruction in the fixture's form: hex data and `[address, signer, writable]` accounts. */
+function plain(ix: Instruction) {
+  const signer = (m: AccountMeta) => m.role === AccountRole.READONLY_SIGNER || m.role === AccountRole.WRITABLE_SIGNER;
+  const writable = (m: AccountMeta) => m.role === AccountRole.WRITABLE || m.role === AccountRole.WRITABLE_SIGNER;
+  return { data: hex(ix.data ?? []), accounts: (ix.accounts ?? []).map((m) => [m.address, signer(m), writable(m)]) };
+}
+const recorded = (name: string) => {
+  const found = fixture.instructions.find((i: { name: string }) => i.name === name);
+  if (!found) throw new Error(`no recorded instruction ${name}`);
+  return { data: found.data, accounts: found.accounts };
+};
+const strings = (value: unknown): unknown => JSON.parse(JSON.stringify(value, (_, v) => (typeof v === "bigint" ? v.toString() : v)));
+
+describe("the client against the Rust fixtures", () => {
+  it("knows every program and reader error by its code", () => {
+    const names = (table: Record<number, { name: string }>) => Object.fromEntries(Object.entries(table).map(([code, { name }]) => [name, Number(code)]));
+    expect(names(dm.DEPTHMARK_ERRORS)).toEqual(fixture.errors);
+    expect(names(dm.READ_ERRORS)).toEqual(fixture.readErrors);
+    for (const [name, code] of Object.entries({ ...fixture.errors, ...fixture.readErrors } as Record<string, number>)) {
+      expect(dm.explain({ InstructionError: [0, { Custom: code }] })?.name).toBe(name);
+      expect(dm.explain(`Program log: custom program error: 0x${code.toString(16)}`)?.code).toBe(code);
+    }
+    // The kit's errors are in the same table and nothing else is.
+    expect(dm.explain({ InstructionError: [0, { Custom: 0x6b04 }] })?.name).toBe("Unauthorized");
+    expect(dm.explain({ InstructionError: [0, { Custom: 1 }] })).toBeNull();
+    expect(programError("no error here", dm.ALL_ERRORS)).toBeNull();
+  });
+
+  it("uses the program's opcodes and constants", () => {
+    expect(dm.PLACEHOLDER_PROGRAM_ID).toBe(fixture.programId);
+    expect(dm.OPCODE).toEqual(fixture.opcodes);
+    expect(dm.HYDRA_PROGRAM_ID).toBe(pdas.hydraProgram);
+    expect(MAGIC_VAULT_ID).toBe(pdas.magicVault);
+    expect(MAGIC_PROGRAM_ID).toBe(pdas.magicProgram);
+    const ours = {
+      maxConstituents: dm.MAX_CONSTITUENTS,
+      minConstituents: dm.MIN_CONSTITUENTS,
+      maxRuleLen: dm.MAX_RULE_LEN,
+      tokensPerPage: dm.TOKENS_PER_PAGE,
+      slotsPerPage: dm.SLOTS_PER_PAGE,
+      maxPages: dm.MAX_PAGES,
+      maxPosts: dm.MAX_POSTS,
+      maxIndexId: dm.MAX_INDEX_ID,
+      bps: dm.BPS,
+      weightOne: dm.WEIGHT_ONE,
+      levelScale: dm.LEVEL_SCALE.toString(),
+      baseLevel: dm.BASE_LEVEL.toString(),
+      priceScale: dm.PRICE_SCALE.toString(),
+      pauseCreate: dm.PAUSE_CREATE,
+      pauseReporter: dm.PAUSE_REPORTER,
+      statusDraft: dm.STATUS.draft,
+      statusActive: dm.STATUS.active,
+      statusSuspended: dm.STATUS.suspended,
+      statusRetired: dm.STATUS.retired,
+      weightsEmergency: dm.WEIGHTS_EMERGENCY,
+      tokenRetired: dm.TOKEN_RETIRED,
+      tokenRejected: dm.TOKEN_REJECTED,
+      flagDegraded: dm.FLAG_DEGRADED,
+      flagHalted: dm.FLAG_HALTED,
+      pageTokenBoard: dm.PAGE_KIND.tokenBoard,
+      pageLevelBoard: dm.PAGE_KIND.levelBoard,
+      pageIndexState: dm.PAGE_KIND.indexState,
+      crankUpdateLevel: dm.CRANK_KIND.updateLevel,
+      crankRoll: dm.CRANK_KIND.roll,
+      defaultMaxAgeS: dm.DEFAULT_MAX_AGE_S,
+      rollIntervalS: dm.ROLL_INTERVAL_S,
+      rebalanceIntervalS: dm.REBALANCE_INTERVAL_S,
+      emaSeconds: dm.EMA_SECONDS,
+      maxConfidenceBps: dm.MAX_CONFIDENCE_BPS,
+    };
+    expect(ours).toEqual(fixture.constants);
+    expect(dm.STATUS_NAME.map((name) => dm.STATUS[name])).toEqual([0, 1, 2, 3]);
+  });
+
+  it("has every layout at the offsets Rust reports", () => {
+    expect(dm.LAYOUT).toEqual(fixture.layouts);
+  });
+
+  it("derives every address the program derives", async () => {
+    const payer = await dm.payerPda(program);
+    const delegation = await delegationPdas(payer, program);
+    const ours = {
+      registry: await dm.registryPda(program),
+      payer,
+      spec: await dm.specPda(program, id),
+      board0: await dm.boardPda(program, 0),
+      board1: await dm.boardPda(program, 1),
+      board255: await dm.boardPda(program, 255),
+      state: await dm.statePda(program, id),
+      levels0: await dm.levelsPda(program, 0),
+      levels300: await dm.levelsPda(program, 300),
+      levelPageOf40000: await dm.levelPagePda(program, 40_000),
+      crank: await dm.crankPda(program, input.crank.kind, id, input.crank.nonce),
+      crankSeed: hex(dm.crankSeed(input.crank.kind, id, input.crank.nonce)),
+      delegationBuffer: delegation.buffer,
+      delegationRecord: delegation.record,
+      delegationMetadata: delegation.metadata,
+    };
+    for (const [name, value] of Object.entries(ours)) expect(value, name).toBe(pdas[name]);
+    expect([dm.pageOf(40_000), dm.slotOf(40_000)]).toEqual([312, 64]);
+    // Out-of-range numbers are refused, not wrapped into another address.
+    expect(() => dm.boardPda(program, 256)).toThrow(RangeError);
+    expect(() => dm.levelsPda(program, 65_536)).toThrow(RangeError);
+    expect(() => dm.specPda(program, -1)).toThrow(RangeError);
+    expect(() => dm.levelPagePda(program, 0)).toThrow(RangeError);
+    expect(() => dm.levelPagePda(program, dm.MAX_INDEX_ID + 1)).toThrow(RangeError);
+  });
+
+  it("decodes live accounts to the values Rust read from them", () => {
+    const s = fixture.samples;
+
+    const registry = dm.decodeRegistry(bytes(s.registry.hex));
+    const { rollup, ...registryValues } = registry;
+    expect(registryValues).toEqual(s.registry.values);
+    expect(rollup).toBe(true);
+
+    const spec = dm.decodeSpec(bytes(s.spec.hex));
+    const { statusName, ...specValues } = spec;
+    expect(strings(specValues)).toEqual(s.spec.values);
+    expect(statusName).toBe("active");
+    expect(spec.rule).toBe(input.index.rule);
+
+    const board = dm.decodeTokenBoard(bytes(s.board.hex));
+    expect(board.page).toBe(s.board.values.page);
+    expect(board.slots).toHaveLength(dm.TOKENS_PER_PAGE);
+    expect(strings(board.slots.slice(0, 4).map(({ empty: _, ...slot }) => slot))).toEqual(s.board.values.slots);
+    expect(board.slots.slice(0, 4).map((slot) => slot.empty)).toEqual([false, false, false, true]);
+
+    const state = dm.decodeIndexState(bytes(s.state.hex));
+    expect(strings(state)).toEqual(s.state.values);
+    // Both weight columns sum to exactly one, as the program guarantees.
+    expect(state.constituents.reduce((sum, c) => sum + c.dwSell, 0)).toBe(dm.WEIGHT_ONE);
+    expect(state.constituents.reduce((sum, c) => sum + c.dwCap, 0)).toBe(dm.WEIGHT_ONE);
+
+    const levels = dm.decodeLevelBoard(bytes(s.levels.hex));
+    expect(levels.page).toBe(s.levels.values.page);
+    expect(levels.slots).toHaveLength(dm.SLOTS_PER_PAGE);
+    expect(dm.slotOf(id)).toBe(s.levels.values.slot);
+    expect(strings(levels.slots[dm.slotOf(id)])).toEqual(s.levels.values.level);
+  });
+
+  it("refuses bytes that are not the account asked for", () => {
+    const s = fixture.samples;
+    expect(() => dm.decodeSpec(bytes(s.registry.hex))).toThrow();
+    expect(() => dm.decodeRegistry(bytes(s.spec.hex))).toThrow(/DMREGIST/);
+    expect(() => dm.decodeLevelBoard(bytes(s.board.hex))).toThrow(/DMLEVELS/);
+    // A level page is shorter than a token page, and a state is not one either.
+    expect(() => dm.decodeTokenBoard(bytes(s.levels.hex))).toThrow(/too short/);
+    expect(() => dm.decodeLevelBoard(new Uint8Array(dm.LAYOUT.LevelBoard.size))).toThrow(/DMLEVELS/);
+    expect(() => dm.decodeIndexState(bytes(s.state.hex).subarray(0, 1_000))).toThrow(/too short/);
+  });
+
+  it("reads a level with the reader crate's checks", () => {
+    const board = dm.decodeLevelBoard(bytes(fixture.samples.levels.hex));
+    const level = board.slots[dm.slotOf(id)];
+    const at = level.publishTime;
+    expect(dm.readLevel(board, id, at + 30n, 30, 200)).toEqual({ level });
+    expect(dm.readLevel(board, id, at + 31n, 30, 200)).toEqual({ refused: "Stale", level });
+    expect(dm.readLevel(board, id, at, 30, level.confBps)).toEqual({ level });
+    expect(dm.readLevel(board, id, at, 30, level.confBps - 1)).toEqual({ refused: "ConfidenceTooWide", level });
+    expect(dm.readLevel(board, id + 1, at, 30, 200)).toEqual({ refused: "UnknownIndex" });
+    expect(dm.readLevel(board, id + dm.SLOTS_PER_PAGE, at, 30, 200)).toEqual({ refused: "WrongPage" });
+    const halted = { ...board, slots: board.slots.map((slot) => ({ ...slot, flags: slot.flags | dm.FLAG_HALTED })) };
+    expect(dm.readLevel(halted, id, at, 30, 200)).toMatchObject({ refused: "Halted" });
+    expect(dm.levelBadge(level)).toBe("live");
+    expect(dm.levelBadge({ ...level, flags: dm.FLAG_DEGRADED })).toBe("degraded");
+    expect(dm.levelBadge({ ...level, flags: dm.FLAG_DEGRADED | dm.FLAG_HALTED })).toBe("halted");
+  });
+
+  it("builds every instruction byte for byte", async () => {
+    const roles = { guardian, reporters: [reporter, secondReporter] as const, maxPerCreator: input.maxPerCreator };
+    const weights: dm.Weight[] = input.weights.map(([mint, sell, cap]: [string, number, number]) => [address(mint), sell, cap]);
+    const posts: dm.Post[] = input.posts;
+    const { refs, pages, maxAgeS } = input.reseed;
+    const crank = input.crank;
+    const built: Record<string, Instruction> = {
+      // The fixture's registry was initialised with the zero address in the second reporter slot.
+      initRegistry: await dm.initRegistry(program, { admin, validator, guardian, reporters: [reporter, address("11111111111111111111111111111111")], maxPerCreator: 3 }),
+      setRoles: await dm.setRoles(program, { admin, ...roles }),
+      setPause: await dm.setPause(program, { signer: guardian, flags: dm.PAUSE_CREATE }),
+      initPayer: await dm.initPayer(program, { admin, lamports: input.payerLamports, rollup: true }),
+      createIndex: await dm.createIndex(program, { payer: admin, creator, id, ...input.index }),
+      setWeights: await dm.setWeights(program, { reporter, id, epoch: 1, weights }),
+      initPageBoard: await dm.initPage(program, { reporter, kind: "tokenBoard", page: 0 }),
+      initPageLevels: await dm.initPage(program, { reporter, kind: "levelBoard", page: 0 }),
+      initPageState: await dm.initPage(program, { reporter, kind: "indexState", id }),
+      setToken: await dm.setToken(program, { reporter, ...input.setToken, mint: address(input.setToken.mint) }),
+      postPrices: await dm.postPrices(program, { reporter, page: 0, posts }),
+      reseed: await dm.reseed(program, { reporter, id, refs, pages, maxAgeS }),
+      updateLevel: await dm.updateLevel(program, { id, pages }),
+      scheduleCrank: await dm.scheduleCrank(program, { reporter, id, kind: "updateLevel", intervalSlots: crank.intervalSlots, remaining: crank.remaining, nonce: crank.nonce, pages }),
+      roll: await dm.roll(program, { id, pages }),
+      retireIndex: await dm.retireIndex(program, { signer: creator, id }),
+      closeState: await dm.closeState(program, { reporter, id, pages }),
+      closeIndex: await dm.closeIndex(program, { signer: creator, id, rentTo: admin }),
+    };
+    expect(Object.keys(built)).toEqual(fixture.instructions.map((i: { name: string }) => i.name));
+    for (const [name, ix] of Object.entries(built)) {
+      expect(ix.programAddress, name).toBe(program);
+      expect(plain(ix), name).toEqual(recorded(name));
+    }
+  });
+
+  it("builds the variants the recorded run did not take", async () => {
+    // Local mode: no delegation accounts.
+    const local = await dm.initPayer(program, { admin, lamports: 0, rollup: false });
+    expect(local.accounts).toHaveLength(4);
+    // Retiring a slot is SetToken with the zero address.
+    const retire = await dm.setToken(program, { reporter, page: 0, slot: 3 });
+    expect(hex(retire.data ?? [])).toBe("0903" + "00".repeat(32));
+    // An emergency set of weights and a resume level.
+    const emergency = await dm.setWeights(program, { reporter, id, epoch: 2, emergency: true, weights: [] });
+    expect(hex(emergency.data ?? [])).toBe("05" + "02000000" + "01" + "00");
+    const resume = await dm.reseed(program, { reporter, id, refs: [[2, 9]], pages: [2], resumeLevel: 1_234_567_890n, resumeCapLevel: 7n });
+    expect(hex(resume.data ?? [])).toBe("0b" + "d202964900000000" + "0700000000000000" + "0000" + "01" + "0209");
+    const rollCrank = await dm.scheduleCrank(program, { reporter, id, kind: "roll", intervalSlots: 1_728_000, remaining: 30, nonce: 8, pages: [0] });
+    expect(hex(rollCrank.data ?? []).slice(0, 4)).toBe("0e01");
+    expect(rollCrank.accounts?.[6].address).toBe(await dm.crankPda(program, dm.CRANK_KIND.roll, id, 8));
+    expect(hex(addressBytes(creator))).toHaveLength(64);
+  });
+
+  it("refuses arguments the program would refuse anyway", async () => {
+    const index = { payer: admin, creator, id, ...input.index };
+    await expect(dm.createIndex(program, { ...index, name: "" })).rejects.toThrow(RangeError);
+    await expect(dm.createIndex(program, { ...index, name: "x".repeat(33) })).rejects.toThrow(RangeError);
+    await expect(dm.createIndex(program, { ...index, rule: "x".repeat(511) })).rejects.toThrow(RangeError);
+    await expect(dm.createIndex(program, { ...index, capBps: 70_000 })).rejects.toThrow(RangeError);
+    await expect(dm.postPrices(program, { reporter, page: 0, posts: [] })).rejects.toThrow(RangeError);
+    await expect(dm.postPrices(program, { reporter, page: 0, posts: Array.from({ length: 41 }, () => [0, 1, 0, 0] as const) })).rejects.toThrow(RangeError);
+    await expect(dm.postPrices(program, { reporter, page: 0, posts: [[0, -1, 0, 0]] })).rejects.toThrow(RangeError);
+    const many: dm.Weight[] = Array.from({ length: 26 }, () => [creator, 1, 1]);
+    await expect(dm.setWeights(program, { reporter, id, epoch: 1, weights: many })).rejects.toThrow(RangeError);
+  });
+});

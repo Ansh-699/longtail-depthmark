@@ -1,0 +1,28 @@
+{
+  "name": "depthmark",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "packageManager": "pnpm@10.34.9",
+  "engines": {
+    "node": ">=24.10.0"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "build:program": "cargo build-sbf --manifest-path programs/depthmark/Cargo.toml --features bpf-entrypoint --sbf-out-dir target/deploy && cargo build-sbf --manifest-path programs/consumer/Cargo.toml --features bpf-entrypoint --sbf-out-dir target/deploy",
+    "test:program": "pnpm run build:program && cargo test -p depthmark --features runtime-tests",
+    "generate:fixtures": "pnpm run build:program && GENERATE_FIXTURES=1 cargo test -p depthmark --features runtime-tests --test abi_fixtures",
+    "check:fixtures": "pnpm run build:program && cargo test -p depthmark --features runtime-tests --test abi_fixtures"
+  },
+  "dependencies": {
+    "@solana/kit": "5.5.1",
+    "rollup-kit-web": "file:../rollup-kit"
+  },
+  "devDependencies": {
+    "@types/node": "24.10.1",
+    "typescript": "5.8.3",
+    "vitest": "5.0.1"
+  }
+}
