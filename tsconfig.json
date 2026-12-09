@@ -15,12 +15,14 @@
     "noUnusedParameters": true,
     "skipLibCheck": true,
     "resolveJsonModule": true,
-    "noEmit": true
+    "noEmit": true,
+    "jsx": "react-jsx"
   },
   "include": [
     "clients/depthmark/src",
     "clients/depthmark/test",
     "workers/src",
-    "workers/test"
+    "workers/test",
+    "app"
   ]
 }

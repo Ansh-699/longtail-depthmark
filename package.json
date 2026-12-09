@@ -18,10 +18,14 @@
   },
   "dependencies": {
     "@solana/kit": "5.5.1",
+    "react": "19.3.0",
+    "react-dom": "19.3.0",
     "rollup-kit-web": "file:../rollup-kit"
   },
   "devDependencies": {
     "@types/node": "24.10.1",
+    "@types/react": "19.2.7",
+    "@types/react-dom": "19.2.3",
     "typescript": "5.8.3",
     "vitest": "5.0.1"
   }
