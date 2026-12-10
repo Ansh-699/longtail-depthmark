@@ -53,6 +53,8 @@ const SLOT_MS: u64 = 50;
 const CROSS_CHECK_AGE_S: u64 = 600;
 /// A constituent without a fresh price for this long is dead.
 pub const DEAD_AFTER_S: i64 = 1_800;
+/// The most CoinGecko calls one depth pass is planned to make.
+pub const DEPTH_PASS_CALLS: u32 = 300;
 
 pub struct Config {
     pub program: Program,
@@ -156,11 +158,13 @@ impl Config {
 
     /// The polling this configuration will do, for the budget to accept or
     /// refuse before the first call: prices for up to 60 tokens, and a
-    /// depth pass of up to 120 calls.
+    /// depth pass of up to 300 calls (a 60-coin universe: 2 token calls,
+    /// 60 pool lists, 16 composition calls and the tapes of up to about
+    /// 220 concentrated pools, which an xStock-like sector reaches).
     pub fn polls(&self) -> Vec<Poll> {
         vec![
             Poll::new("prices", self.price_every, 2),
-            Poll::new("depth", self.depth_every, 120),
+            Poll::new("depth", self.depth_every, DEPTH_PASS_CALLS),
         ]
     }
 }
@@ -1079,13 +1083,10 @@ mod tests {
 
     #[test]
     fn the_default_polling_fits_the_hackathon_key() {
-        let polls = [
-            Poll::new("prices", Duration::from_secs(60), 2),
-            Poll::new("depth", Duration::from_secs(7_200), 120),
-        ];
+        let polls = config("http://127.0.0.1:1", "http://127.0.0.1:2").polls();
         let month: u64 = polls.iter().map(Poll::per_month).sum();
-        // 86,400 for prices and 43,200 for depth.
-        assert_eq!(month, 129_600);
+        // 86,400 for prices and 108,000 for depth.
+        assert_eq!(month, 194_400);
         assert!(Budget::new(500, 500_000).plan(&polls).is_ok());
         // The demo plan's 10,000 calls a month cannot carry it, and the
         // service says so at startup instead of running dry mid-month.

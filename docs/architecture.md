@@ -48,29 +48,21 @@ A dead token: its price goes stale, its contribution freezes at the last posted 
 
 **Definition.** Sellable value at impact `d` is the dollars received selling a token until each pool's spot price has fallen by `d`. One definition of impact everywhere: the fall of spot. (An aggregator reports average execution against the starting price, which for the same sale is about half: 1.005% for a 2% fall.)
 
-**Version 1, rejected.** `sum over pools of kappa * Qs * (1 - sqrt(1 - d))`, with `Qs` the quote side from pool composition and `kappa` a correction for concentrated pools clamped to `[1, 4]`. Checked on 9 Dec 2026 against live aggregator quotes for six tokens (run outside this repository, with a key):
+**Version 3, in `crates/indexmath/src/depth.rs`** (10 Dec 2026, after the live audit in `docs/depth-audit.md`):
 
-| Token | Pools | Aggregator / formula |
-| --- | --- | --- |
-| BOME, MEW | constant product | 2.2, 2.4 |
-| FARTCOIN | concentrated + constant product | 4.4 |
-| CRCLX, SPYX | concentrated | 10.3, 12.1 |
-| MELANIA | bin pool | 0.01 |
+1. A token's pools come from its own pool list (`tokens/{mint}/pools`): the eight largest by reserve quoted in USDC, USDT or SOL, with their composition from `pools/multi`.
+2. Eligible: quote in USDC, USDT or SOL; at least 72 hours old; at least $10k on the quote side and $1k of 24-hour volume. The five deepest eligible pools add up.
+3. A constant-product pool (GeckoTerminal DEX `raydium`, `pumpswap`, `fluxbeam`) is worth its quote side times `1 - sqrt(1 - d)`. The formula is exact for `x * y = k`; its trades are not read.
+4. Any other pool is measured from its last 300 trades. In a pool that is locally constant product with quote reserve `Y`, a trade of `s` dollars (positive a buy) executes at `S (1 + s / Y)` against spot `S`, plus the fee in the trader's direction, and leaves spot at `S (1 + s / Y)^2`. So between consecutive trades `ln(P_k / P_k-1) = (s_k + s_k-1) / Y + f (d_k - d_k-1)`, with `d` the side. A least-squares fit with an intercept gives `1 / Y` and the fee bounce `f`. The pool is not counted with fewer than 30 changes, or when the impact is less than two standard errors above zero; a reading is capped at 25 times the quote side.
+5. A token enters an index at the rule's floor (at least $5,000) and leaves below half of it.
 
-About 2.0 of the constant-product gap was the impact definition (the aggregator was read at 2% execution impact, the formula sells to a 2% fall of spot). The rest is real: composition says nothing about where in the price range liquidity sits.
+The trade feed lists the newest first, within a block too, and stamps whole seconds; a busy pool trades several times a second. The decoder reverses the list and sorts by block only, so the order within a block, which is the only record of which trade came just before which, survives.
 
-**Version 2, in `crates/indexmath/src/depth.rs`.** In a pool that is locally constant product with quote reserve `Y`, a sale that receives `u` dollars executes at an average price `e = u / Y` below the price before it. So every sell is a measurement `Y = u / e`.
+**What the earlier versions got wrong.** Version 1 (M0, composition times the formula for every pool) is exact for constant-product pools and wrong by 4 to 12 times low for concentrated pools and 100 times high for a bin pool whose quote liquidity sat far from the price. Version 2 (round 1) measured each sell against the execution price of the trade just before it, kept the median over the largest sells, and bounded constant-product pools by their quote side. On live data it read constant-product pools at a median of 4% of their known depth: after a buy, the reference price sits a whole fee above the sell's, so small sales look like large moves. The composition bound hid this for constant-product pools; for concentrated pools nothing did.
 
-1. From a pool's recent trades take each sell whose preceding trade was at most a quarter of its size (that trade's execution price stands in for the price before), with an execution impact between 0.05% and 50%.
-2. The pool's depth is the median `u / e` over its 20 largest such sells, at least 5.
-3. Sellable value is `depth * (1 - sqrt(1 - d))`.
-4. Composition bounds the measurement: a constant-product pool's measured depth must be within 2 times its quote side, else the quote side is used; no pool is taken to be deeper than 25 times its quote side.
-5. Too few sells: a constant-product pool falls back to its quote side (the formula is exact there); any other pool is not counted.
-6. Eligibility is unchanged: quote in USDC, USDT or SOL; at least 72 hours old; at least $10k on the quote side and $1k of 24-hour volume; the five deepest pools add up. A token enters an index at the rule's floor (at least $5,000) and leaves below half of it.
+**Checked how.** `depthmarkd audit --jupiter` reads Jupiter's quotes at the matching execution impact and reports the ratio per token; `--control` also reads the tapes of constant-product pools, whose depth is known, and shows what each way of reading a tape makes of them. The round-1 reading and a sell-after-sell reading are kept as `Measure::Median` and `Measure::Pairs` for that comparison only.
 
-Known error: the price before a sell is the last trade's execution price, not spot, which overstates depth by up to a third when that trade was a buy at the size limit (about 12% at a tenth). `depth::audit` reads an aggregator's quotes at the matching execution impact and reports the ratio; an estimate passes within 2 times. `depthmarkd audit` runs it for a whole index.
-
-Not done: liquidity added in the last 72 hours is not subtracted (no endpoint lists liquidity events), and the method has not been run on live data.
+**Known limits** (numbers in `docs/depth-audit.md`): liquidity at private market makers (BisonFi, GoonFi, Scorch) is not in CoinGecko's pool data, so tokens traded mostly there are underestimated; concentrated pools whose tapes show no impact are not counted (75% of xStock pools); bin pools can read deeper from small trades than they are over a 2% move. Liquidity added in the last 72 hours is not subtracted: no CoinGecko endpoint lists liquidity events, so seasoning rests on pool age.
 
 ## Trust
 
@@ -87,4 +79,4 @@ Not done: liquidity added in the last 72 hours is not subtracted (no endpoint li
 
 ## Budget
 
-The service plans for prices once a minute for up to 60 tokens (two `tokens/multi` calls: 86,400 a month) and a depth pass of up to 120 calls every two hours (43,200 a month): 129,600 of the hackathon key's 500,000. One index of 20 constituents uses about half of that. `Budget::plan` refuses the plan at startup if the key cannot carry it; the demo plan's 10,000 a month cannot.
+A depth pass costs, for a universe of `n` coins: one `tokens/multi` call per 30, one pool list per coin, one `pools/multi` call per 30 candidate pools (eight a coin), and one trades call per concentrated pool among each coin's five deepest. On the live audit that was 3.5 tapes a coin in xStocks and 1.2 in meme coins; a 60-coin universe of the first kind costs about 2 + 60 + 16 + 210, so a pass is planned at 300 calls. The service plans for prices once a minute for up to 60 tokens (two `tokens/multi` calls: 86,400 a month) and a depth pass every two hours (108,000 a month): 194,400 of the hackathon key's 500,000. `Budget::plan` refuses the plan at startup if the key cannot carry it; the demo plan's 10,000 a month cannot.
