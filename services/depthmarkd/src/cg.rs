@@ -140,12 +140,21 @@ pub fn pools(document: &Value) -> Result<Vec<PoolInfo>> {
         .collect())
 }
 
-/// The trades of a pool that bought or sold `mint`, with the price of
-/// `mint` each executed at. A row that names neither side as `mint`, or
-/// lacks a number, is dropped; a document that is not a list of trades is
-/// an error.
+/// The trades of a pool that bought or sold `mint`, oldest first, with the
+/// price of `mint` each executed at. A row that names neither side as
+/// `mint`, or lacks a number, is dropped; a document that is not a list of
+/// trades is an error.
+///
+/// The API lists the newest first, by block and within a block (the live
+/// test checks the blocks). Timestamps are whole seconds and a busy pool
+/// trades several times a second, so the order of the list is the only
+/// record of which trade came just before a sell: it is reversed here, and
+/// sorting by block keeps it within a block.
 pub fn trades(document: &Value, mint: &str) -> Result<Vec<Trade>> {
-    Ok(Swap::list_from_json(document)?
+    let mut swaps = Swap::list_from_json(document)?;
+    swaps.reverse();
+    swaps.sort_by_key(|swap| swap.block_number);
+    Ok(swaps
         .iter()
         .filter_map(|swap| {
             let (side, price) = if swap.from_token.as_deref() == Some(mint) {
@@ -327,6 +336,7 @@ mod tests {
                 "volume_in_usd": usd, "block_timestamp": "2026-12-09T12:41:49Z", "kind": "sell"
             }})
         };
+        // Newest first, as the API lists them: the buy came before the sell.
         let document = json!({"data": [
             trade(MINT, depth::WSOL, "0.5", "61.0", json!("120.5")),
             trade(depth::WSOL, MINT, "61.1", "0.51", json!(40)),
@@ -341,17 +351,48 @@ mod tests {
             [
                 Trade {
                     time,
-                    side: Side::Sell,
-                    usd: 120.5,
-                    price_usd: 0.5
-                },
-                Trade {
-                    time,
                     side: Side::Buy,
                     usd: 40.0,
                     price_usd: 0.51
                 },
+                Trade {
+                    time,
+                    side: Side::Sell,
+                    usd: 120.5,
+                    price_usd: 0.5
+                },
             ]
+        );
+        // In the same second the list order decides which trade came
+        // first, and the pairing follows it: the sell is measured against
+        // the small buy before it, not the other way round.
+        let tape = json!({"data": [
+            trade(MINT, depth::WSOL, "0.5", "61.0", json!("120.5")),
+            trade(depth::WSOL, MINT, "61.1", "0.51", json!(10)),
+        ]});
+        let sells = sells_from_trades(&trades(&tape, MINT).unwrap());
+        assert_eq!(sells.len(), 1);
+        assert_eq!(
+            (sells[0].price_before, sells[0].price_executed),
+            (0.51, 0.5)
+        );
+        // Blocks order trades across seconds whatever the list says.
+        let block = |row: Value, number: u64| {
+            let mut row = row;
+            row["attributes"]["block_number"] = json!(number);
+            row
+        };
+        let shuffled = json!({"data": [
+            block(trade(depth::WSOL, MINT, "61.1", "0.51", json!(40)), 7),
+            block(trade(MINT, depth::WSOL, "0.5", "61.0", json!("120.5")), 9),
+        ]});
+        assert_eq!(
+            trades(&shuffled, MINT)
+                .unwrap()
+                .iter()
+                .map(|t| t.side)
+                .collect::<Vec<_>>(),
+            [Side::Buy, Side::Sell]
         );
         // An empty tape is empty; a document that is not a tape is an
         // error, not an empty tape.

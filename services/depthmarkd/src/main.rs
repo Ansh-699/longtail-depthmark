@@ -3,16 +3,22 @@
 //! ```sh
 //! depthmarkd snapshot --rule rule.json --fixtures services/depthmarkd/fixtures
 //! depthmarkd snapshot --rule rule.json             # live, needs COINGECKO_API_KEY
-//! depthmarkd audit    --rule rule.json --quotes quotes.json [--fixtures dir]
+//! depthmarkd audit    --rule a.json [--rule b.json ...] (--quotes quotes.json | --jupiter)
+//!                     [--fixtures dir] [--universe N] [--audit-tokens N] [--pools]
 //! depthmarkd run                                   # the service; see .env.example
 //! ```
 //! `snapshot` runs one pass of the method and prints the index it gives;
-//! `audit` compares that pass with an aggregator's quotes. `--json` prints
-//! the whole result instead of the table.
+//! `audit` runs a pass for each rule, says how much of it the trades could
+//! measure, and compares the estimates with an aggregator's quotes: from a
+//! file, or Jupiter's public API at the matching impact (`--jupiter`).
+//! `--json` prints the whole result instead of the tables.
 mod cg;
 mod chain;
 mod history;
 mod http;
+mod jupiter;
+#[cfg(test)]
+mod live;
 mod rebalance;
 mod reporter;
 mod run;
@@ -33,8 +39,20 @@ impl Args {
         let at = self.0.iter().position(|arg| arg == name)?;
         self.0.get(at + 1).map(String::as_str)
     }
+    fn values(&self, name: &str) -> Vec<&str> {
+        self.0
+            .windows(2)
+            .filter(|pair| pair[0] == name)
+            .map(|pair| pair[1].as_str())
+            .collect()
+    }
     fn flag(&self, name: &str) -> bool {
         self.0.iter().any(|arg| arg == name)
+    }
+    fn number(&self, name: &str, default: usize) -> Result<usize> {
+        self.value(name)
+            .map_or(Ok(default), str::parse)
+            .with_context(|| format!("{name} takes a whole number"))
     }
 }
 
@@ -52,12 +70,16 @@ fn source(args: &Args) -> Result<Source> {
     ))
 }
 
-fn rule(args: &Args) -> Result<Rule> {
-    let path = args
-        .value("--rule")
-        .ok_or_else(|| anyhow!("--rule <file> is required"))?;
+fn read_rule(path: &str) -> Result<Rule> {
     let text = std::fs::read_to_string(path).with_context(|| format!("reading {path}"))?;
     Rule::parse(&text).map_err(|error| anyhow!("{path}: {error:?}"))
+}
+
+fn rule(args: &Args) -> Result<Rule> {
+    read_rule(
+        args.value("--rule")
+            .ok_or_else(|| anyhow!("--rule <file> is required"))?,
+    )
 }
 
 #[tokio::main]
@@ -74,16 +96,56 @@ async fn main() -> Result<()> {
             }
         }
         Some("audit") => {
-            let quotes = args.value("--quotes").ok_or_else(|| anyhow!("--quotes <file> is required"))?;
-            let quotes = serde_json::from_str(&std::fs::read_to_string(quotes).with_context(|| format!("reading {quotes}"))?)?;
-            let snapshot = snapshot::build(&source(&args)?, &rule(&args)?, &[], now).await?;
-            let rows = snapshot::audit(&snapshot, &quotes);
-            if args.flag("--json") {
-                println!("{}", serde_json::to_string_pretty(&rows)?);
+            let quotes: Option<serde_json::Value> = match args.value("--quotes") {
+                Some(path) => Some(serde_json::from_str(
+                    &std::fs::read_to_string(path).with_context(|| format!("reading {path}"))?,
+                )?),
+                None => None,
+            };
+            let jupiter = if args.flag("--jupiter") {
+                Some(jupiter::Jupiter::public()?)
             } else {
-                print!("{}", snapshot::render_audit(&rows));
+                None
+            };
+            if quotes.is_none() && jupiter.is_none() {
+                bail!("audit needs --quotes <file> or --jupiter");
             }
-            if rows.iter().any(|row| !row.within) {
+            let rules = args.values("--rule");
+            if rules.is_empty() {
+                bail!("--rule <file> is required");
+            }
+            let universe = args.number("--universe", snapshot::UNIVERSE_MAX)?;
+            let per_rule = args.number("--audit-tokens", 8)?;
+            // One source for every rule: what they share is fetched once.
+            let source = source(&args)?;
+            let json = args.flag("--json");
+            let mut all = vec![];
+            for path in rules {
+                let snapshot =
+                    snapshot::build_with(&source, &read_rule(path)?, &[], now, universe).await?;
+                let rows = match (&jupiter, &quotes) {
+                    (Some(jupiter), _) => jupiter::audit(jupiter, &snapshot, per_rule).await,
+                    (None, Some(quotes)) => snapshot::audit(&snapshot, quotes),
+                    (None, None) => unreachable!("checked above"),
+                };
+                if !json {
+                    println!("== {path}");
+                    print!("{}", snapshot::render(&snapshot));
+                    print!("{}", snapshot::render_coverage(&snapshot));
+                    if args.flag("--pools") {
+                        print!("{}", snapshot::render_pools(&snapshot));
+                    }
+                    print!("{}", snapshot::render_audit(&rows));
+                }
+                all.extend(rows);
+            }
+            if json {
+                println!("{}", serde_json::to_string_pretty(&all)?);
+            } else {
+                let passed = all.iter().filter(|row| row.within).count();
+                println!("All rules: {passed} of {} within 2x of the aggregator.", all.len());
+            }
+            if all.iter().any(|row| !row.within) {
                 std::process::exit(1);
             }
         }
@@ -94,7 +156,7 @@ async fn main() -> Result<()> {
             let token = std::env::var("SERVICE_TOKEN").ok();
             run::run(run::Config::from_env()?, http::App::new(source, token), &budget).await?;
         }
-        _ => bail!("usage: depthmarkd run | snapshot|audit --rule <file> [--fixtures <dir>] [--quotes <file>] [--json]"),
+        _ => bail!("usage: depthmarkd run | snapshot --rule <file> [--fixtures <dir>] [--json] | audit --rule <file>... (--quotes <file> | --jupiter) [--fixtures <dir>] [--universe N] [--audit-tokens N] [--pools] [--json]"),
     }
     Ok(())
 }
