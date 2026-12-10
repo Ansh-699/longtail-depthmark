@@ -30,6 +30,7 @@ export const OPCODE = {
   roll: 13,
   scheduleCrank: 14,
   closeState: 15,
+  cancelCrank: 16,
 } as const;
 
 export const MAX_CONSTITUENTS = 25;

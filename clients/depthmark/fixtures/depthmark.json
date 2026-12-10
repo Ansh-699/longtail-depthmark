@@ -625,6 +625,47 @@
     {
       "accounts": [
         [
+          "GyGKxMyg1p9SsHfm15MkNUu1u9TN2JtTspcdmrtGUdse",
+          true,
+          false
+        ],
+        [
+          "VLzPgzYMi5vPGjj1MoHgYRfuZMVh7x5EUgX2o2zTF2Q",
+          false,
+          false
+        ],
+        [
+          "6e94RQ8BnrWLtekjFbCu5bBhkXRoJEs5Tw5YijRYfoA4",
+          false,
+          true
+        ],
+        [
+          "3nL5HQFg6LEo7vosDwMkV3KFsCru5kQmmibqi8Yvdm4g",
+          false,
+          true
+        ],
+        [
+          "MagicVau1t999999999999999999999999999999999",
+          false,
+          true
+        ],
+        [
+          "Magic11111111111111111111111111111111111111",
+          false,
+          false
+        ],
+        [
+          "eHyd5BU8QffvHi4GnXwxrK4WpS7pM2x9UGKHBWii7mf",
+          false,
+          false
+        ]
+      ],
+      "data": "10",
+      "name": "cancelCrank"
+    },
+    {
+      "accounts": [
+        [
           "Ho4iHDpq7ySyjCbeYvB8pNwiH5r3x5BomCqiQRDzMyJN",
           false,
           false
@@ -891,6 +932,7 @@
     }
   },
   "opcodes": {
+    "cancelCrank": 16,
     "closeIndex": 7,
     "closeState": 15,
     "createIndex": 4,

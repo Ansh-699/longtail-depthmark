@@ -333,6 +333,10 @@ fn build() -> Value {
         "scheduleCrank",
         world.schedule_crank(id, crank_kind::UPDATE_LEVEL, 40, 0, 7, &[0, 1])
     );
+    record!(
+        "cancelCrank",
+        world.cancel_crank(crank_kind::UPDATE_LEVEL, id, 7)
+    );
     // A day on, the base rolls.
     world.tick(DAY);
     let now = world.now();
@@ -397,7 +401,7 @@ fn build() -> Value {
             "retireIndex": RETIRE_INDEX, "closeIndex": CLOSE_INDEX, "initPage": INIT_PAGE,
             "setToken": SET_TOKEN, "postPrices": POST_PRICES, "reseed": RESEED,
             "updateLevel": UPDATE_LEVEL, "roll": ROLL, "scheduleCrank": SCHEDULE_CRANK,
-            "closeState": CLOSE_STATE,
+            "closeState": CLOSE_STATE, "cancelCrank": CANCEL_CRANK,
         },
         "constants": {
             "maxConstituents": MAX_CONSTITUENTS, "minConstituents": MIN_CONSTITUENTS,
@@ -556,13 +560,14 @@ fn the_recorded_run_reaches_every_instruction() {
             "reseed",
             "updateLevel",
             "scheduleCrank",
+            "cancelCrank",
             "roll",
             "retireIndex",
             "closeState",
             "closeIndex",
         ]
     );
-    // One recorded instruction per opcode, 16 in all (InitPage three times).
+    // One recorded instruction per opcode, 17 in all (InitPage three times).
     let mut opcodes: Vec<u8> = fixture["instructions"]
         .as_array()
         .unwrap()
@@ -571,7 +576,7 @@ fn the_recorded_run_reaches_every_instruction() {
         .collect();
     opcodes.sort();
     opcodes.dedup();
-    assert_eq!(opcodes, (0u8..16).collect::<Vec<_>>());
+    assert_eq!(opcodes, (0u8..17).collect::<Vec<_>>());
     let level = &fixture["samples"]["levels"]["values"]["level"];
     assert!(level["seq"].as_str().unwrap().parse::<u64>().unwrap() >= 3);
     assert_ne!(level["level"], level["emaLevel"]);

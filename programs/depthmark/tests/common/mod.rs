@@ -519,6 +519,25 @@ impl World {
         self.env.send(ix, &[&reporter])
     }
 
+    pub fn cancel_crank_ix(&self, reporter: &Address, crank: Address) -> Instruction {
+        let accounts = vec![
+            rs(*reporter),
+            r(registry()),
+            w(payer()),
+            w(crank),
+            w(MAGIC_VAULT),
+            r(MAGIC_PROGRAM),
+            r(HYDRA),
+        ];
+        self.env.ix(vec![CANCEL_CRANK], accounts)
+    }
+
+    pub fn cancel_crank(&mut self, kind: u8, id: u32, nonce: u32) -> Sent {
+        let reporter = self.reporter_key();
+        let ix = self.cancel_crank_ix(&reporter.pubkey(), Self::crank_address(kind, id, nonce));
+        self.env.send(ix, &[&reporter])
+    }
+
     pub fn close_state_as(&mut self, reporter: &Keypair, id: u32, pages: &[u8]) -> Sent {
         let mut accounts = vec![
             ws(reporter.pubkey()),

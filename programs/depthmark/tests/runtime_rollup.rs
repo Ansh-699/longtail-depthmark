@@ -430,7 +430,6 @@ fn hydra_create(
 #[test]
 fn schedule_crank_creates_a_hydra_crank_for_the_instruction_a_client_sends() {
     let (mut world, id, _) = index_in_rollup();
-    let reporter = world.reporter_key();
     // A rollup that has run a while: a crank due from slot 0 would run
     // once a slot until it caught up with this one.
     const SLOT: u64 = 5_000_000;
@@ -455,7 +454,14 @@ fn schedule_crank_creates_a_hydra_crank_for_the_instruction_a_client_sends() {
         let seed = crank_seed(kind, id, nonce);
         assert_eq!(
             calls[0].data,
-            hydra_create(seed, reporter.pubkey(), SLOT + interval, interval, remaining, &expected)
+            hydra_create(
+                seed,
+                payer(),
+                SLOT + interval,
+                interval,
+                remaining,
+                &expected
+            )
         );
         // The same bytes as the official crate writes for these arguments.
         let metas: Vec<crank::SchedMeta> = expected
@@ -468,7 +474,8 @@ fn schedule_crank_creates_a_hydra_crank_for_the_instruction_a_client_sends() {
             .collect();
         let args = crank::CreateArgs {
             seed,
-            authority: reporter.pubkey().to_bytes(),
+            // The payer may cancel it (CancelCrank); a wallet cannot.
+            authority: payer().to_bytes(),
             // The first run one interval from now.
             start_slot: SLOT + interval,
             interval_slots: interval,
@@ -548,9 +555,58 @@ fn schedule_crank_refuses_wrong_rollup_accounts() {
     // A first run past the last slot there is.
     world.env.svm.warp_to_slot(1);
     let never = world.schedule_crank_ix(&reporter.pubkey(), id, 0, u64::MAX, 0, 1, &[0, 1]);
-    assert_err(world.env.send(never, &[&reporter]), KitError::ArithmeticOverflow);
+    assert_err(
+        world.env.send(never, &[&reporter]),
+        KitError::ArithmeticOverflow,
+    );
     let meta = world.env.send(good, &[&reporter]).unwrap();
     assert_eq!(recorded_calls(&meta, &HYDRA).len(), 1);
+}
+
+#[test]
+fn cancel_crank_has_hydra_cancel_with_the_payer_as_authority() {
+    let (mut world, id, _) = index_in_rollup();
+    let reporter = world.reporter_key();
+    world
+        .schedule_crank(id, crank_kind::UPDATE_LEVEL, 40, 0, 1, &[0, 1])
+        .unwrap();
+    let crank_address = World::crank_address(crank_kind::UPDATE_LEVEL, id, 1);
+    let good = world.cancel_crank_ix(&reporter.pubkey(), crank_address);
+
+    // Only a reporter.
+    let stranger = world.env.funded(Keypair::new());
+    for key in [stranger, world.admin_key()] {
+        let ix = world.cancel_crank_ix(&key.pubkey(), crank_address);
+        assert_err(world.env.send(ix, &[&key]), Error::Unauthorized);
+    }
+    for (index, wrong, error) in [
+        (2, w(registry()), KitError::InvalidAccount), // not the payer
+        (4, w(registry()), KitError::MagicBlockInvalidAccount), // not the vault
+        (5, r(SYSTEM), KitError::MagicBlockInvalidAccount), // not the Magic program
+        (6, r(MAGIC_PROGRAM), KitError::MagicBlockInvalidAccount), // not Hydra
+    ] {
+        let mut bad = good.clone();
+        bad.accounts[index] = wrong;
+        assert_err(world.env.send(bad, &[&reporter]), error);
+    }
+
+    // Hydra's Cancel (discriminator 2), signed by the payer as the crank's
+    // authority, which takes the rent back.
+    let meta = world.env.send(good, &[&reporter]).expect("CancelCrank");
+    let calls = recorded_calls(&meta, &HYDRA);
+    assert_eq!(calls.len(), 1);
+    assert!(magic_calls(&meta).is_empty());
+    assert_eq!(calls[0].data, [2]);
+    assert_eq!(
+        seen(&calls[0]),
+        [
+            (payer(), true, true),
+            (crank_address, false, true),
+            (payer(), true, true),
+            (MAGIC_VAULT, false, true),
+            (MAGIC_PROGRAM, false, false),
+        ]
+    );
 }
 
 #[test]

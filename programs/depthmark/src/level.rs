@@ -497,9 +497,9 @@ pub fn crank_seed(kind: u8, id: u32, nonce: u32) -> [u8; 32] {
 /// Has Hydra run `UpdateLevel` or `Roll` for the index every
 /// `interval_slots` rollup slots, `remaining` times, over the accounts
 /// given here, the first run one interval from now. The crank is
-/// sponsored by the payer and the reporter may cancel it. A reseed that
-/// changes the pages needs a new crank. In local mode this only runs the
-/// checks.
+/// sponsored by the payer, which is also its cancel authority: a reporter
+/// cancels it with `CancelCrank`. A reseed that changes the pages needs a
+/// new crank. In local mode this only runs the checks.
 pub fn schedule_crank(
     program_id: &Address,
     accounts: &[AccountView],
@@ -589,12 +589,55 @@ pub fn schedule_crank(
         magic_program,
         hydra_program,
         crank_seed(kind, state.id, nonce),
-        reporter.address().to_bytes(),
+        payer.address().to_bytes(),
         start_slot,
         interval_slots,
         remaining,
         instruction,
         &signers,
+    )
+}
+
+/// 16 `CancelCrank` (rollup; a reporter): `[reporter (s), registry, payer
+/// (w), crank (w), magic_vault (w), magic_program, hydra_program]`.
+///
+/// Cancels one of the program's Hydra cranks; its rent goes back to the
+/// payer. A crank that a reseed replaced, or of an index that retired,
+/// otherwise stays for good: it keeps running, or fails until Hydra's
+/// cranker parks it, and holds its rent. The payer is every crank's
+/// authority because a wallet cannot be: Hydra refunds a cancelled
+/// crank's rent to its authority, and the rollup refuses a transaction
+/// that credits a wallet it does not hold (`InvalidAccountForFee` on the
+/// local rollup, 10 Dec 2026). In local mode this only runs the checks.
+pub fn cancel_crank(program_id: &Address, accounts: &[AccountView]) -> ProgramResult {
+    let [reporter, registry, payer, crank_view, magic_vault, magic_program, hydra_program, ..] =
+        accounts
+    else {
+        return Err(ProgramError::NotEnoughAccountKeys);
+    };
+    let registry = load_registry(registry, program_id)?;
+    require_reporter(registry, reporter)?;
+    let payer_bump = payer_bump(payer, program_id)?;
+    if *magic_vault.address() != magicblock::EPHEMERAL_VAULT_ID
+        || *magic_program.address() != magicblock::MAGIC_PROGRAM_ID
+        || *hydra_program.address() != crank::HYDRA_EPHEMERAL_PROGRAM_ID
+    {
+        return Err(KitError::MagicBlockInvalidAccount.into());
+    }
+    if !registry.rollup() {
+        return Ok(());
+    }
+    let pb = [payer_bump];
+    let payer_seeds = seeds!(PAYER_SEED, &pb);
+    // Hydra checks that the crank is its own and that the payer is its
+    // authority.
+    crank::ephemeral::cancel(
+        payer,
+        crank_view,
+        payer,
+        magic_vault,
+        magic_program,
+        &[Signer::from(&payer_seeds)],
     )
 }
 

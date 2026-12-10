@@ -144,7 +144,7 @@ export async function roll(program: Address, p: { id: number; pages: readonly nu
   return instruction(program, new Data(OPCODE.roll), [r(await specPda(program, p.id)), w(await statePda(program, p.id)), w(await levelPagePda(program, p.id)), ...(await pages(program, p.pages, r))]);
 }
 
-/** 14. Has Hydra send `updateLevel` or `roll` every `intervalSlots` slots, `remaining` times (0 = forever). Rollup. */
+/** 14. Has Hydra send `updateLevel` or `roll` every `intervalSlots` slots, the first one interval from now, `remaining` times (0 = forever). `cancelCrank` ends it. Rollup. */
 export async function scheduleCrank(program: Address, p: { reporter: Address; id: number; kind: "updateLevel" | "roll"; intervalSlots: Int; remaining?: Int; nonce: number; pages: readonly number[] }): Promise<Instruction> {
   const kind = p.kind === "roll" ? 1 : 0;
   const data = new Data(OPCODE.scheduleCrank)
@@ -164,6 +164,23 @@ export async function scheduleCrank(program: Address, p: { reporter: Address; id
     r(MAGIC_PROGRAM_ID),
     r(HYDRA_PROGRAM_ID),
     ...(await pages(program, p.pages, r)),
+  ]);
+}
+
+/**
+ * 16. Cancels the crank `scheduleCrank` made for `(kind, id, nonce)`; its rent goes back to the payer, the
+ * crank's authority. Send it once a reseed has replaced the crank or the index has retired. Rollup.
+ */
+export async function cancelCrank(program: Address, p: { reporter: Address; id: number; kind: "updateLevel" | "roll"; nonce: number }): Promise<Instruction> {
+  const kind = p.kind === "roll" ? 1 : 0;
+  return instruction(program, new Data(OPCODE.cancelCrank), [
+    rs(p.reporter),
+    r(await registryPda(program)),
+    w(await payerPda(program)),
+    w(await crankPda(program, kind, p.id, p.nonce)),
+    w(MAGIC_VAULT_ID),
+    r(MAGIC_PROGRAM_ID),
+    r(HYDRA_PROGRAM_ID),
   ]);
 }
 

@@ -208,6 +208,7 @@ describe("the client against the Rust fixtures", () => {
       reseed: await dm.reseed(program, { reporter, id, refs, pages, maxAgeS }),
       updateLevel: await dm.updateLevel(program, { id, pages }),
       scheduleCrank: await dm.scheduleCrank(program, { reporter, id, kind: "updateLevel", intervalSlots: crank.intervalSlots, remaining: crank.remaining, nonce: crank.nonce, pages }),
+      cancelCrank: await dm.cancelCrank(program, { reporter, id, kind: "updateLevel", nonce: crank.nonce }),
       roll: await dm.roll(program, { id, pages }),
       retireIndex: await dm.retireIndex(program, { signer: creator, id }),
       closeState: await dm.closeState(program, { reporter, id, pages }),

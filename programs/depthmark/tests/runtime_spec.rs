@@ -69,7 +69,7 @@ fn init_registry_refuses_a_wrong_address_and_malformed_data() {
 #[test]
 fn unknown_instructions_are_refused() {
     let mut world = World::local();
-    for data in [vec![], vec![16], vec![195], vec![255]] {
+    for data in [vec![], vec![17], vec![195], vec![255]] {
         let ix = world.env.ix(data, vec![w(registry())]);
         assert_err(world.env.send_payer(ix), Error::InvalidInstruction);
     }

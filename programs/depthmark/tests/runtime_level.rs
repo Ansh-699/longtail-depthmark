@@ -609,6 +609,24 @@ fn schedule_crank_checks_everything_in_local_mode() {
 }
 
 #[test]
+fn cancel_crank_checks_everything_in_local_mode() {
+    let (mut world, id) = World::five();
+    let reporter = world.reporter_key();
+    world.cancel_crank(crank_kind::UPDATE_LEVEL, id, 1).unwrap();
+    let crank = World::crank_address(crank_kind::UPDATE_LEVEL, id, 1);
+    for key in [outsider(&mut world), world.admin_key()] {
+        let ix = world.cancel_crank_ix(&key.pubkey(), crank);
+        assert_err(world.env.send(ix, &[&key]), Error::Unauthorized);
+    }
+    let mut not_hydra = world.cancel_crank_ix(&reporter.pubkey(), crank);
+    not_hydra.accounts[6] = r(MAGIC_PROGRAM);
+    assert_err(
+        world.env.send(not_hydra, &[&reporter]),
+        KitError::MagicBlockInvalidAccount,
+    );
+}
+
+#[test]
 fn close_state_needs_a_retired_index_and_lets_go_of_its_slots() {
     let (mut world, id) = World::five();
     let reporter = world.reporter_key();

@@ -53,6 +53,7 @@ pub mod opcode {
     pub const ROLL: u8 = 13;
     pub const SCHEDULE_CRANK: u8 = 14;
     pub const CLOSE_STATE: u8 = 15;
+    pub const CANCEL_CRANK: u8 = 16;
 }
 
 pub fn process_instruction(
@@ -89,6 +90,7 @@ pub fn process_instruction(
         ROLL => level::roll(program_id, accounts),
         SCHEDULE_CRANK => level::schedule_crank(program_id, accounts, data),
         CLOSE_STATE => level::close_state(program_id, accounts),
+        CANCEL_CRANK => level::cancel_crank(program_id, accounts),
         _ => Err(Error::InvalidInstruction.into()),
     }
 }
