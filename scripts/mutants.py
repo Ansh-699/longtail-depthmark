@@ -168,12 +168,23 @@ MUTANTS = [
     (P + "level.rs", "    if pages.len() != distinct {\n        return Err(Error::BadParams.into());\n    }\n", "", "a crank with extra pages"),
     (P + "level.rs", "        crank_kind::ROLL => (opcode::ROLL, true),", "        crank_kind::ROLL => (opcode::ROLL, false),", "the roll crank cannot write the state"),
     (P + "level.rs", "        crank_kind::UPDATE_LEVEL => (opcode::UPDATE_LEVEL, false),", "        crank_kind::UPDATE_LEVEL => (opcode::ROLL, false),", "the update crank schedules a roll"),
-    # The vault, Magic, Hydra and crank-address checks moved into
-    # rollup-kit's crank::schedule (tested there); runtime_rollup's
-    # schedule_crank_refuses_wrong_rollup_accounts still drives them.
-    (P + "level.rs", "    let authority = reporter.address().to_bytes();", "    let authority = [0; 32];", "a crank nobody can cancel"),
-    (P + "level.rs", "    if remaining == 0 {\n        crank::schedule(", "    if true {\n        crank::schedule(", "every crank runs forever"),
-    (P + "level.rs", "    if remaining == 0 {\n        crank::schedule(", "    if false {\n        crank::schedule(", "no crank runs forever"),
+    (P + "level.rs", "    let start_slot = Clock::get()?\n        .slot\n        .checked_add(interval_slots)\n        .ok_or_else(overflow)?;", "    let start_slot = 0;", "a new crank is due from slot 0"),
+    (P + "level.rs", "        .checked_add(interval_slots)\n        .ok_or_else(overflow)?;", "        .wrapping_add(interval_slots);", "a first run past the last slot wraps"),
+    (P + "level.rs", "        payer.address().to_bytes(),\n        start_slot,", "        reporter.address().to_bytes(),\n        start_slot,", "a wallet is the crank's authority"),
+    (P + "level.rs", "        payer.address().to_bytes(),\n        start_slot,", "        [0; 32],\n        start_slot,", "a crank nobody can cancel"),
+    # The vault, Magic, Hydra and crank-address checks of ScheduleCrank are
+    # in kit_gaps.rs (the kit's helper cannot set a start slot).
+    (P + "kit_gaps.rs", "    if *vault.address() != magicblock::EPHEMERAL_VAULT_ID\n        || *magic_program", "    if *magic_program", "a crank with any vault"),
+    (P + "kit_gaps.rs", "        || *magic_program.address() != magicblock::MAGIC_PROGRAM_ID\n", "", "a crank with any Magic program"),
+    (P + "kit_gaps.rs", "        || *hydra_program.address() != crank::HYDRA_EPHEMERAL_PROGRAM_ID\n", "", "a crank with any Hydra"),
+    (P + "kit_gaps.rs", "        || *crank.address() != crank::crank_address(sponsor.address(), &seed)\n", "", "a crank at any address"),
+    (P + "kit_gaps.rs", "            remaining,\n            priority_tip: 0,", "            remaining: 0,\n            priority_tip: 0,", "every crank runs forever"),
+    # --- level.rs: CancelCrank ---
+    (P + "level.rs", "    require_reporter(registry, reporter)?;\n    let payer_bump = payer_bump(payer, program_id)?;\n    if *magic_vault", "    let payer_bump = payer_bump(payer, program_id)?;\n    if *magic_vault", "anyone cancels a crank"),
+    (P + "level.rs", "    if *magic_vault.address() != magicblock::EPHEMERAL_VAULT_ID\n        || *magic_program", "    if *magic_program", "CancelCrank with any vault"),
+    (P + "level.rs", "        || *magic_program.address() != magicblock::MAGIC_PROGRAM_ID\n        || *hydra_program", "        || *hydra_program", "CancelCrank with any Magic program"),
+    (P + "level.rs", "        || *hydra_program.address() != crank::HYDRA_EPHEMERAL_PROGRAM_ID\n    {\n        return Err(KitError::MagicBlockInvalidAccount.into());\n    }\n    if !registry.rollup()", "    {\n        return Err(KitError::MagicBlockInvalidAccount.into());\n    }\n    if !registry.rollup()", "CancelCrank with any Hydra"),
+    (P + "level.rs", "    if !registry.rollup() {\n        return Ok(());\n    }\n    let pb = [payer_bump];\n    let payer_seeds = seeds!(PAYER_SEED, &pb);\n    // Hydra checks", "    let pb = [payer_bump];\n    let payer_seeds = seeds!(PAYER_SEED, &pb);\n    // Hydra checks", "CancelCrank calls Hydra in local mode"),
     (P + "level.rs", "    let registry = load_registry(registry, program_id)?;\n    require_reporter(registry, reporter)?;\n    let state = load_state_mut(state_view, program_id)?;", "    let registry = load_registry(registry, program_id)?;\n    let state = load_state_mut(state_view, program_id)?;", "anyone closes a state"),
     (P + "level.rs", "        if spec.id != id {\n            return Err(KitError::InvalidAccount.into());\n        }\n        if spec.status != status::RETIRED {", "        if spec.status != status::RETIRED {", "a state closed under another index's spec"),
     (P + "level.rs", "        if spec.status != status::RETIRED {\n            return Err(Error::NotRetired.into());\n        }", "", "the state of a live index closed"),
