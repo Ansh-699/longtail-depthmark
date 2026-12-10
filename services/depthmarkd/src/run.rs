@@ -19,7 +19,7 @@ use std::{
 
 use anyhow::{anyhow, bail, Context, Result};
 use depthmark::{
-    level::{DEFAULT_MAX_AGE_S, MAX_MAX_AGE_S},
+    level::{DEFAULT_MAX_AGE_S, MAX_MAX_AGE_S, ROLL_INTERVAL},
     spec::REBALANCE_INTERVAL,
     state::{
         crank_kind, page_kind, slot_of, status, IndexSpec, IndexState, LevelBoard, LevelSlot,
@@ -46,10 +46,17 @@ use crate::{
 
 /// Board pages the service looks for.
 const MAX_BOARD_PAGES: u8 = 8;
-/// A rollup slot, for turning seconds into crank intervals.
-// ponytail: MagicBlock's default block time from memory; read it from the
-// validator before relying on a crank's period.
+/// A rollup slot, for turning seconds into crank intervals: the rollup's
+/// configured block time, and 50.0 ms on average on the local rollup
+/// (10 Dec 2026).
 const SLOT_MS: u64 = 50;
+/// UpdateLevel's crank: every 30 s.
+const UPDATE_EVERY_SLOTS: u64 = 30_000 / SLOT_MS;
+/// Roll's crank: every day and an hour. `Roll` refuses to run before a
+/// full day, and Hydra's cranker parks a crank after ten failures in a row
+/// (about 13 s on the local rollup), so a crank due a little early would
+/// never roll.
+const ROLL_EVERY_SLOTS: u64 = (ROLL_INTERVAL as u64 + 3_600) * 1_000 / SLOT_MS;
 /// A snapshot's pool price is compared with the feed while it is this fresh.
 const CROSS_CHECK_AGE_S: u64 = 600;
 /// A constituent without a fresh price for this long is dead.
@@ -521,6 +528,12 @@ pub async fn reconcile(config: &Config, app: &App) -> Result<()> {
     for index in refresh_chain(config, app).await? {
         let spec = &index.spec;
         if spec.status != status::ACTIVE {
+            // A retired or suspended index's cranks can only fail now.
+            if let Some(state) = index.state.as_ref().filter(|state| state.n > 0) {
+                for kind in [crank_kind::UPDATE_LEVEL, crank_kind::ROLL] {
+                    cancel_crank(config, kind, index.id, state.epoch).await;
+                }
+            }
             continue;
         }
         let held = index.state.as_ref().filter(|state| state.n > 0);
@@ -636,27 +649,23 @@ pub async fn reconcile(config: &Config, app: &App) -> Result<()> {
                             pages
                         });
                 // A fresh crank each epoch: the pages may have changed.
-                let update = program.schedule_crank(
-                    &reporter,
-                    index.id,
-                    crank_kind::UPDATE_LEVEL,
-                    30_000 / SLOT_MS,
-                    0,
-                    spec.epoch,
-                    &own,
-                );
-                let roll = program.schedule_crank(
-                    &reporter,
-                    index.id,
-                    crank_kind::ROLL,
-                    86_400_000 / SLOT_MS,
-                    0,
-                    spec.epoch,
-                    &own,
-                );
-                for instruction in [update, roll] {
-                    if let Err(error) = send(&config.er, &config.reporter, &[instruction]).await {
-                        tracing::warn!(index = index.id, %error, "ScheduleCrank failed; the service updates the level itself");
+                for (kind, every) in [
+                    (crank_kind::UPDATE_LEVEL, UPDATE_EVERY_SLOTS),
+                    (crank_kind::ROLL, ROLL_EVERY_SLOTS),
+                ] {
+                    let schedule = program
+                        .schedule_crank(&reporter, index.id, kind, every, 0, spec.epoch, &own);
+                    match send(&config.er, &config.reporter, &[schedule]).await {
+                        Err(error) => {
+                            tracing::warn!(index = index.id, kind, %error, "ScheduleCrank failed; the service updates the level itself")
+                        }
+                        // The crank this one replaces: on other pages it
+                        // only fails, on the same pages it runs twice.
+                        Ok(()) => {
+                            if let Some(old) = held {
+                                cancel_crank(config, kind, index.id, old.epoch).await;
+                            }
+                        }
                     }
                 }
             }
@@ -666,6 +675,23 @@ pub async fn reconcile(config: &Config, app: &App) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Cancels the index's crank of `kind` scheduled at epoch `nonce`, if it
+/// is still there. Left alone it would hold its rent and keep running or
+/// failing: a wallet cannot cancel it in the rollup, only the program can.
+async fn cancel_crank(config: &Config, kind: u8, id: u32, nonce: u32) {
+    let program = &config.program;
+    if !matches!(
+        config.er.account(&program.crank(kind, id, nonce)).await,
+        Ok(Some(_))
+    ) {
+        return;
+    }
+    let cancel = program.cancel_crank(&config.reporter.pubkey(), kind, id, nonce);
+    if let Err(error) = send(&config.er, &config.reporter, &[cancel]).await {
+        tracing::warn!(index = id, kind, nonce, %error, "CancelCrank failed; the next pass tries again");
+    }
 }
 
 /// Reads the payer's balance in the rollup into `/status`. On a failed read

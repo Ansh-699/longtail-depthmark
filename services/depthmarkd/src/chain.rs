@@ -253,6 +253,21 @@ impl Program {
         self.ix(data, accounts)
     }
 
+    /// 16 `CancelCrank`: ends the crank `schedule_crank` made for
+    /// `(kind, id, nonce)`; its rent goes back to the payer.
+    pub fn cancel_crank(&self, reporter: &Pubkey, kind: u8, id: u32, nonce: u32) -> Instruction {
+        let accounts = vec![
+            rs(*reporter),
+            r(self.registry()),
+            w(self.payer()),
+            w(self.crank(kind, id, nonce)),
+            w(magicblock::EPHEMERAL_VAULT_ID.to_bytes()),
+            r(magicblock::MAGIC_PROGRAM_ID.to_bytes()),
+            r(crank::HYDRA_EPHEMERAL_PROGRAM_ID.to_bytes()),
+        ];
+        self.ix(vec![opcode::CANCEL_CRANK], accounts)
+    }
+
     /// 15 `CloseState`. Not sent by any loop yet: closing a retired
     /// index's state is an operator step.
     #[allow(dead_code)]
@@ -440,6 +455,10 @@ pub(crate) mod tests {
             (
                 "scheduleCrank",
                 program.schedule_crank(&reporter, id, crank_kind::UPDATE_LEVEL, 40, 0, 7, &pages),
+            ),
+            (
+                "cancelCrank",
+                program.cancel_crank(&reporter, crank_kind::UPDATE_LEVEL, id, 7),
             ),
             ("roll", program.roll(id, &pages)),
             ("closeState", program.close_state(&reporter, id, &pages)),
