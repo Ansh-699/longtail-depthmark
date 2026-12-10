@@ -3,7 +3,7 @@
  * creator signs and the relay pays for.
  */
 import { address, createSolanaRpc } from "@solana/kit";
-import { buildTransaction, fetchAccounts, type SigningWallet } from "rollup-kit-web";
+import { fetchAccounts, signForRelay, type SigningWallet } from "rollup-kit-web";
 
 import { createIndex, decodeRegistry, registryPda, specPda } from "../../clients/depthmark/src/index.js";
 import { API } from "./api.js";
@@ -36,7 +36,8 @@ export async function publish(form: RuleForm, name: string, wallet: SigningWalle
   if (!registry) throw new Error("The program is not initialised on this cluster.");
   const id = decodeRegistry(registry.data).indexCount + 1;
   const instruction = await createIndex(program, { payer: relayer, creator: address(wallet.address), id, ...params(form), name, rule: canonical(form) });
-  const signed = await wallet.signTransaction(await buildTransaction(rpc, relayer, [instruction]));
+  // The creator signs; the relayer's signature is added by the relay.
+  const signed = await signForRelay(rpc, wallet, relayer, [instruction]);
 
   const response = await fetch(`${API}/api/relay`, {
     method: "POST",

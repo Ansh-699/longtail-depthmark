@@ -11,11 +11,12 @@
  *
  * Never deployed in this round: no account, no keys.
  */
-import { createKeyPairFromBytes, getAddressFromPublicKey, getBase64EncodedWireTransaction, getTransactionDecoder, partiallySignTransaction, type Address } from "@solana/kit";
+import { createKeyPairSignerFromBytes, type Address } from "@solana/kit";
+import { coSign } from "rollup-kit-web";
 
 import { importVerificationKey, verifyPrivyToken } from "./auth.js";
 import { NOTE_SCHEMA, NOTE_TTL_SECONDS, noteKey, writeNote, type NoteModel } from "./notes.js";
-import { MAX_PER_USER, checkCreateIndex } from "./relay.js";
+import { MAX_PER_USER, checkRelay } from "./relay.js";
 
 // The few binding methods used, so the Worker needs no types package.
 interface Kv {
@@ -88,19 +89,18 @@ async function relay(request: Request, env: Env): Promise<Response> {
     return reply({ error: "transaction: base64 expected" }, 400);
   }
 
-  const keyPair = await createKeyPairFromBytes(Uint8Array.from(JSON.parse(env.RELAYER_KEYPAIR_JSON) as number[]));
-  const relayer = await getAddressFromPublicKey(keyPair.publicKey);
-  const check = checkCreateIndex(wire, { program: env.DEPTHMARK_PROGRAM_ID as Address, relayer });
+  const relayer = await createKeyPairSignerFromBytes(Uint8Array.from(JSON.parse(env.RELAYER_KEYPAIR_JSON) as number[]));
+  const check = await checkRelay(wire, { program: env.DEPTHMARK_PROGRAM_ID as Address, relayer: relayer.address });
   if (!check.ok) return reply({ error: check.reason }, 400);
 
   const used = await env.DB.prepare("SELECT COUNT(*) AS n FROM relays WHERE privy_user = ?").bind(who).first<{ n: number }>();
   if ((used?.n ?? 0) >= MAX_PER_USER) return reply({ error: `the relay publishes ${MAX_PER_USER} indices for one account` }, 429);
 
-  const signed = await partiallySignTransaction([keyPair], getTransactionDecoder().decode(wire));
+  const signed = await coSign(wire, relayer);
   const sent = await fetch(env.L1_RPC_URL, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "sendTransaction", params: [getBase64EncodedWireTransaction(signed), { encoding: "base64" }] }),
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "sendTransaction", params: [btoa(Array.from(signed, (b) => String.fromCharCode(b)).join("")), { encoding: "base64" }] }),
   });
   const answer = (await sent.json()) as { result?: string; error?: { message?: string } };
   if (!answer.result) return reply({ error: answer.error?.message ?? "the transaction was refused" }, 502);
