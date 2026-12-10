@@ -299,6 +299,15 @@ async fn the_audited_categories_exist() {
         .filter_map(|row| row["category_id"].as_str())
         .collect();
     assert!(ids.len() > 100, "{} categories", ids.len());
+    let near: Vec<&&str> = ids
+        .iter()
+        .filter(|id| {
+            ["solana-meme", "ai-agent", "xstock"]
+                .iter()
+                .any(|part| id.contains(part))
+        })
+        .collect();
+    println!("nearby category ids: {near:?}");
     for category in AUDIT_CATEGORIES {
         assert!(ids.contains(&category), "no category {category}");
     }

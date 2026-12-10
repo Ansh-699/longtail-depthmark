@@ -31,10 +31,15 @@ pub const ATTRIBUTION: &str = "Powered by CoinGecko";
 /// DEX ids whose pools are `x * y = k` over the whole price range. Any
 /// other DEX is treated as concentrated: measured from its sells or not
 /// counted.
-// ponytail: an allow-list from memory of GeckoTerminal's ids, not checked
-// against a key. A wrong or missing id only moves a pool to the measured
-// path, never to a formula that does not fit it.
-pub const CONSTANT_PRODUCT_DEXES: [&str; 4] = ["raydium", "raydium-cpmm", "pumpswap", "fluxbeam"];
+///
+/// The ids were checked against GeckoTerminal's list of Solana DEXes on 10
+/// Dec 2026 (`live::the_constant_product_dex_ids_exist`): Raydium's
+/// constant-product pools of both programs come as `raydium` (there is no
+/// `raydium-cpmm`); its concentrated ones as `raydium-clmm`.
+// ponytail: which of the listed DEXes are constant product is still
+// judgement (the API does not say); a missing id only moves a pool to the
+// measured path, never to a formula that does not fit it.
+pub const CONSTANT_PRODUCT_DEXES: [&str; 3] = ["raydium", "pumpswap", "fluxbeam"];
 
 pub fn is_constant_product(dex: &str) -> bool {
     CONSTANT_PRODUCT_DEXES.contains(&dex)
