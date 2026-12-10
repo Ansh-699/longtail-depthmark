@@ -27,7 +27,7 @@ use indexmath::depth::{self, Side, Trade};
 use serde_json::Value;
 
 pub const NETWORK: &str = "solana";
-pub const ATTRIBUTION: &str = "Powered by CoinGecko";
+pub const ATTRIBUTION: &str = "Data by CoinGecko API. On-chain data provided by GeckoTerminal.";
 
 /// DEX ids whose pools are `x * y = k` over the whole price range. Any
 /// other DEX is treated as concentrated: measured from its sells or not

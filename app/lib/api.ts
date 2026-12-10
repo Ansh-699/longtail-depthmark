@@ -2,7 +2,6 @@
 import type { Point } from "./chart.js";
 
 export const API = (process.env.NEXT_PUBLIC_API_URL ?? "").replace(/\/$/, "");
-export const ATTRIBUTION = "Powered by CoinGecko";
 
 export interface LevelView {
   level: number;
@@ -48,7 +47,8 @@ export interface PoolRow {
   address: string;
   dex: string;
   method: string;
-  sells: number;
+  /** Trades on the tape the pool was measured from; 0 for a pool valued by its quote side. */
+  trades: number;
   seasonedUsd: number;
   depthUsd: number;
   sellableUsd: number;

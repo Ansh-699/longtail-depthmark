@@ -4,14 +4,21 @@ export default function Methodology() {
       <h1>Methodology</h1>
       <h2>Sellable value</h2>
       <p>
-        A token's sellable value is the dollars a holder would receive selling it into its pools until each pool's price has fallen by the index's impact, 2% by default. It is measured, not assumed. Every sell in a pool's recent trades shows what the
-        pool paid and how far the price fell; dollars out divided by that fall is the reserve the pool behaves as if it had. The median over the pool's largest sells is its depth, and sellable value is that depth times 1 − √(1 − impact).
+        A token's sellable value is the dollars a holder would receive selling it into its pools until each pool's price has fallen by the index's impact, 2% by default: the pool's depth times 1 − √(1 − impact). How depth is found depends on the pool.
       </p>
       <ul>
-        <li>A pool counts if it is quoted in USDC, USDT or SOL, is at least 72 hours old, holds at least $10,000 on its quote side and traded at least $1,000 in 24 hours.</li>
-        <li>A constant-product pool nobody sold into lately is valued from its composition, where the same formula is exact. Any other pool without enough sells is not counted.</li>
-        <li>A token's five deepest pools add up. It enters an index at the rule's floor and leaves below half of it.</li>
+        <li>A constant-product pool (Raydium, PumpSwap, FluxBeam) is as deep as its quote side: for x · y = k the formula is exact.</li>
+        <li>
+          Any other pool (concentrated liquidity, bins) is measured from its last 300 trades. Each change between two consecutive trade prices is fitted against the size of the two trades around it and the fee a change of side adds; the fit gives the reserve the pool trades like. A pool whose trades do not show a
+          price impact is not counted, and no pool is taken to be more than 25 times as deep as its quote side.
+        </li>
+        <li>A pool counts if it is quoted in USDC, USDT or SOL, is at least 72 hours old, holds at least $10,000 on its quote side and traded at least $1,000 in 24 hours. A token's five deepest pools add up.</li>
+        <li>A token enters an index at the rule's floor and leaves below half of it.</li>
       </ul>
+      <p>
+        Checked against Jupiter's quotes on 10 December 2026: 12 of 17 tokens across three sectors within 2 times. Where it is off it is mostly low, because liquidity held by private market makers is not in the pool data it reads. Details are in the
+        repository's <code>docs/depth-audit.md</code>.
+      </p>
       <h2>Weights</h2>
       <p>Weights are proportional to sellable value, capped per token, and sum to exactly 100%. The twin uses market cap with the same cap. Both are set on Solana once a week, or at once when a token dies.</p>
       <h2>Levels</h2>

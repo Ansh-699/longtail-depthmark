@@ -1,3 +1,4 @@
+import { Attribution } from "../../components/attribution";
 import { IndexChart } from "../../components/index-chart";
 import { LiveLevel } from "../../components/live-level";
 import { idOf, index, note } from "../../lib/api";
@@ -33,6 +34,7 @@ export default async function IndexPage({ params }: { params: Promise<{ slug: st
             <p>
               Weights differ from cap weights by <strong>{pct(selection.activeShare, 1)}</strong>.
             </p>
+            <Attribution />
           </aside>
         )}
       </div>

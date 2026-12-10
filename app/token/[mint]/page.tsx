@@ -1,3 +1,4 @@
+import { Attribution } from "../../components/attribution";
 import { token } from "../../lib/api";
 import { bps, pct, short, usd } from "../../lib/format";
 
@@ -15,6 +16,7 @@ export default async function TokenPage({ params }: { params: Promise<{ mint: st
         <p className="muted">
           exit ratio: {usd(row.sellableUsd)} sellable at {bps(impactBps)} impact against {usd(row.marketCapUsd)} {row.fdvAsCap ? "fully diluted value (no market cap is reported)" : "market cap"}
         </p>
+        <Attribution />
       </section>
       <h2>Pools</h2>
       <table>
@@ -35,7 +37,7 @@ export default async function TokenPage({ params }: { params: Promise<{ mint: st
                 <code>{short(pool.address)}</code>
               </td>
               <td>{pool.dex}</td>
-              <td>{pool.method === "measured" ? `measured from ${pool.sells} sells` : pool.method}</td>
+              <td>{pool.method === "measured" ? `measured from ${pool.trades} trades` : pool.method}</td>
               <td className="num">{usd(pool.seasonedUsd)}</td>
               <td className="num">{usd(pool.depthUsd)}</td>
               <td className="num">{usd(pool.sellableUsd)}</td>

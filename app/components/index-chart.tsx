@@ -1,4 +1,5 @@
 import { chart, type Point } from "../lib/chart";
+import { Attribution } from "./attribution";
 import { level } from "../lib/format";
 
 /** Two lines and the gap between them. Plain SVG: it renders on the server and needs no script. */
@@ -15,6 +16,7 @@ export function IndexChart({ points, width = 640, height = 240 }: { points: Poin
       <figcaption>
         <span className="key key-level">Sellable-weighted</span> <span className="key key-cap">Cap-weighted</span>
         <span className="muted"> 30-day backtest of the current weights</span>
+        <Attribution />
       </figcaption>
     </figure>
   );

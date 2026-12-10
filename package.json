@@ -11,6 +11,10 @@
   "scripts": {
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
+    "build:app": "next build --webpack",
+    "start:app": "next start",
+    "demo:api": "cargo run -q -p depthmarkd -- demo",
+    "smoke:app": "node scripts/smoke-app.mjs",
     "build:program": "cargo build-sbf --manifest-path programs/depthmark/Cargo.toml --features bpf-entrypoint --sbf-out-dir target/deploy && cargo build-sbf --manifest-path programs/consumer/Cargo.toml --features bpf-entrypoint --sbf-out-dir target/deploy",
     "test:program": "pnpm run build:program && cargo test -p depthmark --features runtime-tests",
     "generate:fixtures": "pnpm run build:program && GENERATE_FIXTURES=1 cargo test -p depthmark --features runtime-tests --test abi_fixtures",
@@ -20,7 +24,12 @@
     "snapshot": "cargo run -q -p depthmarkd -- snapshot --rule services/depthmarkd/fixtures/rule.sample.json --fixtures services/depthmarkd/fixtures"
   },
   "dependencies": {
+    "@privy-io/react-auth": "3.42.0",
+    "@solana-program/memo": "0.10.0",
+    "@solana-program/system": "0.10.0",
+    "@solana-program/token": "0.9.0",
     "@solana/kit": "5.5.1",
+    "next": "16.3.5",
     "react": "19.3.0",
     "react-dom": "19.3.0",
     "rollup-kit-web": "file:../rollup-kit"

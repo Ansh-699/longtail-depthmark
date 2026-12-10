@@ -919,7 +919,10 @@ mod tests {
                 ("GGG", Reason::BelowSellableMin)
             ]
         );
-        assert_eq!(snapshot.attribution, "Powered by CoinGecko");
+        assert_eq!(
+            snapshot.attribution,
+            "Data by CoinGecko API. On-chain data provided by GeckoTerminal."
+        );
         assert!(snapshot.notes.is_empty());
         // coins/list, coins/markets, tokens/multi, each token's pools (9),
         // pools/multi, and the trades of the four concentrated pools that
@@ -1042,7 +1045,10 @@ mod tests {
         let text = render(&snapshot);
         assert!(text.contains("7 constituents, active"), "{text}");
         assert!(text.contains("left out  DDD"), "{text}");
-        assert!(text.contains("Powered by CoinGecko"), "{text}");
+        assert!(
+            text.contains("Data by CoinGecko API. On-chain data provided by GeckoTerminal."),
+            "{text}"
+        );
     }
 
     #[tokio::test]

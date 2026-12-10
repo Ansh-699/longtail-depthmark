@@ -116,7 +116,8 @@ describe("the embed", () => {
     expect(html).toContain("<svg");
     expect(html).toContain("1,042.50");
     expect(html).toContain("+3.22%");
-    expect(html).toContain("Powered by CoinGecko");
+    expect(html).toContain("Data by CoinGecko API");
+    expect(html).toContain("On-chain data provided by GeckoTerminal");
     expect(html).toContain('href="https://depthmark.example/i/ai-agents-3"');
     // A name is text, never markup.
     expect(html).not.toContain("<agents>");
@@ -127,7 +128,8 @@ describe("the embed", () => {
     const html = embedHtml({ ...view, level: null, history: [] }, "");
     expect(html).toContain("no level yet");
     expect(html).not.toContain("<svg");
-    expect(html).toContain("Powered by CoinGecko");
+    expect(html).toContain("Data by CoinGecko API");
+    expect(html).toContain("On-chain data provided by GeckoTerminal");
   });
 
   it("finds the index id at the end of a slug", () => {

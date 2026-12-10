@@ -40,3 +40,5 @@ fieldset { border: 1px solid var(--line); border-radius: 8px; }
 .check { display: flex; gap: 8px; margin: 4px 0; }
 button { padding: 8px 16px; font: inherit; cursor: pointer; }
 .error { color: var(--bad); }
+.attribution { font-size: 13px; color: var(--muted); margin: 8px 0 0; }
+.card .attribution a { color: var(--muted); }

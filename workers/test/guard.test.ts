@@ -21,7 +21,7 @@ const facts = {
   impactPct: 2,
   largestWeightGaps: [{ symbol: "CCC", sellableWeightPct: 14.97, capWeightPct: 25, exitRatioPct: 0.0075, sellableUsd: 9045 }],
   leftOut: [{ symbol: "DDD", reason: "below_sellable_min" }],
-  source: "Powered by CoinGecko",
+  source: "Data by CoinGecko API. On-chain data provided by GeckoTerminal.",
 };
 
 describe("the number guard", () => {

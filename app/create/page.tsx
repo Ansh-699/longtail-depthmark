@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useMemo, useState } from "react";
 
+import { Attribution } from "../components/attribution";
 import { IndexChart } from "../components/index-chart";
 import { API, type Preview } from "../lib/api";
 import { bps, pct, usd } from "../lib/format";
@@ -92,7 +93,9 @@ function Composer() {
             {problem}
           </p>
         ))}
-        {!session.signedIn ? (
+        {!session.enabled ? (
+          <p className="muted">Sign-in is not configured on this deployment: the rule can be composed, not previewed or published.</p>
+        ) : !session.signedIn ? (
           <button type="button" onClick={session.login} disabled={!session.ready}>
             Sign in to preview and publish
           </button>
@@ -119,7 +122,7 @@ function Composer() {
           <>
             <p>
               <strong>{selection.constituents.length} tokens</strong>
-              {!selection.active && " — too few for this cap: the index would be suspended."} {usd(selection.sellableUsd)} sellable of {usd(selection.marketCapUsd)} ({pct(selection.sellableShare)}).
+              {!selection.active && ": too few for this cap, the index would be suspended."} {usd(selection.sellableUsd)} sellable of {usd(selection.marketCapUsd)} ({pct(selection.sellableShare)}).
             </p>
             <IndexChart points={preview.history} width={480} height={180} />
             <table>
@@ -142,7 +145,7 @@ function Composer() {
                 ))}
               </tbody>
             </table>
-            <p className="muted">Powered by CoinGecko</p>
+            <Attribution />
           </>
         )}
         <pre>{rule}</pre>

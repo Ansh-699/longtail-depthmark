@@ -1,3 +1,4 @@
+import { Attribution } from "./components/attribution";
 import { Leaderboard } from "./components/leaderboard";
 import { indices } from "./lib/api";
 import { level, pct, signedPct } from "./lib/format";
@@ -15,18 +16,22 @@ export default async function Home() {
       {featured.length > 0 && (
         <section className="cards">
           {featured.map((row) => (
-            <a key={row.id} href={`/i/${row.slug}`} className="card">
-              <h2>{row.name}</h2>
+            <article key={row.id} className="card">
+              <h2>
+                <a href={`/i/${row.slug}`}>{row.name}</a>
+              </h2>
               <p className="big">{pct(row.sellableShare)}</p>
               <p className="muted">of its market cap is sellable at 2% impact</p>
               <p>
                 {level(row.level)} <span className="muted">{signedPct(row.gap)} against cap-weighted</span>
               </p>
-            </a>
+              <Attribution />
+            </article>
           ))}
         </section>
       )}
       <Leaderboard rows={rows} />
+      {rows.length > 0 && <Attribution />}
     </>
   );
 }

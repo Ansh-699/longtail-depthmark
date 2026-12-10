@@ -169,7 +169,7 @@ async fn main() -> Result<()> {
             let rule = read_rule(&format!("{dir}/rule.sample.json"))?;
             // The samples were made for 9 Dec 2026, 12:00 UTC.
             http::load_demo(&app, &rule, 1_796_817_600, now as i64).await?;
-            println!("sample data on http://{bind}/api (index 1). Powered by CoinGecko (invented values).");
+            println!("sample data on http://{bind}/api (index 1), invented values. Data by CoinGecko API. On-chain data provided by GeckoTerminal.");
             feed_kit::status::serve(bind, axum::Router::new().nest("/api", http::routes(app))).await?;
         }
         Some("run") => {

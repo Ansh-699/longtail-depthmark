@@ -571,7 +571,10 @@ mod tests {
         let app = app().await;
         let (status, list) = get_(&app, "/v1/indices").await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(list["attribution"], "Powered by CoinGecko");
+        assert_eq!(
+            list["attribution"],
+            "Data by CoinGecko API. On-chain data provided by GeckoTerminal."
+        );
         let row = &list["indices"][0];
         assert_eq!(
             (
@@ -598,7 +601,10 @@ mod tests {
             7
         );
         assert_eq!(one["index"]["level"]["state"], "live");
-        assert_eq!(one["attribution"], "Powered by CoinGecko");
+        assert_eq!(
+            one["attribution"],
+            "Data by CoinGecko API. On-chain data provided by GeckoTerminal."
+        );
 
         let (_, history) = get_(&app, "/v1/index/3/history").await;
         assert_eq!(history["points"].as_array().unwrap().len(), 30);
@@ -647,7 +653,10 @@ mod tests {
         assert_eq!(facts["constituents"], 7);
         assert_eq!(facts["marketCapUsd"], 874_000_000.0);
         assert_eq!(facts["impactPct"], 2.0);
-        assert_eq!(facts["source"], "Powered by CoinGecko");
+        assert_eq!(
+            facts["source"],
+            "Data by CoinGecko API. On-chain data provided by GeckoTerminal."
+        );
         let gaps = facts["largestWeightGaps"].as_array().unwrap();
         assert_eq!(gaps.len(), 5);
         // The widest gap first: CCC holds 25% by cap and about 15% by
@@ -697,7 +706,10 @@ mod tests {
                 7
             );
             assert_eq!(preview["history"].as_array().unwrap().len(), 30);
-            assert_eq!(preview["attribution"], "Powered by CoinGecko");
+            assert_eq!(
+                preview["attribution"],
+                "Data by CoinGecko API. On-chain data provided by GeckoTerminal."
+            );
         }
         // A rule outside its bounds, and something that is not a rule.
         let (status, refusal) = call(

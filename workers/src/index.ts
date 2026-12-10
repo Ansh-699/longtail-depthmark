@@ -47,7 +47,7 @@ export interface Env {
   SERVICE_TOKEN: string;
 }
 
-export const ATTRIBUTION = "Powered by CoinGecko";
+export const ATTRIBUTION = "Data by CoinGecko API. On-chain data provided by GeckoTerminal.";
 const MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
 
 const reply = (body: unknown, status = 200, headers: Record<string, string> = {}) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
