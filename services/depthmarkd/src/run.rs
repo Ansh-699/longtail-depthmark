@@ -27,7 +27,7 @@ use depthmark::{
     },
 };
 use feed_kit::{
-    budget::{Budget, Poll},
+    budget::{Budget, BudgetStatus, Poll},
     rpc::Rpc,
     solana::{b58, pubkey, sign_transaction, Instruction, Keypair, Pubkey},
     topup::TopUp,
@@ -178,6 +178,15 @@ impl Config {
             Poll::new("depth", self.depth_every, DEPTH_PASS_CALLS),
         ]
     }
+}
+
+/// Previews an hour the budget can carry besides the service's own polling,
+/// each counted at a depth pass's calls. Any signed-in user may ask for a
+/// preview: unrationed, previews would spend the calls the prices need and
+/// halt every index. A pro key with the default polling carries one an hour.
+pub fn preview_allowance(status: &BudgetStatus) -> u32 {
+    let spare = status.monthly.saturating_sub(status.planned_per_month);
+    (spare / (30 * 24) / u64::from(DEPTH_PASS_CALLS)).min(u64::from(u32::MAX)) as u32
 }
 
 /// One index as the chain holds it.
@@ -689,6 +698,8 @@ pub async fn refresh_payer(er: &Rpc, app: &App) -> Result<()> {
 pub async fn run(config: Config, app: Arc<App>, budget: &Budget) -> Result<()> {
     // Refuse a polling plan the key cannot carry before the first call.
     budget.plan(&config.polls())?;
+    app.previews_per_hour
+        .store(preview_allowance(&budget.status()), Ordering::Relaxed);
     let registry: Registry = config
         .l1
         .account(&config.program.registry())
@@ -1158,6 +1169,38 @@ mod tests {
             .add(&held, &posted, tick + 3 * every, max_age)
             .unwrap();
         assert_eq!(totals.live, 0);
+    }
+
+    #[test]
+    fn previews_are_rationed_to_what_the_polling_leaves() {
+        let polls = config("http://127.0.0.1:1", "http://127.0.0.1:2").polls();
+        // The hackathon key, with the service's own polling planned on it.
+        let budget = Budget::new(500, 500_000);
+        budget.plan(&polls).unwrap();
+        let status = budget.status();
+        let per_hour = preview_allowance(&status);
+        // A preview may spend a depth pass's worth of calls: a month of
+        // previews at the allowance fits what the polling leaves.
+        let spare = status.monthly - status.planned_per_month;
+        assert!(
+            u64::from(per_hour) * 30 * 24 * u64::from(DEPTH_PASS_CALLS) <= spare,
+            "{per_hour} previews an hour spend more than the {spare} calls the prices leave"
+        );
+        assert_eq!(per_hour, 1);
+        // A budget the polling fills leaves none.
+        let full = Budget::new(500, status.planned_per_month);
+        full.plan(&polls).unwrap();
+        assert_eq!(preview_allowance(&full.status()), 0);
+    }
+
+    #[tokio::test]
+    async fn the_service_rations_previews_from_its_budget_when_it_starts() {
+        // No registry to read: `run` stops there, after the budget's checks.
+        let (url, _) = rpc_server(vec![]).await;
+        let app = App::new(crate::source::Source::Dir("/nonexistent".into()), None);
+        let budget = Budget::new(500, 500_000);
+        assert!(run(config(&url, &url), app.clone(), &budget).await.is_err());
+        assert_eq!(app.previews_per_hour.load(Ordering::Relaxed), 1);
     }
 
     #[test]

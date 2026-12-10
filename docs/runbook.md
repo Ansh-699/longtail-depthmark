@@ -37,7 +37,7 @@ depthmarkd run          # every variable in .env.example's depthmarkd section
 
 * `/status`: indices held, the last landed price post, and the payer: its rollup balance, the minimum and `low`. `/healthz` answers 503 after 30 s without a landed post.
 * Loops: prices every `PRICE_EVERY_S` (60), then a reconcile pass (slots, states, reseeds, cranks, a nudge for a lagging level) and a read of the payer's balance; depth every `DEPTH_EVERY_S` (7,200), which also sends due weights; the top-up job every 60 s in rollup mode.
-* Budget: the service refuses to start if the polling plan (prices, and 300 calls per depth pass) does not fit the key's month. A pro key carries 194,400 of its 500,000 calls a month.
+* Budget: the service refuses to start if the polling plan (prices, and 300 calls per depth pass) does not fit the key's month. A pro key carries 194,400 of its 500,000 calls a month. Previews get what is left, counted at 300 calls each: one an hour on a pro key, then 429 until the next hour.
 
 ## The Worker and the app
 

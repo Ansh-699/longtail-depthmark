@@ -191,4 +191,4 @@ toolchain/runtime.env    .github/workflows/ci.yml   .env.example
 * The history endpoint is a backtest of the current weights, not past levels: those may not be stored.
 * Depth is refreshed every two hours, not every ten minutes: a pass over a 60-coin universe is planned at 300 calls. The price cross-check compares the feed with the deepest pool's price from the last depth pass while that is under ten minutes old.
 * A rule's `megafilter` and `checks` are stored and parsed but not applied yet; the snapshot says so in its notes.
-* The preview needs a signed-in user, because each one costs CoinGecko calls.
+* The preview needs a signed-in user, because each one costs CoinGecko calls, and previews are rationed to what the budget leaves after the service's own polling (one an hour on a pro key); beyond that the service answers 429.

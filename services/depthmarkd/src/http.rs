@@ -15,8 +15,8 @@
 use std::{
     collections::BTreeMap,
     sync::{
-        atomic::{AtomicU64, Ordering},
-        Arc, RwLock,
+        atomic::{AtomicU32, AtomicU64, Ordering},
+        Arc, Mutex, RwLock,
     },
 };
 
@@ -205,6 +205,12 @@ pub struct App {
     pub token: Option<String>,
     /// Unix time of the last price post seen on the board.
     pub last_landed: AtomicU64,
+    /// Previews run in one hour at most, whoever asks: each spends up to a
+    /// depth pass's worth of CoinGecko calls from the budget the prices
+    /// live on. `run` sets it from the budget; unlimited otherwise.
+    pub previews_per_hour: AtomicU32,
+    /// `(hour, previews run in it)`.
+    previews: Mutex<(u64, u32)>,
     /// The program's delegated payer; `None` until the service knows it.
     pub payer: RwLock<Option<PayerStatus>>,
 }
@@ -216,6 +222,8 @@ impl App {
             source,
             token: token.filter(|token| !token.is_empty()),
             last_landed: AtomicU64::new(0),
+            previews_per_hour: AtomicU32::new(u32::MAX),
+            previews: Mutex::new((0, 0)),
             payer: RwLock::new(None),
         })
     }
@@ -313,6 +321,17 @@ fn authorized(expected: &str, presented: Option<&str>) -> bool {
             == 0
 }
 
+/// Counts a preview against the hour's allowance; false once it is spent.
+fn take_preview(app: &App, now: u64) -> bool {
+    let mut window = app.previews.lock().expect("preview lock");
+    if window.0 != now / 3_600 {
+        *window = (now / 3_600, 0);
+    }
+    let allowed = window.1 < app.previews_per_hour.load(Ordering::Relaxed);
+    window.1 += u32::from(allowed);
+    allowed
+}
+
 async fn preview(
     State(app): State<Arc<App>>,
     headers: axum::http::HeaderMap,
@@ -341,6 +360,12 @@ async fn preview(
     };
     let rule = Rule::parse(&text)
         .map_err(|error| refuse(StatusCode::UNPROCESSABLE_ENTITY, format!("rule: {error:?}")))?;
+    if !take_preview(&app, feed_kit::now_s()) {
+        return Err(refuse(
+            StatusCode::TOO_MANY_REQUESTS,
+            "previews are rationed: each spends CoinGecko calls the prices need; try again next hour",
+        ));
+    }
     let unavailable = |error: anyhow::Error| refuse(StatusCode::BAD_GATEWAY, error.to_string());
     let snapshot = snapshot::build(&app.source, &rule, &[], feed_kit::now_s())
         .await
@@ -736,6 +761,39 @@ mod tests {
             call(&app, post_(json!({"rule": missing}))).await.0,
             StatusCode::BAD_GATEWAY
         );
+    }
+
+    #[tokio::test]
+    async fn previews_stop_when_the_hours_allowance_is_spent() {
+        let app = App::new(fixtures(), None);
+        app.previews_per_hour.store(2, Ordering::Relaxed);
+        let post_ = |body: Value| {
+            Request::post("/v1/preview")
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap()
+        };
+        // A rule that does not parse costs nothing and counts for nothing.
+        let bad = json!({"rule": 7});
+        assert_eq!(
+            call(&app, post_(bad)).await.0,
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        for _ in 0..2 {
+            assert_eq!(
+                call(&app, post_(json!({"rule": RULE}))).await.0,
+                StatusCode::OK
+            );
+        }
+        let (status, refusal) = call(&app, post_(json!({"rule": RULE}))).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{refusal}");
+        // The next hour has its own.
+        let next = (feed_kit::now_s() / 3_600 + 1) * 3_600;
+        assert!(take_preview(&app, next) && take_preview(&app, next + 1));
+        assert!(!take_preview(&app, next + 2));
+        // None at all when the polling leaves nothing.
+        app.previews_per_hour.store(0, Ordering::Relaxed);
+        assert!(!take_preview(&app, next + 3_600));
     }
 
     #[tokio::test]
