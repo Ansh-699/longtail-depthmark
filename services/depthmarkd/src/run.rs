@@ -19,6 +19,7 @@ use std::{
 
 use anyhow::{anyhow, bail, Context, Result};
 use depthmark::{
+    level::{DEFAULT_MAX_AGE_S, MAX_MAX_AGE_S},
     spec::REBALANCE_INTERVAL,
     state::{
         crank_kind, page_kind, slot_of, status, IndexSpec, IndexState, LevelBoard, LevelSlot,
@@ -154,6 +155,16 @@ impl Config {
             self.payer_min_sol,
             self.payer_topup_sol,
         )
+    }
+
+    /// How long an index holds a price fresh, given to every `Reseed`: two
+    /// of the service's own price intervals, so a price posted at one tick
+    /// lasts until the next tick's post has landed, with one tick to spare.
+    /// The program's default (30 s) is shorter than the default interval
+    /// (60 s): every index would halt for half of each minute.
+    pub fn price_max_age_s(&self) -> u16 {
+        let twice = self.price_every.as_secs().saturating_mul(2);
+        twice.clamp(u64::from(DEFAULT_MAX_AGE_S), u64::from(MAX_MAX_AGE_S)) as u16
     }
 
     /// The polling this configuration will do, for the budget to accept or
@@ -565,7 +576,13 @@ pub async fn reconcile(config: &Config, app: &App) -> Result<()> {
             )
             .await;
         }
-        if !reseed_ready(&boards, &mints, &places, now, 30) {
+        if !reseed_ready(
+            &boards,
+            &mints,
+            &places,
+            now,
+            i64::from(config.price_max_age_s()),
+        ) {
             continue;
         }
         let mut pages: Vec<u8> = vec![];
@@ -587,7 +604,14 @@ pub async fn reconcile(config: &Config, app: &App) -> Result<()> {
         match send(
             &config.er,
             &config.reporter,
-            &[program.reseed(&reporter, index.id, resume, 0, &places, &pages)],
+            &[program.reseed(
+                &reporter,
+                index.id,
+                resume,
+                config.price_max_age_s(),
+                &places,
+                &pages,
+            )],
         )
         .await
         {
@@ -1079,6 +1103,61 @@ mod tests {
         }
         std::env::remove_var("DEPTHMARK_TEST_SOL");
         assert_eq!(sol("DEPTHMARK_TEST_SOL", 0.05).unwrap(), 0.05);
+    }
+
+    #[test]
+    fn a_price_posted_at_one_tick_is_fresh_until_the_next_lands() {
+        use crate::reporter::decide_post;
+        use depthmark::{level::Totals, state::WEIGHT_ONE};
+
+        let config = config("http://127.0.0.1:1", "http://127.0.0.1:2");
+        let every = config.price_every.as_secs() as i64;
+        let tick = 1_796_817_600;
+        // What `price_tick` posts for a token at one tick...
+        let empty = TokenSlot {
+            mint: [1; 32],
+            ..TokenSlot::default()
+        };
+        let reading = Reading {
+            price_usd: 2.5,
+            as_of: tick as u64,
+            conf_bps: 20,
+        };
+        let (_, price, conf_bps, publish_time) = decide_post(0, &empty, &reading, tick).unwrap();
+        let posted = TokenSlot {
+            price,
+            conf_bps,
+            publish_time,
+            seq: 1,
+            ..empty
+        };
+        // ...is what `UpdateLevel` values it at until the next tick's post
+        // lands, some seconds after that tick.
+        let held = StateConstituent {
+            mint: [1; 32],
+            base_price: price,
+            dw_sell: WEIGHT_ONE,
+            dw_cap: WEIGHT_ONE,
+            ..StateConstituent::default()
+        };
+        let max_age = i64::from(config.price_max_age_s());
+        for now in [tick + every / 2, tick + every + 10] {
+            let mut totals = Totals::default();
+            totals.add(&held, &posted, now, max_age).unwrap();
+            assert_eq!(
+                (totals.live, totals.flags(1)),
+                (1, 0),
+                "stale {} s after its post: every index halts",
+                now - tick
+            );
+        }
+        // The program takes it, and a price that missed two ticks is stale.
+        assert!((5..=900).contains(&config.price_max_age_s()));
+        let mut totals = Totals::default();
+        totals
+            .add(&held, &posted, tick + 3 * every, max_age)
+            .unwrap();
+        assert_eq!(totals.live, 0);
     }
 
     #[test]
