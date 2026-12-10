@@ -24,6 +24,9 @@ pub struct Candidate {
     /// In the index's current weights: it stays down to half the entry
     /// threshold.
     pub was_member: bool,
+    /// The reporter can post its price: the feed has one, and its counted
+    /// pools agree within the confidence a post may carry (2%).
+    pub priceable: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -52,6 +55,10 @@ pub enum Reason {
     NotInTop,
     /// The address is not a Solana address.
     BadMint,
+    /// No price the reporter may post: the feed has none, or its pools
+    /// disagree by more than a post's confidence allows. A constituent
+    /// without a price would hold up the index's reseed.
+    Unpriceable,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -138,6 +145,10 @@ pub fn select(rule: &Rule, candidates: &[Candidate]) -> Selection {
                 drop(Reason::BelowFdvMin);
                 continue;
             }
+        }
+        if !candidate.priceable {
+            drop(Reason::Unpriceable);
+            continue;
         }
         passed.push((candidate, key, cap));
     }
@@ -235,6 +246,7 @@ mod tests {
             market_cap_usd: Some(cap),
             fdv_usd: Some(cap * 2.0),
             was_member: false,
+            priceable: true,
         }
     }
 
@@ -307,6 +319,29 @@ mod tests {
         assert_eq!(weights.len(), 7);
         assert!(weights.windows(2).all(|pair| pair[0].0 < pair[1].0));
         assert_eq!(weights[6], ([7; 32], 2_500, 2_500));
+    }
+
+    #[test]
+    fn a_token_the_reporter_cannot_price_is_not_chosen() {
+        let rule = Rule::parse(RULE).unwrap();
+        let mut candidates = seven();
+        // The deepest token, whose pools disagree by more than a post's
+        // confidence allows: its price would never reach the board, and
+        // the reseed that loads these weights would wait for it forever.
+        candidates[0].priceable = false; // T7
+        let selection = select(&rule, &candidates);
+        assert!(selection.active);
+        let dropped: Vec<(&str, Reason)> = selection
+            .dropped
+            .iter()
+            .map(|d| (d.symbol.as_str(), d.reason))
+            .collect();
+        assert_eq!(dropped, [("T7", Reason::Unpriceable)]);
+        assert_eq!(selection.constituents.len(), 6);
+        assert!(selection
+            .weights()
+            .iter()
+            .all(|(mint, ..)| *mint != [7; 32]));
     }
 
     #[test]

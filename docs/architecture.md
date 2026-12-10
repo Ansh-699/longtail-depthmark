@@ -42,7 +42,7 @@ ema       closes elapsed / (300 + elapsed) of the gap to the level at each updat
 
 Weights are basis points on Solana and billionths in the rollup. Both columns of a state always sum to exactly 1e9: `Reseed` multiplies bps by 100,000, and `Roll` rounds each drifted weight down and gives what rounding dropped to the largest. So at unchanged prices a level equals its base level exactly, which is what makes a roll and a rebalance continuous to the atom. The property test holds a floating-point buy-and-hold portfolio next to the program through 1,400 steps; the largest gap seen is far below one part in a million.
 
-A dead token: its price goes stale, its contribution freezes at the last posted price, confidence widens. The service then retires the slot and sends emergency weights without it, so the rug is taken as a loss at the last price rather than dropped from history.
+A dead token: its price goes stale, its contribution freezes at the last posted price, confidence widens. After 30 minutes the service sends emergency weights without it (the slot is left as it is, not retired), so the rug is taken as a loss at the last price rather than dropped from history. A token the reporter could not price at all (no feed price, or pools more than 2% apart, wider than a post's confidence may be) is not chosen in the first place: the reseed that loads the weights would wait for its price forever.
 
 ## Depth method
 

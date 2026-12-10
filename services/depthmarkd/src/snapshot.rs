@@ -380,9 +380,10 @@ pub async fn build_with(
                 cg::pool_price(info, &coin.mint)
             })
             .collect();
+        let spread = crate::reporter::dispersion_bps(&prices);
         rows.push(TokenRow {
             pool_price_usd: prices.first().copied(),
-            price_spread_bps: crate::reporter::dispersion_bps(&prices),
+            price_spread_bps: spread,
             mint: coin.mint.clone(),
             symbol: coin.symbol.clone(),
             name: coin.name.clone(),
@@ -404,6 +405,10 @@ pub async fn build_with(
             market_cap_usd: coin.market_cap_usd,
             fdv_usd: coin.fdv_usd,
             was_member: members.contains(&coin.mint),
+            priceable: crate::reporter::priceable(
+                token.and_then(|t| cg::positive(t.price_usd)),
+                spread,
+            ),
         });
     }
 
@@ -874,6 +879,58 @@ mod tests {
 
     fn close(a: f64, b: f64, tolerance: f64) -> bool {
         (a - b).abs() <= tolerance * b.abs()
+    }
+
+    #[tokio::test]
+    async fn a_token_whose_pools_disagree_is_left_out() {
+        use crate::reporter::{decide_post, Reading};
+        use depthmark::state::TokenSlot;
+        // The sample sector, with one of AAA's two pools priced 3.7% above
+        // the other: a copy in the repository's own (ignored) target/.
+        let from = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures"));
+        let dir = PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../target/test-fixtures/pools-disagree"
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        for entry in std::fs::read_dir(&from).unwrap() {
+            let path = entry.unwrap().path();
+            std::fs::copy(&path, dir.join(path.file_name().unwrap())).unwrap();
+        }
+        let pools = std::fs::read_to_string(from.join("pools-multi.sample.json")).unwrap();
+        let mut pools: serde_json::Value = serde_json::from_str(&pools).unwrap();
+        for pool in pools["data"].as_array_mut().unwrap() {
+            if pool["id"] == "solana_86V32cu56KBneWGHoNFUYv36dg68ig66fqyu7uhuSysE" {
+                pool["attributes"]["base_token_price_usd"] = "0.85".into();
+            }
+        }
+        std::fs::write(dir.join("pools-multi.sample.json"), pools.to_string()).unwrap();
+
+        let snapshot = build(&Source::Dir(dir), &Rule::parse(RULE).unwrap(), &[], NOW)
+            .await
+            .unwrap();
+        let aaa = token(&snapshot, "AAA");
+        let spread = aaa.price_spread_bps.unwrap();
+        assert!(spread > 200, "{spread}");
+        // The reporter never posts a reading that uncertain...
+        let reading = Reading {
+            price_usd: aaa.price_usd.unwrap(),
+            as_of: NOW,
+            conf_bps: spread,
+        };
+        let empty = TokenSlot {
+            mint: [1; 32],
+            ..TokenSlot::default()
+        };
+        assert_eq!(decide_post(0, &empty, &reading, NOW as i64), None);
+        // ...so the deepest token of the sector is not chosen.
+        let s = &snapshot.selection;
+        assert!(s.active);
+        assert!(s.constituents.iter().all(|c| c.symbol != "AAA"));
+        assert!(s
+            .dropped
+            .iter()
+            .any(|d| d.symbol == "AAA" && d.reason == Reason::Unpriceable));
     }
 
     #[tokio::test]

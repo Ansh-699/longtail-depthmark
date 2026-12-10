@@ -40,7 +40,7 @@ use crate::{
     chain::{pages_of, read, Program},
     http::{history_of, level_view, slug, App, PayerStatus},
     rebalance::weekly_due,
-    reporter::{assign_slots, crank_lagging, cross_checked, plan_posts, Reading},
+    reporter::{assign_slots, crank_lagging, cross_checked, plan_posts, Reading, DEFAULT_CONF_BPS},
     snapshot::{self, MULTI},
 };
 
@@ -490,7 +490,7 @@ pub async fn price_tick(config: &Config, app: &App) -> Result<()> {
                 Reading {
                     price_usd,
                     as_of: now,
-                    conf_bps: spread.unwrap_or(50),
+                    conf_bps: spread.unwrap_or(DEFAULT_CONF_BPS),
                 },
             );
         }

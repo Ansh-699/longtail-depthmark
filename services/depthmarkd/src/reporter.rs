@@ -33,6 +33,8 @@ pub const POST_WHEN_MOVED_BPS: u64 = 10;
 pub const SOURCE_MAX_AGE_S: u64 = 180;
 /// Two sources further apart than this do not agree.
 pub const CROSS_CHECK_BPS: f64 = 200.0;
+/// A reading's confidence when its token's pools give no spread.
+pub const DEFAULT_CONF_BPS: u16 = 50;
 
 /// What the source says a token costs.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -66,6 +68,18 @@ pub fn dispersion_bps(prices: &[f64]) -> Option<u16> {
 /// Whether two sources agree on a price to within [`CROSS_CHECK_BPS`].
 pub fn cross_checked(price: f64, other: f64) -> bool {
     price > 0.0 && other > 0.0 && ((price / other - 1.0).abs() * 10_000.0) <= CROSS_CHECK_BPS
+}
+
+/// Whether the reporter posts this token's price at all: a feed price the
+/// board can hold, and the spread of its pools (or the default) inside the
+/// confidence a post may carry. [`decide_post`] refuses everything else, so
+/// a token that fails this must not be chosen for an index: its reseed
+/// would wait for a price that never comes.
+pub fn priceable(price_usd: Option<f64>, spread_bps: Option<u16>) -> bool {
+    let target = price_usd.map_or(0.0, |price| (price * PRICE_SCALE).round());
+    target >= 1.0
+        && target < i64::MAX as f64
+        && u64::from(spread_bps.unwrap_or(DEFAULT_CONF_BPS)) <= PRICE_CAPS.max_confidence_bps
 }
 
 /// The post for one slot, if one is due and the reading can be trusted.
@@ -211,6 +225,29 @@ mod tests {
         };
         u64::from(post.2) <= PRICE_CAPS.max_confidence_bps
             && check_post(&previous, post.1 as i64, 0, post.3, now, &PRICE_CAPS).is_ok()
+    }
+
+    #[test]
+    fn priceable_is_what_decide_post_would_ever_post() {
+        let empty = slot(1, 0, 0);
+        for price in [None, Some(0.82), Some(1e-13), Some(-1.0), Some(f64::NAN)] {
+            for spread in [None, Some(0), Some(200), Some(201), Some(u16::MAX)] {
+                let posted = price.and_then(|price_usd| {
+                    let reading = Reading {
+                        price_usd,
+                        as_of: 1_000,
+                        conf_bps: spread.unwrap_or(DEFAULT_CONF_BPS),
+                    };
+                    decide_post(0, &empty, &reading, 1_000)
+                });
+                assert_eq!(
+                    priceable(price, spread),
+                    posted.is_some(),
+                    "{price:?} {spread:?}"
+                );
+            }
+        }
+        assert!(priceable(Some(0.82), Some(200)) && !priceable(Some(0.82), Some(201)));
     }
 
     #[test]
