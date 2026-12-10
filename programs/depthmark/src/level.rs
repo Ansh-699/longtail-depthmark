@@ -46,8 +46,6 @@ pub const ROLL_INTERVAL: i64 = 24 * 3_600;
 pub const EMA_SECONDS: i64 = 300;
 /// A crank instruction's accounts: spec, state, level page, board pages.
 pub const CRANK_ACCOUNTS: usize = 3 + MAX_PAGES;
-/// Room for a Hydra `Create` with one such instruction of one data byte.
-pub const CRANK_DATA_MAX: usize = 1 + 100 + 35 + CRANK_ACCOUNTS * 33 + 1;
 
 fn overflow() -> ProgramError {
     KitError::ArithmeticOverflow.into()
@@ -551,15 +549,6 @@ pub fn schedule_crank(
         return Ok(());
     }
 
-    let seed = crank_seed(kind, state.id, nonce);
-    let (crank_address, _) = crank::find_ephemeral_crank_pda(payer.address().as_array(), &seed);
-    if *magic_vault.address() != magicblock::EPHEMERAL_VAULT_ID
-        || *magic_program.address() != magicblock::MAGIC_PROGRAM_ID
-        || *hydra_program.address() != crank::HYDRA_EPHEMERAL_PROGRAM_ID
-        || *crank_view.address() != crank_address
-    {
-        return Err(KitError::MagicBlockInvalidAccount.into());
-    }
     let mut metas = [crank::SchedMeta::readonly([0; 32]); CRANK_ACCOUNTS];
     metas[0] = crank::SchedMeta::readonly(spec_view.address().to_bytes());
     metas[1] = crank::SchedMeta {
@@ -570,29 +559,46 @@ pub fn schedule_crank(
     for (meta, view) in metas[3..].iter_mut().zip(page_views) {
         *meta = crank::SchedMeta::readonly(view.address().to_bytes());
     }
+    let instruction = crank::ScheduledIx {
+        program_id: program_id.to_bytes(),
+        metas: &metas[..3 + page_views.len()],
+        data: &[scheduled_opcode],
+    };
     let pb = [payer_bump];
     let payer_seeds = seeds!(PAYER_SEED, &pb);
-    crank::ephemeral::create::<CRANK_DATA_MAX>(
-        payer,
-        crank_view,
-        magic_vault,
-        magic_program,
-        &crank::CreateArgs {
+    let signers = [Signer::from(&payer_seeds)];
+    let seed = crank_seed(kind, state.id, nonce);
+    let authority = reporter.address().to_bytes();
+    // The kit checks the vault, the Magic and Hydra programs and the
+    // crank's address before it calls Hydra.
+    if remaining == 0 {
+        crank::schedule(
+            payer,
+            crank_view,
+            magic_vault,
+            magic_program,
+            hydra_program,
             seed,
-            authority: reporter.address().to_bytes(),
-            start_slot: 0,
+            authority,
+            interval_slots,
+            instruction,
+            &signers,
+        )
+    } else {
+        crank::schedule_runs(
+            payer,
+            crank_view,
+            magic_vault,
+            magic_program,
+            hydra_program,
+            seed,
+            authority,
             interval_slots,
             remaining,
-            priority_tip: 0,
-            cu_limit: 0,
-            scheduled: &[crank::ScheduledIx {
-                program_id: program_id.to_bytes(),
-                metas: &metas[..3 + page_views.len()],
-                data: &[scheduled_opcode],
-            }],
-        },
-        &[Signer::from(&payer_seeds)],
-    )
+            instruction,
+            &signers,
+        )
+    }
 }
 
 /// 15 `CloseState` (rollup; a reporter): `[reporter (s,w), registry, spec,
