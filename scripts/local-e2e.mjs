@@ -8,8 +8,13 @@
 //   DEPTHMARK_PROGRAM_ID=$ID cargo build-sbf --manifest-path programs/depthmark/Cargo.toml \
 //     --features bpf-entrypoint --sbf-out-dir <dir>
 //   pnpm run build:client
-//   ../rollup-kit/scripts/local-rollup.sh "$ID=<dir>/depthmark.so" -- \
-//     node scripts/local-e2e.mjs --program "$ID" --send
+//   ../rollup-kit/scripts/local-rollup.sh "$ID=<dir>/depthmark.so@<authority keypair>" -- \
+//     node scripts/local-e2e.mjs --program "$ID" --authority <authority keypair> --send
+//
+// InitRegistry takes only the program's upgrade authority, so the program is
+// loaded as an upgradeable program whose authority is another throwaway
+// keypair (`<id>=<so>@<file>`); the script signs as that key, the admin. A
+// program loaded as `<id>=<so>` has upgrades disabled and refuses every init.
 //
 // local-rollup.sh starts a local Solana validator (127.0.0.1:8899, with
 // MagicBlock's delegation, Hydra and ephemeral SPL programs) and a local
@@ -36,12 +41,12 @@
 import { writeFileSync } from "node:fs";
 import { address, generateKeyPairSigner, getAddressDecoder, lamports } from "@solana/kit";
 import { DELEGATION_PROGRAM_ID, topUp, topUpRentPoolPda, transferInstruction, ZERO_ADDRESS } from "rollup-kit-web";
-import { accountBytes, banner, options, rpcFor, send } from "rollup-kit-web/scripts";
+import { accountBytes, banner, loadSigner, options, rpcFor, send } from "rollup-kit-web/scripts";
 
 import * as dm from "../clients/depthmark/dist/index.js";
 
 const LOCAL_VALIDATOR = "mAGicPQYBMvcYveUZA5F5UNNwyHvfYh5xkLS2Fr1mev";
-const o = options({ program: process.env.DEPTHMARK_PROGRAM_ID ?? dm.PLACEHOLDER_PROGRAM_ID, out: "" });
+const o = options({ program: process.env.DEPTHMARK_PROGRAM_ID ?? dm.PLACEHOLDER_PROGRAM_ID, out: "", authority: "" });
 // Only what is named on the command line: never an endpoint from the environment.
 o.l1 = o.get("l1") ? o.l1 : "http://127.0.0.1:8899";
 o.er = o.get("er") ? o.er : "http://127.0.0.1:7799";
@@ -50,6 +55,7 @@ const isLocal = (url) => /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/.tes
 if (!isLocal(o.l1) || !isLocal(o.er)) throw new Error(`local-e2e runs against local validators only, not ${o.l1} and ${o.er}`);
 banner(o, "depthmark end to end on a local rollup");
 if (o.send && o.program === dm.PLACEHOLDER_PROGRAM_ID) throw new Error("--program <id>: the id the program was built and loaded with");
+if (o.send && !o.authority) throw new Error("--authority <keypair file>: the upgrade authority the program was loaded with (<id>=<so>@<file>)");
 
 const program = address(o.program);
 const validator = address(o.validator);
@@ -89,10 +95,15 @@ const refused = (name, rpc, instructions, payer) =>
 const firstLine = (error) => (error ? String(error.message).split("\n")[0] : "it landed");
 const UNAUTHORIZED = 0x7001;
 const MISSING_PAGE = 0x7012;
+/** rollup-kit's Unauthorized: require_upgrade_authority's answer to another key. */
+const KIT_UNAUTHORIZED = 0x6b04;
 
-// Fresh wallets. The admin is also the reporter; the relayer pays for the
-// creator's CreateIndex, as the Worker does; the outsider holds no role.
-const [admin, relayer, creator, outsider] = await Promise.all([1, 2, 3, 4].map(() => generateKeyPairSigner()));
+// Fresh wallets. The admin is the program's upgrade authority (a throwaway
+// file in a run, a fresh key in a dry run) and also the reporter; the
+// relayer pays for the creator's CreateIndex, as the Worker does; the
+// outsider holds no role.
+const admin = o.send ? await loadSigner(o.authority) : await generateKeyPairSigner();
+const [relayer, creator, outsider] = await Promise.all([1, 2, 3].map(() => generateKeyPairSigner()));
 const id = 1;
 const registry = await dm.registryPda(program);
 const payer = await dm.payerPda(program);
@@ -140,7 +151,7 @@ const ROLL_EVERY_SLOTS = ((86_400 + 3_600) * 1_000) / 50;
 const TOPUP_EVERY_MS = 60_000;
 
 const ix = {
-  initRegistry: () => dm.initRegistry(program, { admin: admin.address, validator, guardian: ZERO_ADDRESS, reporters: [admin.address, ZERO_ADDRESS], maxPerCreator: 3 }),
+  initRegistry: (by = admin) => dm.initRegistry(program, { admin: by.address, validator, guardian: ZERO_ADDRESS, reporters: [admin.address, ZERO_ADDRESS], maxPerCreator: 3 }),
   initPayer: () => dm.initPayer(program, { admin: admin.address, lamports: 10_000_000n, rollup: true }),
   createIndex: () => dm.createIndex(program, { payer: relayer.address, creator: creator.address, id, minN: 5, topN: 20, capBps: 2500, impactBps: 200, name: "e2e sector", rule }),
   setWeights: (epoch, weights, by = admin, emergency = false) => dm.setWeights(program, { reporter: by.address, id, epoch, emergency, weights }),
@@ -222,6 +233,10 @@ if (await accountBytes(l1, registry)) throw new Error(`the program at ${program}
 const clock = { slot: await slotNow(), at: Date.now() };
 
 // 1. Registry and payer on Solana; the payer is delegated on creation.
+// Only the upgrade authority inits: a fresh deploy cannot be taken first.
+const squatted = await refused("InitRegistry by a wallet that is not the upgrade authority", l1, await ix.initRegistry(outsider), outsider);
+check("InitRegistry by anyone but the upgrade authority is refused (rollup-kit Unauthorized, 0x6b04)", squatted?.code === KIT_UNAUTHORIZED, firstLine(squatted));
+check("the refused InitRegistry created nothing", (await accountBytes(l1, registry)) === null);
 await step("InitRegistry", l1, await ix.initRegistry(), admin);
 const reg = await decoded(l1, registry, dm.decodeRegistry);
 check("registry on Solana in rollup mode", reg?.owner === program && reg.rollup && reg.validator === validator && reg.indexCount === 0);

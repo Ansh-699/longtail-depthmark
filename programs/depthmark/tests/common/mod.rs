@@ -95,9 +95,12 @@ pub struct World {
 }
 
 impl World {
-    /// The program loaded, nothing initialised. The admin is `env.payer`.
+    /// The program loaded, nothing initialised. The admin is `env.payer`,
+    /// the program's upgrade authority.
     pub fn new() -> Self {
         let mut env = Env::new(ID, program_so!("depthmark"));
+        let admin = env.payer.pubkey();
+        env.set_upgrade_authority(Some(admin));
         let reporter = env.funded(Keypair::new_from_array([3; 32]));
         let guardian = env.funded(Keypair::new_from_array([4; 32]));
         let creator = env.funded(Keypair::new_from_array([5; 32]));
@@ -148,8 +151,18 @@ impl World {
         data.extend_from_slice(self.reporter.pubkey().as_ref());
         data.extend_from_slice(&[0; 32]);
         data.push(3);
-        let accounts = vec![ws(self.admin()), w(registry()), r(SYSTEM)];
-        self.env.send_payer(self.env.ix(data, accounts))
+        self.env
+            .send_payer(self.env.ix(data, self.init_registry_accounts()))
+    }
+
+    /// `InitRegistry`'s accounts, signed by the admin.
+    pub fn init_registry_accounts(&self) -> Vec<AccountMeta> {
+        vec![
+            ws(self.admin()),
+            w(registry()),
+            r(SYSTEM),
+            r(self.env.program_data()),
+        ]
     }
 
     pub fn set_roles_as(

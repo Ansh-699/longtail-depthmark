@@ -42,13 +42,12 @@ fn init_registry_writes_the_roles_and_runs_once() {
 #[test]
 fn init_registry_refuses_a_wrong_address_and_malformed_data() {
     let mut world = World::new();
-    let admin = world.admin();
     let mut data = vec![INIT_REGISTRY];
     data.extend_from_slice(&[0; 129]);
-    let accounts = vec![ws(admin), w(registry()), r(SYSTEM)];
-    let wrong = world
-        .env
-        .ix(data.clone(), vec![ws(admin), w(payer()), r(SYSTEM)]);
+    let accounts = world.init_registry_accounts();
+    let mut wrong = accounts.clone();
+    wrong[1] = w(payer());
+    let wrong = world.env.ix(data.clone(), wrong);
     assert_err(world.env.send_payer(wrong), KitError::InvalidAccount);
     let short = world.env.ix(data[..100].to_vec(), accounts.clone());
     assert_err(world.env.send_payer(short), KitError::InvalidInstruction);
@@ -56,14 +55,76 @@ fn init_registry_refuses_a_wrong_address_and_malformed_data() {
     long.push(0);
     let long = world.env.ix(long, accounts.clone());
     assert_err(world.env.send_payer(long), KitError::InvalidInstruction);
-    // The admin must sign.
-    let unsigned = world.env.ix(data, vec![r(admin), w(registry()), r(SYSTEM)]);
-    let stranger = outsider(&mut world);
+    assert!(!world.env.exists(&registry()));
+}
+
+#[test]
+fn only_the_upgrade_authority_inits_the_registry() {
+    let mut world = World::new();
+    let mut data = vec![INIT_REGISTRY];
+    data.extend_from_slice(&[0; 129]);
+    let send = |world: &mut World, accounts: Vec<AccountMeta>, signers: &[&Keypair]| {
+        let ix = world.env.ix(data.clone(), accounts);
+        world.env.send(ix, signers)
+    };
+    let admin = world.admin_key();
+    let good = world.init_registry_accounts();
+
+    // Not the program's ProgramData account: the program account itself
+    // (the loader's, in the Program state), another program's ProgramData
+    // (the right state at the wrong address), an account of this program.
+    let other = Address::new_from_array([44; 32]);
+    world.env.add_program(other, program_so!("depthmark"));
+    for wrong in [
+        ID,
+        rollup_kit::account::program_data_address(&other),
+        registry(),
+    ] {
+        let mut accounts = good.clone();
+        accounts[3] = r(wrong);
+        assert_err(
+            send(&mut world, accounts, &[&admin]),
+            KitError::InvalidAccount,
+        );
+    }
+    // Missing altogether.
     assert_err(
-        world.env.send(unsigned, &[&stranger]),
+        send(&mut world, good[..3].to_vec(), &[&admin]),
+        ProgramError::NotEnoughAccountKeys,
+    );
+    // Someone else signing; the authority named but not signing.
+    let squatter = outsider(&mut world);
+    let mut accounts = good.clone();
+    accounts[0] = ws(squatter.pubkey());
+    assert_err(
+        send(&mut world, accounts, &[&squatter]),
+        KitError::Unauthorized,
+    );
+    let mut accounts = good.clone();
+    accounts[0] = w(admin.pubkey());
+    assert_err(
+        send(&mut world, accounts, &[&squatter]),
         ProgramError::MissingRequiredSignature,
     );
-    assert!(!world.env.exists(&registry()));
+    // Upgrades disabled: the loader clears the tag and leaves the old
+    // authority's address behind it, so the tag decides.
+    world.env.set_upgrade_authority(None);
+    assert_err(
+        send(&mut world, good.clone(), &[&admin]),
+        KitError::Unauthorized,
+    );
+    assert!(!world.env.exists(&registry()), "nothing was created");
+
+    // Handed to another key: only that key inits, and becomes the admin.
+    world.env.set_upgrade_authority(Some(squatter.pubkey()));
+    assert_err(
+        send(&mut world, good.clone(), &[&admin]),
+        KitError::Unauthorized,
+    );
+    let mut accounts = good;
+    accounts[0] = ws(squatter.pubkey());
+    send(&mut world, accounts, &[&squatter]).expect("InitRegistry by the upgrade authority");
+    assert_eq!(world.registry().admin, squatter.pubkey().to_bytes());
 }
 
 #[test]

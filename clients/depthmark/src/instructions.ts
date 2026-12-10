@@ -7,7 +7,7 @@
  * instruction then carries the delegation accounts.
  */
 import { type AccountMeta, type Address, type Instruction } from "@solana/kit";
-import { Data, MAGIC_PROGRAM_ID, MAGIC_VAULT_ID, SYSTEM_PROGRAM_ID, ZERO_ADDRESS, delegationTail, instruction, r, rs, w, ws, type Int } from "rollup-kit-web";
+import { Data, MAGIC_PROGRAM_ID, MAGIC_VAULT_ID, SYSTEM_PROGRAM_ID, ZERO_ADDRESS, delegationTail, instruction, programDataPda, r, rs, w, ws, type Int } from "rollup-kit-web";
 
 import { HYDRA_PROGRAM_ID, MAX_CONSTITUENTS, MAX_POSTS, MAX_RULE_LEN, OPCODE, PAGE_KIND } from "./constants.js";
 import { boardPda, crankPda, levelPagePda, levelsPda, payerPda, registryPda, specPda, statePda } from "./pda.js";
@@ -25,10 +25,10 @@ export interface Roles {
 
 const roles = (data: Data, { guardian, reporters, maxPerCreator }: Roles) => data.key(guardian).key(reporters[0]).key(reporters[1]).u8(maxPerCreator);
 
-/** 0. `validator` all zeros (the default) is local mode. First come: send it with the deploy. */
+/** 0. `validator` all zeros (the default) is local mode. `admin` must be the program's upgrade authority. */
 export async function initRegistry(program: Address, p: Roles & { admin: Address; validator?: Address }): Promise<Instruction> {
   const data = roles(new Data(OPCODE.initRegistry).key(p.validator ?? ZERO_ADDRESS), p);
-  return instruction(program, data, [ws(p.admin), w(await registryPda(program)), r(SYSTEM_PROGRAM_ID)]);
+  return instruction(program, data, [ws(p.admin), w(await registryPda(program)), r(SYSTEM_PROGRAM_ID), r(await programDataPda(program))]);
 }
 
 /** 1. The admin replaces the roles; `newAdmin` unset keeps the admin. */

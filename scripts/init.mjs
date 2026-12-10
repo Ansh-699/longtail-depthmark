@@ -6,8 +6,10 @@
 //   node scripts/init.mjs --validator <validator> --reporter <address> [--guardian <address>] [--send]
 //
 // Without --validator the program is initialised in local mode (a test
-// validator, no rollup). The keypair is the admin and, for the pages, must
-// also be a reporter: pass its own address as --reporter for a first run.
+// validator, no rollup). The keypair is the admin and must be the program's
+// upgrade authority (InitRegistry checks the ProgramData account, which the
+// client passes); for the pages it must also be a reporter: pass its own
+// address as --reporter for a first run.
 //
 // In rollup mode the delegated payer sponsors every rollup-only page and
 // crank. A delegated account holding little more than its rent cannot pay

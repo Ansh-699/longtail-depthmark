@@ -104,14 +104,18 @@ pnpm run build:client && node scripts/init.mjs && node scripts/local-e2e.mjs
 bash scripts/secret-scan.sh
 
 # One index's whole life on MagicBlock's own validators, on this machine
-# (8.6 GB free, one local rollup at a time). The throwaway program key stays
-# in the ignored target/; target/deploy keeps the placeholder build the tests use.
-mkdir -p target/e2e && solana-keygen new --no-bip39-passphrase --silent -o target/e2e/depthmark-keypair.json
+# (about 8.8 GB free, one local rollup at a time). The throwaway program key
+# and the upgrade authority (InitRegistry takes only that key) stay in the
+# ignored target/; target/deploy keeps the placeholder build the tests use.
+mkdir -p target/e2e
+solana-keygen new --no-bip39-passphrase --silent -o target/e2e/depthmark-keypair.json
+solana-keygen new --no-bip39-passphrase --silent -o target/e2e/authority.json
 ID=$(solana-keygen pubkey target/e2e/depthmark-keypair.json)
 DEPTHMARK_PROGRAM_ID=$ID cargo build-sbf --manifest-path programs/depthmark/Cargo.toml --features bpf-entrypoint --sbf-out-dir target/e2e
-../rollup-kit/scripts/local-rollup.sh "$ID=target/e2e/depthmark.so" -- node scripts/local-e2e.mjs --program "$ID" --send    # 45
-LOCAL_ROLLUP_CRANKER=1 ../rollup-kit/scripts/local-rollup.sh "$ID=target/e2e/depthmark.so" -- \
-    node scripts/local-e2e.mjs --program "$ID" --send --require-crank                                                       # 48
+../rollup-kit/scripts/local-rollup.sh "$ID=target/e2e/depthmark.so@target/e2e/authority.json" -- \
+    node scripts/local-e2e.mjs --program "$ID" --authority target/e2e/authority.json --send
+LOCAL_ROLLUP_CRANKER=1 ../rollup-kit/scripts/local-rollup.sh "$ID=target/e2e/depthmark.so@target/e2e/authority.json" -- \
+    node scripts/local-e2e.mjs --program "$ID" --authority target/e2e/authority.json --send --require-crank
 ```
 
 With a CoinGecko key (`COINGECKO_API_KEY`, `COINGECKO_PLAN=pro`; never committed): `cargo test -p depthmarkd live -- --ignored --test-threads=1` checks the response shapes, and the live audit is

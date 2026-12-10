@@ -21,4 +21,4 @@ const id = run("solana-keygen", ["pubkey", keypair]);
 run("cargo", ["build-sbf", "--manifest-path", "programs/depthmark/Cargo.toml", "--features", "bpf-entrypoint", "--sbf-out-dir", "target/deploy"], { DEPTHMARK_PROGRAM_ID: id });
 run("solana", ["program", "deploy", "--url", o.l1, "--keypair", o.keypair, "--program-id", keypair, "target/deploy/depthmark.so"]);
 console.log(`\nNext: DEPTHMARK_PROGRAM_ID=${id} node scripts/init.mjs --validator <validator> --reporter <address> --send`);
-console.log("InitRegistry is first come, first served: run init straight after the deploy.");
+console.log("InitRegistry takes only the program's upgrade authority: the --keypair that deployed it, unless it was changed.");

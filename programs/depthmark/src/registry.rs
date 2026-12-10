@@ -3,7 +3,9 @@
 use pinocchio::{cpi::Signer, error::ProgramError, AccountView, Address, ProgramResult};
 use pinocchio_system::instructions::Transfer;
 use rollup_kit::{
-    account::{bytes_mut, create_pda, init_header, load, load_mut, Layout},
+    account::{
+        bytes_mut, create_pda, init_header, load, load_mut, require_upgrade_authority, Layout,
+    },
     magicblock::{self, DelegationTail},
     seeds, Error as KitError, Reader,
 };
@@ -40,26 +42,28 @@ pub fn payer_bump(payer: &AccountView, program_id: &Address) -> Result<u8, Progr
     Ok(load_mut::<Payer, 1>(payer, &[PAYER_SEED], program_id)?.bump)
 }
 
-/// 0 `InitRegistry` (Solana; first come, so deploy and initialise in one
-/// script): `[admin (s,w), registry (w), system_program]`. Data `validator
-/// [32]` (zero = local mode), `guardian [32]`, `reporter0 [32]`, `reporter1
-/// [32]`, `max_per_creator u8`.
+/// 0 `InitRegistry` (Solana; once, by the program's upgrade authority):
+/// `[admin (s,w), registry (w), system_program, program_data]`. Data
+/// `validator [32]` (zero = local mode), `guardian [32]`, `reporter0 [32]`,
+/// `reporter1 [32]`, `max_per_creator u8`.
+///
+/// The admin must be the upgrade authority recorded in `program_data`, the
+/// program's ProgramData account: otherwise anyone could init a fresh
+/// deploy first and own the registry.
 pub fn init_registry(
     program_id: &Address,
     accounts: &[AccountView],
     data: &mut Reader,
 ) -> ProgramResult {
-    let [admin, registry, _system, ..] = accounts else {
+    let [admin, registry, _system, program_data, ..] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
+    require_upgrade_authority(program_id, program_data, admin)?;
     let validator = data.key()?;
     let guardian = data.key()?;
     let reporters = [data.key()?, data.key()?];
     let max_per_creator = data.u8()?;
     data.end()?;
-    if !admin.is_signer() {
-        return Err(ProgramError::MissingRequiredSignature);
-    }
     let (address, bump) = Address::find_program_address(&[REGISTRY_SEED], program_id);
     if *registry.address() != address {
         return Err(KitError::InvalidAccount.into());

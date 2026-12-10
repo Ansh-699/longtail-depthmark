@@ -14,8 +14,11 @@ How to deploy and operate Depthmark. None of this has been done on a cluster yet
 ```sh
 ID=$(solana-keygen pubkey <a throwaway keypair>)
 DEPTHMARK_PROGRAM_ID=$ID cargo build-sbf --manifest-path programs/depthmark/Cargo.toml --features bpf-entrypoint --sbf-out-dir <dir>
-../rollup-kit/scripts/local-rollup.sh "$ID=<dir>/depthmark.so" -- node scripts/local-e2e.mjs --program "$ID" --send
+../rollup-kit/scripts/local-rollup.sh "$ID=<dir>/depthmark.so@<authority keypair>" -- \
+    node scripts/local-e2e.mjs --program "$ID" --authority <authority keypair> --send
 ```
+
+The program is loaded as upgradeable with another throwaway keypair as its upgrade authority, the only key `InitRegistry` accepts; the script signs as it.
 
 `local-rollup.sh` needs fixed ports (8899, 7799) and 8.6 GB free (the rollup preallocates 8.1 GB); only one can run on a machine at a time. The script exits 1 on any failed check. With the two validators alone it runs 45 checks; with Hydra's crank runner (`LOCAL_ROLLUP_CRANKER=1 ../rollup-kit/scripts/local-rollup.sh ... --send --require-crank`) 48, adding that the crank runs `UpdateLevel` by itself once an interval and that the crank a rebalance replaced stops. Without the runner, the run that a crank would make is sent by hand. Both passed on 10 Dec 2026; what they measured is in the README.
 
@@ -27,7 +30,7 @@ DEPTHMARK_PROGRAM_ID=<id> node scripts/init.mjs --validator <rollup validator> -
     --keypair <admin> --l1 <rpc> --er <rollup rpc> --send
 ```
 
-`InitRegistry` is first come, first served: run `init.mjs` straight after the deploy. In rollup mode it creates and delegates the payer, tops it up in the rollup (`--topup-lamports`, default 0.1 SOL) and waits until the lamports are there, then creates board page 0 and level page 0. Without `--validator` everything stays on Solana (local mode).
+`InitRegistry` takes only the program's upgrade authority (the program checks its ProgramData account), so `--keypair` must be the key that deployed it, unless the authority was handed on; nobody else can initialise a fresh deploy first. In rollup mode it creates and delegates the payer, tops it up in the rollup (`--topup-lamports`, default 0.1 SOL) and waits until the lamports are there, then creates board page 0 and level page 0. Without `--validator` everything stays on Solana (local mode).
 
 ## The service
 
