@@ -74,6 +74,8 @@ await run("l1", "SetWeights epoch 2 (emergency)", await dm.setWeights(program, {
 await run(layer, "PostPrices", await dm.postPrices(program, { reporter: me, page: 0, posts: prices(USD / 25n) }));
 await run(layer, "Reseed at the new weights", await dm.reseed(program, { reporter: me, id, refs, pages: [0] }));
 await run("l1", "RetireIndex", await dm.retireIndex(program, { signer: me, id }));
+// A crank left behind fails until the cranker parks it and keeps its rent.
+if (rollup) await run(layer, "CancelCrank", await dm.cancelCrank(program, { reporter: me, id, kind: "updateLevel", nonce: 1 }));
 await run(layer, "CloseState", await dm.closeState(program, { reporter: me, id, pages: [0] }));
 for (const slot of slots) await run(layer, `SetToken slot ${slot} (retire)`, await dm.setToken(program, { reporter: me, page: 0, slot }));
 await run("l1", "CloseIndex", await dm.closeIndex(program, { signer: me, id, rentTo: me }));
