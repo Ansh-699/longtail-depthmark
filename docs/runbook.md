@@ -17,7 +17,7 @@ DEPTHMARK_PROGRAM_ID=$ID cargo build-sbf --manifest-path programs/depthmark/Carg
 ../rollup-kit/scripts/local-rollup.sh "$ID=<dir>/depthmark.so" -- node scripts/local-e2e.mjs --program "$ID" --send
 ```
 
-`local-rollup.sh` needs fixed ports (8899, 7799) and about 10 GB free; only one can run on a machine at a time. The script exits 1 on any failed check. It needs no service beyond the two validators; the one optional check, that a Hydra crank runs `UpdateLevel` by itself, falls back to sending it by hand unless `--require-crank` is given.
+`local-rollup.sh` needs fixed ports (8899, 7799) and 8.6 GB free (the rollup preallocates 8.1 GB); only one can run on a machine at a time. The script exits 1 on any failed check. With the two validators alone it runs 45 checks; with Hydra's crank runner (`LOCAL_ROLLUP_CRANKER=1 ../rollup-kit/scripts/local-rollup.sh ... --send --require-crank`) 48, adding that the crank runs `UpdateLevel` by itself once an interval and that the crank a rebalance replaced stops. Without the runner, the run that a crank would make is sent by hand. Both passed on 10 Dec 2026; what they measured is in the README.
 
 ## Deploy and initialise
 
@@ -37,6 +37,7 @@ depthmarkd run          # every variable in .env.example's depthmarkd section
 
 * `/status`: indices held, the last landed price post, and the payer: its rollup balance, the minimum and `low`. `/healthz` answers 503 after 30 s without a landed post.
 * Loops: prices every `PRICE_EVERY_S` (60; each index holds a price fresh for two of these, 120 s), then a reconcile pass (slots, states, reseeds, cranks, a nudge for a lagging level) and a read of the payer's balance; depth every `DEPTH_EVERY_S` (7,200), which also sends due weights; the top-up job every 60 s in rollup mode.
+* Cranks: after each reseed the service schedules a fresh `UpdateLevel` crank (every 600 slots) and `Roll` crank (every 1,800,000 slots, a day and an hour) with the epoch as nonce, then cancels the pair the reseed replaced; a retired or suspended index's cranks are cancelled. The payer is every crank's authority, so only `CancelCrank` (a reporter) can end one; a wallet cannot in the rollup. A crank whose instruction keeps failing is parked by Hydra's runner after 10 failures and holds its rent until cancelled.
 * Budget: the service refuses to start if the polling plan (prices, and 300 calls per depth pass) does not fit the key's month. A pro key carries 194,400 of its 500,000 calls a month. Previews get what is left, counted at 300 calls each: one an hour on a pro key, then 429 until the next hour.
 
 ## The Worker and the app

@@ -17,15 +17,16 @@ The screenshots were taken headless (`google-chrome --headless --screenshot`) fr
 
 ## What is verified and what is not
 
-Verified means a command below ran and passed on 10 Dec 2026 on this machine. **Nothing has touched devnet or mainnet, and nothing has run on a real rollup.**
+Verified means a command below ran and passed on 10 Dec 2026 on this machine. **Nothing has touched devnet or mainnet.** "The local rollup" is MagicBlock's own software run on this machine through `rollup-kit/scripts/local-rollup.sh`: a Solana test validator carrying MagicBlock's programs, the rollup validator (`@magicblock-labs/ephemeral-validator` 2.0.3) and, when asked, Hydra's crank runner. Every rollup number below is local, not devnet.
 
 | Claim | How it was checked |
 | --- | --- |
-| The program builds for SBF and every instruction runs, refusals included, against the real delegation program | `REQUIRE_REAL_DLP=1 cargo test -p depthmark --features runtime-tests`: 85 tests on the built `.so` in LiteSVM, with the delegation program from `target/deploy/dlp.so` (a July 2026 build, sha256 `2d6b859d…1718`); the 12 rollup tests also pass against the copy shipped in `@magicblock-labs/ephemeral-validator` 2.0.3 (sha256 `54d0acd1…5212`, the one the local rollup runs) |
+| The program builds for SBF and every instruction runs, refusals included, against the real delegation program | `REQUIRE_REAL_DLP=1 cargo test -p depthmark --features runtime-tests`: 87 tests on the built `.so` in LiteSVM, with the delegation program from `target/deploy/dlp.so` (a July 2026 build, sha256 `2d6b859d…1718`); the 13 rollup tests also pass against the copy shipped in `@magicblock-labs/ephemeral-validator` 2.0.3 (sha256 `54d0acd1…5212`, the one the local rollup runs) |
 | A level is the buy-and-hold portfolio of its weights, continuous across rolls and rebalances | `runtime_property`: four seeded walks of 350 steps over two indices sharing a board; `runtime_hostile`: four seeded walks of 400 steps in which an outsider calls `UpdateLevel` and `Roll` with any pages at any moment and tries every privileged instruction, and the reporter tries what its bounds forbid |
 | The largest index (25 constituents on 4 pages) fits a crank's compute limit | `runtime_cu` |
-| The Hydra crank is created through rollup-kit's `crank::schedule` / `schedule_runs` with the bytes the official crate writes | `runtime_rollup`, against a recorder at Hydra's address |
-| The checks are tested, not just present | `scripts/mutants.py`: round 1 ran all 166 one-line mutations of the program and the reader and closed the 5 survivors. This round ScheduleCrank changed; its 5 mutants were run again and all were caught. A separate one-line mutation pass over the new depth code (7 mutants) is caught by `cargo test -p indexmath` |
+| **One index's whole life on the local rollup**: delegated payer and its top-up, every rollup-only account and its rent, prices, levels to the atom, a rebalance onto another board page, the cranks from creation to cancellation, retirement and close | `local-rollup.sh "$ID=target/e2e/depthmark.so" -- node scripts/local-e2e.mjs --program "$ID" --send`: 45 of 45 checks. With Hydra's crank runner (`LOCAL_ROLLUP_CRANKER=1`, `--require-crank`): 48 of 48, the crank running `UpdateLevel` by itself. Numbers in "What the local rollup measured" below |
+| The Hydra crank is created with the bytes the official crate writes, its first run one interval after the current slot and the payer as its authority, and `CancelCrank` has the program sign Hydra's Cancel as the payer | `runtime_rollup`, against a recorder at Hydra's address |
+| The checks are tested, not just present | `scripts/mutants.py`: round 1 ran all 166 one-line mutations of the program and the reader and closed the 5 survivors. After the local rollup runs ScheduleCrank changed again and CancelCrank was added: their 22 mutants (numbers 134 to 155) were run and all were caught. A separate one-line mutation pass over the new depth code (7 mutants) is caught by `cargo test -p indexmath` |
 | The depth method, capped weights and the rule language | `cargo test -p indexmath`: 34 tests, including simulated trade tapes with a 0.25% fee on which the regression recovers the depth within 10% |
 | The CoinGecko documents the service reads have the fields it reads | `cargo test -p depthmarkd live -- --ignored` with the key: 4 tests (coins/list with platforms, coins/markets by category, tokens/multi, pools/multi with composition, trades, daily OHLCV, the DEX list, the category list) plus one Jupiter quote |
 | **The depth method against an aggregator, on live data** | `depthmarkd audit --jupiter` over three sectors: **12 of 17 tokens within 2x of Jupiter; the gate is not met.** Constant-product tokens are within 15%. Numbers, method and the five failures in [`docs/depth-audit.md`](docs/depth-audit.md) |
@@ -33,17 +34,35 @@ Verified means a command below ran and passed on 10 Dec 2026 on this machine. **
 | The relay, the note guard, Privy token checks, the rule form, the embed, the attribution | `pnpm test`: 43 tests; `pnpm typecheck` |
 | The web app builds and every route renders, with the attribution, and the embed has no script | `pnpm build:app` (Next 16.3.5, webpack) then `scripts/smoke-app.mjs` against `next start` and `depthmarkd demo`: 31 checks on sample data |
 | No secret in the built app | `bash scripts/check-bundle.sh` (see "Verification" below) |
-| The scripts build their instructions | dry runs of `init.mjs` (local and rollup mode, with the payer's top-up), `local-e2e.mjs` and `devnet-e2e.mjs`; `--send` was never used |
+| The other scripts build their instructions | dry runs of `init.mjs` (local and rollup mode, with the payer's top-up) and `devnet-e2e.mjs`; neither was sent anywhere |
 
 Not verified:
 
-* **Anything a real rollup does.** `scripts/local-e2e.mjs` drives one index's whole life against MagicBlock's local validators (delegated payer and its top-up, pages and their rent, prices, levels to the atom, the crank, a rebalance, close), but it is only dry-run here: it is run for us after the round with `rollup-kit/scripts/local-rollup.sh`. Devnet, the TEE endpoint and Hydra firing a crank unattended are untested.
+* **Devnet and the TEE endpoint.** Every rollup fact here is from the local rollup. Not known for devnet: its slot time, how long a top-up takes to reach the payer there, and whether MagicBlock's devnet crank runner parks a failing crank as the local one does.
+* **`Roll` run by its crank.** A Roll crank is created and cancelled on the local rollup, but its first run is a day and an hour of slots after it is made (`Roll` refuses less than a day), longer than any local run. `Roll` itself runs in LiteSVM.
 * **The depth gate.** 12 of 17 tokens within 2x, not all. Liquidity at private market makers (BisonFi, GoonFi, Scorch) is not in CoinGecko's pool data, so tokens traded mostly there are underestimated; three quarters of the xStock pools' tapes show no measurable impact and are not counted; bin pools can read deeper from small trades than they are over a 2% move (one overestimate). One audit, one day, 15 coins a sector.
 * **The Worker.** Never run: no Cloudflare account, wrangler not installed. The Workers AI model id and its JSON mode are from memory.
 * **Privy sign-in.** Solana login and embedded wallets are switched off in the Privy dashboard, and no app id was set for the build; `/create` was only checked signed out.
 * **The vinext (Workers) build of the app.** The app was built and served with Next on Node only.
-* **The service's loops against a cluster** (`depthmarkd run`): every decision in them is a tested pure function and the top-up job ran against mocks, but no transaction was sent and no live price was posted.
+* **The service's loops against a cluster** (`depthmarkd run`): every decision in them is a tested pure function and the top-up job ran against mocks, but no transaction was sent and no live price was posted. The instructions it sends are byte-checked against the program's fixtures, and the same calls (top-up, pages, reseed, schedule and cancel cranks) passed on the local rollup from `local-e2e.mjs`, not from the service.
 * A deployable program id: the program builds with a placeholder address nobody holds a key for. `.github/workflows/ci.yml` has never run: there is no remote.
+
+### What the local rollup measured
+
+10 Dec 2026, local (see above), not devnet. From `scripts/local-e2e.mjs` and one exploratory run of the same calls.
+
+| | Measured |
+| --- | --- |
+| Ephemeral rent, paid by the payer, `(len + 60) * 32` to the lamport | token board page 309,632; level board page 297,344 (606,976 the pair); index state 48,256; a crank over one board page 11,168 (289 bytes; over four pages it would be 388 bytes and 14,336, computed). Cancelling a crank or closing a state returned exactly its rent |
+| Fees | Solana 5,000 lamports a signature; every rollup transaction the script sent, 0 |
+| Commits | none: the payer is still delegated at the end and nothing derived from prices exists on Solana |
+| The payer's top-up | 406 ms to confirm on Solana and 403 ms more to reach the payer in the rollup: 816 ms from send. The service looks at the payer every 60 s, so it does not send a second top-up before the first lands |
+| The IndexSpec inside the rollup | read in the rollup at once (2 to 5 ms after asking); new weights and the retirement visible there within 2 ms of confirming on Solana, and used by `Reseed`, `UpdateLevel` and `ScheduleCrank` in the rollup |
+| Latency | rollup transactions 1 to 3 ms from send to confirmed (up to 87 ms when they create ephemeral accounts); Solana 200 to 410 ms |
+| Slot time | 49.93 to 49.97 ms averaged over a run (configured 50 ms; Hydra's runner estimated 37 to 45 ms from its first slots) |
+| A crank as first built | Hydra starts a crank at its start slot and moves it on by its interval after each run that succeeds; the kit's helper sends start slot 0, so a 20-slot crank made at slot 177 ran at slots 177, 178, ... 186, then 200. **Fixed**: the first run is one interval after the slot the crank is made in (made in slot 161, ran at 181, 201, 221, 241) |
+| A crank whose index moved to another board page | stays due and fails (`MissingPage`) at every attempt; Hydra's runner parked it after 10 failures in a row, about 13 s, and its rent stayed locked. A crank of a retired index fails the same way (`IndexNotActive`). A crank whose pages did not change sends an `UpdateLevel` that still succeeds, so it would run beside its replacement. The reporter, then the cranks' authority, could not cancel one: Hydra refunds a cancelled crank's rent to its authority, here the reporter's own wallet, and the rollup refused the transaction (`InvalidAccountForFee`) whether the crank's lamports went to the reporter or to the payer. **Fixed**: the payer is each crank's authority and `CancelCrank` ends one, the rent back with the payer; the service cancels a crank once a reseed replaces it or its index stops being active |
+| `Roll`'s crank period | 86,400 s of 50 ms slots (1,728,000) is 50 to 120 s short of a day at the measured slot times; `Roll` refuses less than a day and the runner parks a crank after 10 failures in about 13 s, so that crank's first run would fail and be parked. **Fixed** in the service: a day and an hour (1,800,000 slots) |
 
 ## Setup
 
@@ -64,7 +83,7 @@ pnpm run build:program                    # depthmark.so and the consumer test p
 npm i -g @magicblock-labs/ephemeral-validator@2.0.3
 
 cargo test -p indexmath                                       # 34
-REQUIRE_REAL_DLP=1 cargo test -p depthmark --features runtime-tests   # 85
+REQUIRE_REAL_DLP=1 cargo test -p depthmark --features runtime-tests   # 87
 cargo test -p depthmarkd                                      # 59 (4 live tests ignored)
 pnpm test && pnpm typecheck                                   # 43
 
@@ -83,6 +102,16 @@ bash scripts/check-bundle.sh
 # The scripts, as dry runs
 pnpm run build:client && node scripts/init.mjs && node scripts/local-e2e.mjs
 bash scripts/secret-scan.sh
+
+# One index's whole life on MagicBlock's own validators, on this machine
+# (8.6 GB free, one local rollup at a time). The throwaway program key stays
+# in the ignored target/; target/deploy keeps the placeholder build the tests use.
+mkdir -p target/e2e && solana-keygen new --no-bip39-passphrase --silent -o target/e2e/depthmark-keypair.json
+ID=$(solana-keygen pubkey target/e2e/depthmark-keypair.json)
+DEPTHMARK_PROGRAM_ID=$ID cargo build-sbf --manifest-path programs/depthmark/Cargo.toml --features bpf-entrypoint --sbf-out-dir target/e2e
+../rollup-kit/scripts/local-rollup.sh "$ID=target/e2e/depthmark.so" -- node scripts/local-e2e.mjs --program "$ID" --send    # 45
+LOCAL_ROLLUP_CRANKER=1 ../rollup-kit/scripts/local-rollup.sh "$ID=target/e2e/depthmark.so" -- \
+    node scripts/local-e2e.mjs --program "$ID" --send --require-crank                                                       # 48
 ```
 
 With a CoinGecko key (`COINGECKO_API_KEY`, `COINGECKO_PLAN=pro`; never committed): `cargo test -p depthmarkd live -- --ignored --test-threads=1` checks the response shapes, and the live audit is
@@ -123,7 +152,7 @@ Every page, card, chart and embed that shows this data says "Data by CoinGecko A
 
 ## How Solana is used
 
-One Pinocchio program (`programs/depthmark`), 16 instructions, built on rollup-kit.
+One Pinocchio program (`programs/depthmark`), 17 instructions, built on rollup-kit.
 
 | Account | Where | Holds |
 | --- | --- | --- |
@@ -139,6 +168,7 @@ One Pinocchio program (`programs/depthmark`), 16 instructions, built on rollup-k
 * In the rollup the reporter posts token prices in batches of up to 40 (`PostPrices`); each is checked on its own against a move cap, a confidence cap and its timestamp, and a refused post is flagged while the rest land.
 * **Levels are computed on chain**, by `UpdateLevel`, which anyone (in practice a Hydra crank) may call: `level = base_level * sum(weight_i * price_i / base_price_i)`, for both weightings. Reporter load therefore grows with tokens, not with indices. A stale price keeps contributing its last value and widens the confidence; more than 10% stale weight marks the level degraded, more than 30% halts it at its last value.
 * `Roll` (daily) and `Reseed` (at a rebalance) move the base without moving the level: continuity is enforced by the program, to the atom.
+* `ScheduleCrank` has Hydra run `UpdateLevel` every 30 s and `Roll` every day and an hour, the first run one interval on, sponsored by the payer, which is also the crank's authority: `CancelCrank` ends a crank and returns its rent. The service cancels a crank once a reseed replaces it or its index stops being active; left alone it would keep running, or fail until the crank runner parks it, with its rent locked.
 * `crates/depthmark-reader` is what a consumer program imports: it checks the owner, the page, the index id, halted, age and confidence before returning a level. The web app's index page reads the same account straight from the rollup with the TypeScript client.
 
 ## Built from 1 Dec 2026
@@ -146,6 +176,7 @@ One Pinocchio program (`programs/depthmark`), 16 instructions, built on rollup-k
 Everything in this repository was written in the hackathon window: the first commit is `4078a4a` on 9 Dec 2026 and the work in this README is from 9 and 10 Dec 2026. It depends on rollup-kit, a separate repository also started on 9 Dec 2026 (`d834c5a`), whose README says it was extracted from Equinox v2.
 
 * 9 Dec: the depth maths, capped weights and the rule language; the program and its LiteSVM suites, the reader crate and a consumer program; the TypeScript client with Rust-written ABI fixtures; the service (snapshot, audit, reporter, rebalance, read API, loops); the Worker; the web app pages.
+* 10 Dec, evening: the runs on the local rollup, and what they showed fixed: `ScheduleCrank`'s first run, `CancelCrank` with the payer as the cranks' authority, the service cancelling replaced cranks, `Roll`'s crank period.
 * 10 Dec: the kit's round-2 additions adopted (decoders, relay helpers, crank scheduling); the payer top-up in the init script and the service; `scripts/local-e2e.mjs`; live shape tests; the live audit against Jupiter and depth method version 3; the web app installed, built and smoke-tested, with the attribution everywhere data is shown.
 
 ## Web app and Worker
@@ -164,7 +195,7 @@ pnpm build:app && bash scripts/check-bundle.sh
 ## Layout
 
 ```
-programs/depthmark/      src/{lib,state,error,registry,spec,board,level}.rs   tests/{runtime_*,abi_fixtures}.rs
+programs/depthmark/      src/{lib,state,error,registry,spec,board,level,kit_gaps}.rs   tests/{runtime_*,abi_fixtures}.rs
 programs/consumer/       the test program that reads a level through the reader
 crates/depthmark-reader/ no_std: the level board layout and the consumer's read
 crates/indexmath/        depth.rs (sellable value, the tape regression, audit), weights.rs, rules.rs
@@ -185,7 +216,7 @@ toolchain/runtime.env    .github/workflows/ci.yml   .env.example
 * `cap_bps * min_n >= 10,000` (the design said `top_n`): every size the index may have must be able to reach 100% under the cap.
 * A board slot counts the index states that hold it and cannot be reused while one does; `SetToken` with the zero mint retires a slot at its last price.
 * `Reseed` takes the maximum price age per index, and refuses a resume level for a state that already holds weights, so a reporter cannot restate a live index.
-* `ScheduleCrank` schedules one crank a call (kind and nonce), for a set number of runs or forever, through rollup-kit's crank helpers.
+* `ScheduleCrank` schedules one crank a call (kind and nonce), for a set number of runs or forever, its first run one interval on, through a copy of rollup-kit's crank helper that takes a start slot (`kit_gaps.rs`). The payer is each crank's authority, and `CancelCrank` (not in the design) ends one: in the rollup a wallet cannot.
 * Liquidity added in the last 72 hours is not subtracted: no CoinGecko endpoint lists liquidity events. Seasoning rests on pool age.
 * **Notes use Cloudflare Workers AI, not the Claude API** (there is no Anthropic key), behind a one-function interface, and are kept in KV for 24 hours and rewritten daily rather than stored in D1 for good: a note is full of figures derived from CoinGecko data. D1 holds only what the relay paid for.
 * The history endpoint is a backtest of the current weights, not past levels: those may not be stored.

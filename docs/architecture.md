@@ -6,7 +6,7 @@ Rollup:   Payer (delegated sponsor)
           TokenBoard pages, IndexState, LevelBoard pages                       ephemeral, never committed
 depthmarkd (Rust): universe -> depth -> selection -> SetWeights (Solana), Reseed + PostPrices (rollup); read API
 Worker:   relay for CreateIndex, proxy to the read API, daily note
-Hydra:    UpdateLevel per index, Roll daily
+Hydra:    UpdateLevel per index (30 s), Roll (a day and an hour); the payer sponsors and may cancel each
 Consumer: any rollup program, through crates/depthmark-reader
 ```
 
@@ -15,7 +15,7 @@ Consumer: any rollup program, through crates/depthmark-reader
 1. A creator composes a rule and publishes it: `CreateIndex` writes an `IndexSpec` in status draft. The rule is canonical JSON (`crates/indexmath/src/rules.rs`): one meaning, one byte string. The program stores it verbatim and enforces only the numbers.
 2. The service runs the rule (`snapshot::build`): the sector's coins, their pools, depth, selection, weights. It sends `SetWeights` on Solana, which makes the index active at epoch 1.
 3. In the rollup the service names each constituent's board slot (`SetToken`), posts prices (`PostPrices`), creates the index state (`InitPage`) and loads the weights (`Reseed`). The index starts at 1,000.
-4. A Hydra crank calls `UpdateLevel`. Anyone else may too.
+4. A Hydra crank calls `UpdateLevel`. Anyone else may too. The crank is the payer's: it pays the crank's ephemeral rent and is its cancel authority, so `CancelCrank` (a reporter) can end it once a reseed replaces it or the index retires. On the local rollup a crank left behind kept failing until Hydra's runner parked it, its rent locked, and a wallet could not cancel it there.
 5. Daily, `Roll` moves the base to now. Weekly, new weights: `SetWeights` at the next epoch, then `Reseed`, which values the old weights at the prices of the moment and starts the new ones from exactly that level.
 
 ## Where each value lives
