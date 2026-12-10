@@ -168,12 +168,12 @@ MUTANTS = [
     (P + "level.rs", "    if pages.len() != distinct {\n        return Err(Error::BadParams.into());\n    }\n", "", "a crank with extra pages"),
     (P + "level.rs", "        crank_kind::ROLL => (opcode::ROLL, true),", "        crank_kind::ROLL => (opcode::ROLL, false),", "the roll crank cannot write the state"),
     (P + "level.rs", "        crank_kind::UPDATE_LEVEL => (opcode::UPDATE_LEVEL, false),", "        crank_kind::UPDATE_LEVEL => (opcode::ROLL, false),", "the update crank schedules a roll"),
-    (P + "level.rs", "    if *magic_vault.address() != magicblock::EPHEMERAL_VAULT_ID\n        || ", "    if ", "a crank with another vault"),
-    (P + "level.rs", "        || *magic_program.address() != magicblock::MAGIC_PROGRAM_ID\n", "", "a crank with another Magic program"),
-    (P + "level.rs", "        || *hydra_program.address() != crank::HYDRA_EPHEMERAL_PROGRAM_ID\n", "", "a crank with another Hydra program"),
-    (P + "level.rs", "        || *crank_view.address() != crank_address\n", "", "a crank at another address"),
-    (P + "level.rs", "            authority: reporter.address().to_bytes(),", "            authority: [0; 32],", "a crank nobody can cancel"),
-    (P + "level.rs", "            remaining,\n            priority_tip: 0,", "            remaining: 0,\n            priority_tip: 0,", "every crank runs forever"),
+    # The vault, Magic, Hydra and crank-address checks moved into
+    # rollup-kit's crank::schedule (tested there); runtime_rollup's
+    # schedule_crank_refuses_wrong_rollup_accounts still drives them.
+    (P + "level.rs", "    let authority = reporter.address().to_bytes();", "    let authority = [0; 32];", "a crank nobody can cancel"),
+    (P + "level.rs", "    if remaining == 0 {\n        crank::schedule(", "    if true {\n        crank::schedule(", "every crank runs forever"),
+    (P + "level.rs", "    if remaining == 0 {\n        crank::schedule(", "    if false {\n        crank::schedule(", "no crank runs forever"),
     (P + "level.rs", "    let registry = load_registry(registry, program_id)?;\n    require_reporter(registry, reporter)?;\n    let state = load_state_mut(state_view, program_id)?;", "    let registry = load_registry(registry, program_id)?;\n    let state = load_state_mut(state_view, program_id)?;", "anyone closes a state"),
     (P + "level.rs", "        if spec.id != id {\n            return Err(KitError::InvalidAccount.into());\n        }\n        if spec.status != status::RETIRED {", "        if spec.status != status::RETIRED {", "a state closed under another index's spec"),
     (P + "level.rs", "        if spec.status != status::RETIRED {\n            return Err(Error::NotRetired.into());\n        }", "", "the state of a live index closed"),
