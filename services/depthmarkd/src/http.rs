@@ -260,7 +260,7 @@ pub async fn history_of(source: &Source, snapshot: &Snapshot) -> anyhow::Result<
                 &[("aggregate", "1"), ("limit", "30"), ("currency", "usd")],
             )
             .await?;
-        closes.insert(chosen.mint.clone(), cg::parse_closes(&document));
+        closes.insert(chosen.mint.clone(), cg::closes(&document)?);
         weights.push((chosen.mint.clone(), chosen.w_sell_bps, chosen.w_cap_bps));
     }
     Ok(backtest(&weights, &closes))

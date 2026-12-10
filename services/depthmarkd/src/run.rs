@@ -387,14 +387,16 @@ pub async fn price_tick(config: &Config, app: &App) -> Result<()> {
             cg::NETWORK,
             chunk.join(",")
         );
-        for token in cg::parse_tokens(&app.source.get(&path, &[]).await?) {
-            let (Some(price_usd), Ok(mint)) = (token.price_usd, pubkey(&token.mint)) else {
+        for token in cg::tokens(&app.source.get(&path, &[]).await?)? {
+            let (Some(price_usd), Ok(mint)) =
+                (cg::positive(token.price_usd), pubkey(&token.address))
+            else {
                 continue;
             };
-            let (spread, pool_price) = seen.get(&token.mint).copied().unwrap_or((None, None));
+            let (spread, pool_price) = seen.get(&token.address).copied().unwrap_or((None, None));
             if pool_price.is_some_and(|other| !cross_checked(price_usd, other)) {
                 tracing::warn!(
-                    mint = token.mint,
+                    mint = token.address,
                     price_usd,
                     pool_price,
                     "the feed and the deepest pool disagree; not posted"

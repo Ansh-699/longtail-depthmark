@@ -160,7 +160,7 @@ pub async fn build(
             ];
             let markets = source.get("coins/markets", &query).await?;
             calls += 1;
-            universe.extend(cg::join_universe(&markets, &list));
+            universe.extend(cg::join_universe(&markets, &list)?);
         }
     }
     for mint in &rule.universe.include {
@@ -195,8 +195,8 @@ pub async fn build(
     )
     .await?
     {
-        for token in cg::parse_tokens(&document) {
-            tokens.insert(token.mint.clone(), token);
+        for token in cg::tokens(&document)? {
+            tokens.insert(token.address.clone(), token);
         }
     }
     // An included mint CoinGecko lists no coin for takes its name and cap
@@ -206,12 +206,16 @@ pub async fn build(
             continue;
         };
         if coin.symbol.is_empty() {
-            coin.symbol = token.symbol.clone();
+            coin.symbol = cg::symbol(token);
         }
         if coin.market_cap_usd.is_none() {
-            coin.market_cap_usd = token.market_cap_usd.or(token.fdv_usd);
-            coin.fdv_as_cap = token.market_cap_usd.is_none() && token.fdv_usd.is_some();
-            coin.fdv_usd = coin.fdv_usd.or(token.fdv_usd);
+            let (cap, fdv) = (
+                cg::positive(token.market_cap_usd),
+                cg::positive(token.fdv_usd),
+            );
+            coin.market_cap_usd = cap.or(fdv);
+            coin.fdv_as_cap = cap.is_none() && fdv.is_some();
+            coin.fdv_usd = coin.fdv_usd.or(fdv);
         }
     }
 
@@ -235,7 +239,7 @@ pub async fn build(
         ("include_composition", "true"),
     ];
     for document in multi(source, "pools", &wanted, &query, &mut calls).await? {
-        for pool in cg::parse_pools(&document) {
+        for pool in cg::pools(&document)? {
             pools.insert(pool.address.clone(), pool);
         }
     }
@@ -267,7 +271,7 @@ pub async fn build(
             // Trades are only fetched for a pool that could count.
             let pool = if seasoned_quote(&bare).is_ok() {
                 let path = format!("onchain/networks/{NETWORK}/pools/{address}/trades");
-                let trades = cg::parse_trades(&source.get(&path, &[]).await?, &coin.mint);
+                let trades = cg::trades(&source.get(&path, &[]).await?, &coin.mint)?;
                 calls += 1;
                 indexmath::depth::Pool {
                     sells: indexmath::depth::sells_from_trades(&trades),
@@ -298,7 +302,7 @@ pub async fn build(
             mint: coin.mint.clone(),
             symbol: coin.symbol.clone(),
             name: coin.name.clone(),
-            price_usd: token.and_then(|t| t.price_usd),
+            price_usd: token.and_then(|t| cg::positive(t.price_usd)),
             market_cap_usd: coin.market_cap_usd,
             fdv_as_cap: coin.fdv_as_cap,
             sellable_usd: sellable.usd,

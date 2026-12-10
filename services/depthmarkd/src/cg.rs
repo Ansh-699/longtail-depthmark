@@ -1,9 +1,11 @@
 //! CoinGecko responses as Depthmark reads them.
 //!
-//! Everything here decodes a JSON document into the plain types the depth
-//! method and the selection work on; nothing here fetches. The documents
-//! come from [`crate::source::Source`]: the live API through feed-kit's
-//! client, or a directory of files in the same shape.
+//! The onchain documents are decoded by feed-kit (`Token`, `Pool`, `Trade`,
+//! `Candle` and `CoinMarket`, whose field names its live tests check
+//! against the API); this module turns them into what the depth method and
+//! the selection work on. Nothing here fetches. The documents come from
+//! [`crate::source::Source`]: the live API through feed-kit's client, or a
+//! directory of files in the same shape.
 //!
 //! Endpoints (all under the plan's base URL):
 //!
@@ -18,7 +20,8 @@
 
 use std::collections::HashMap;
 
-use feed_kit::client::unix_from_rfc3339;
+use anyhow::Result;
+use feed_kit::client::{unix_from_rfc3339, Candle, CoinMarket, Pool, Token, Trade as Swap};
 use indexmath::depth::{self, sells_from_trades, Side, Trade};
 use serde_json::Value;
 
@@ -37,29 +40,10 @@ pub fn is_constant_product(dex: &str) -> bool {
     CONSTANT_PRODUCT_DEXES.contains(&dex)
 }
 
-/// A number the API sends as a string, a number or null.
-fn number(value: &Value) -> Option<f64> {
-    match value {
-        Value::Number(n) => n.as_f64(),
-        Value::String(text) => text.parse().ok(),
-        _ => None,
-    }
-    .filter(|n: &f64| n.is_finite())
-}
-
-/// `solana_<address>` without the network prefix.
-fn bare(id: &str) -> &str {
-    id.split_once('_').map_or(id, |(_, rest)| rest)
-}
-
-fn related<'a>(resource: &'a Value, name: &str) -> Option<&'a str> {
-    resource["relationships"][name]["data"]["id"]
-        .as_str()
-        .map(bare)
-}
-
-fn rows(document: &Value) -> impl Iterator<Item = &Value> {
-    document["data"].as_array().into_iter().flatten()
+/// A dollar figure the API may send as zero or leave out: `None` unless
+/// positive.
+pub fn positive(value: Option<f64>) -> Option<f64> {
+    value.filter(|n| *n > 0.0)
 }
 
 /// One coin of a sector.
@@ -78,72 +62,44 @@ pub struct Listed {
 
 /// The coins of a `coins/markets` page that have a Solana mint in
 /// `coins/list?include_platform=true`.
-pub fn join_universe(markets: &Value, coins_list: &Value) -> Vec<Listed> {
+pub fn join_universe(markets: &Value, coins_list: &Value) -> Result<Vec<Listed>> {
     let mints: HashMap<&str, &str> = coins_list
         .as_array()
-        .into_iter()
-        .flatten()
+        .ok_or_else(|| anyhow::anyhow!("coins/list is an array of coins"))?
+        .iter()
         .filter_map(|coin| {
             let mint = coin["platforms"][NETWORK].as_str()?;
             (!mint.is_empty()).then_some((coin["id"].as_str()?, mint))
         })
         .collect();
-    markets
-        .as_array()
+    let rows: Vec<CoinMarket> = serde_json::from_value(markets.clone())?;
+    Ok(rows
         .into_iter()
-        .flatten()
         .filter_map(|row| {
-            let coin_id = row["id"].as_str()?;
-            let mint = mints.get(coin_id)?;
-            let positive = |value: &Value| number(value).filter(|n| *n > 0.0);
-            let fdv_usd = positive(&row["fully_diluted_valuation"]);
-            let cap = positive(&row["market_cap"]);
+            let mint = mints.get(row.id.as_str())?;
+            let fdv_usd = positive(row.fully_diluted_valuation);
+            let cap = positive(row.market_cap);
             Some(Listed {
-                coin_id: coin_id.to_string(),
-                symbol: row["symbol"].as_str().unwrap_or_default().to_uppercase(),
-                name: row["name"].as_str().unwrap_or_default().to_string(),
+                symbol: row.symbol.to_uppercase(),
                 mint: mint.to_string(),
                 market_cap_usd: cap.or(fdv_usd),
                 fdv_as_cap: cap.is_none() && fdv_usd.is_some(),
                 fdv_usd,
+                coin_id: row.id,
+                name: row.name,
             })
         })
-        .collect()
+        .collect())
 }
 
-/// What `tokens/multi` says about one token.
-#[derive(Clone, Debug, PartialEq)]
-pub struct TokenInfo {
-    pub mint: String,
-    pub symbol: String,
-    pub price_usd: Option<f64>,
-    pub market_cap_usd: Option<f64>,
-    pub fdv_usd: Option<f64>,
-    /// Addresses of the token's top pools, as CoinGecko ranks them.
-    pub top_pools: Vec<String>,
+/// The tokens of a `tokens/multi` document.
+pub fn tokens(document: &Value) -> Result<Vec<Token>> {
+    Token::list_from_json(document)
 }
 
-pub fn parse_tokens(document: &Value) -> Vec<TokenInfo> {
-    rows(document)
-        .filter_map(|resource| {
-            let a = &resource["attributes"];
-            let positive = |value: &Value| number(value).filter(|n| *n > 0.0);
-            Some(TokenInfo {
-                mint: a["address"].as_str()?.to_string(),
-                symbol: a["symbol"].as_str().unwrap_or_default().to_uppercase(),
-                price_usd: positive(&a["price_usd"]),
-                market_cap_usd: positive(&a["market_cap_usd"]),
-                fdv_usd: positive(&a["fdv_usd"]),
-                top_pools: resource["relationships"]["top_pools"]["data"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|pool| pool["id"].as_str())
-                    .map(|id| bare(id).to_string())
-                    .collect(),
-            })
-        })
-        .collect()
+/// A token's symbol as the tables print it.
+pub fn symbol(token: &Token) -> String {
+    token.symbol.as_deref().unwrap_or_default().to_uppercase()
 }
 
 /// A pool of `pools/multi`, before it is looked at from one token's side.
@@ -162,48 +118,51 @@ pub struct PoolInfo {
     pub volume_24h_usd: f64,
 }
 
-pub fn parse_pools(document: &Value) -> Vec<PoolInfo> {
-    rows(document)
-        .filter_map(|resource| {
-            let a = &resource["attributes"];
+/// The pools of a `pools/multi` document. A pool without both tokens is
+/// dropped: it cannot be looked at from either side.
+pub fn pools(document: &Value) -> Result<Vec<PoolInfo>> {
+    Ok(Pool::list_from_json(document)?
+        .into_iter()
+        .filter_map(|pool| {
             Some(PoolInfo {
-                address: a["address"].as_str()?.to_string(),
-                dex: related(resource, "dex").unwrap_or_default().to_string(),
-                base_mint: related(resource, "base_token")?.to_string(),
-                quote_mint: related(resource, "quote_token")?.to_string(),
-                created_at: a["pool_created_at"].as_str().and_then(unix_from_rfc3339),
-                base_price_usd: number(&a["base_token_price_usd"]),
-                quote_price_usd: number(&a["quote_token_price_usd"]),
-                base_liquidity_usd: number(&a["base_token_liquidity_usd"]),
-                quote_liquidity_usd: number(&a["quote_token_liquidity_usd"]),
-                volume_24h_usd: number(&a["volume_usd"]["h24"]).unwrap_or(0.0),
+                dex: pool.dex.unwrap_or_default(),
+                base_mint: pool.base_token?,
+                quote_mint: pool.quote_token?,
+                created_at: pool.created_at.as_deref().and_then(unix_from_rfc3339),
+                base_price_usd: pool.base_price_usd,
+                quote_price_usd: pool.quote_price_usd,
+                base_liquidity_usd: pool.base_liquidity_usd,
+                quote_liquidity_usd: pool.quote_liquidity_usd,
+                volume_24h_usd: pool.volume_usd_h24.unwrap_or(0.0),
+                address: pool.address,
             })
         })
-        .collect()
+        .collect())
 }
 
 /// The trades of a pool that bought or sold `mint`, with the price of
 /// `mint` each executed at. A row that names neither side as `mint`, or
-/// lacks a number, is dropped.
-pub fn parse_trades(document: &Value, mint: &str) -> Vec<Trade> {
-    rows(document)
-        .filter_map(|resource| {
-            let a = &resource["attributes"];
-            let (side, price) = if a["from_token_address"].as_str() == Some(mint) {
-                (Side::Sell, &a["price_from_in_usd"])
-            } else if a["to_token_address"].as_str() == Some(mint) {
-                (Side::Buy, &a["price_to_in_usd"])
+/// lacks a number, is dropped; a document that is not a list of trades is
+/// an error.
+pub fn trades(document: &Value, mint: &str) -> Result<Vec<Trade>> {
+    Ok(Swap::list_from_json(document)?
+        .iter()
+        .filter_map(|swap| {
+            let (side, price) = if swap.from_token.as_deref() == Some(mint) {
+                (Side::Sell, swap.price_from_usd)
+            } else if swap.to_token.as_deref() == Some(mint) {
+                (Side::Buy, swap.price_to_usd)
             } else {
                 return None;
             };
             Some(Trade {
-                time: a["block_timestamp"].as_str().and_then(unix_from_rfc3339)?,
+                time: unix_from_rfc3339(swap.block_timestamp.as_deref()?)?,
                 side,
-                usd: number(&a["volume_in_usd"])?,
-                price_usd: number(price)?,
+                usd: swap.volume_usd?,
+                price_usd: price?,
             })
         })
-        .collect()
+        .collect())
 }
 
 /// `pool` as the depth method sees it from the side of `mint`: the other
@@ -239,31 +198,34 @@ pub fn depth_pool(
 
 /// The price of `mint` in a pool, in dollars.
 pub fn pool_price(pool: &PoolInfo, mint: &str) -> Option<f64> {
-    if pool.base_mint == mint {
+    positive(if pool.base_mint == mint {
         pool.base_price_usd
     } else if pool.quote_mint == mint {
         pool.quote_price_usd
     } else {
         None
-    }
-    .filter(|price| *price > 0.0)
+    })
 }
 
 /// Daily closes of a pool, oldest first: `(unix seconds, close)`.
-pub fn parse_closes(document: &Value) -> Vec<(u64, f64)> {
-    let mut closes: Vec<(u64, f64)> = document["data"]["attributes"]["ohlcv_list"]
-        .as_array()
+pub fn closes(document: &Value) -> Result<Vec<(u64, f64)>> {
+    let mut closes: Vec<(u64, f64)> = Candle::list_from_json(document)?
         .into_iter()
-        .flatten()
-        .filter_map(|row| {
-            Some((
-                number(&row[0])? as u64,
-                number(&row[4]).filter(|c| *c > 0.0)?,
-            ))
-        })
+        .filter(|candle| candle.close > 0.0 && candle.close.is_finite())
+        .map(|candle| (candle.time, candle.close))
         .collect();
     closes.sort_by_key(|(time, _)| *time);
-    closes
+    Ok(closes)
+}
+
+/// A number Jupiter sends as a string or a number.
+fn number(value: &Value) -> Option<f64> {
+    match value {
+        Value::Number(n) => n.as_f64(),
+        Value::String(text) => text.parse().ok(),
+        _ => None,
+    }
+    .filter(|n: &f64| n.is_finite())
 }
 
 /// One aggregator quote in Jupiter's quote shape: `outAmount` in the quote
@@ -308,7 +270,7 @@ mod tests {
 
     #[test]
     fn a_pool_is_read_from_the_side_of_the_token() {
-        let pools = parse_pools(&pool_document());
+        let pools = pools(&pool_document()).unwrap();
         // The row without tokens is dropped.
         assert_eq!(pools.len(), 1);
         let created = unix_from_rfc3339("2026-11-01T08:30:00Z").unwrap();
@@ -375,7 +337,7 @@ mod tests {
         ]});
         let time = unix_from_rfc3339("2026-12-09T12:41:49Z").unwrap();
         assert_eq!(
-            parse_trades(&document, MINT),
+            trades(&document, MINT).unwrap(),
             [
                 Trade {
                     time,
@@ -391,7 +353,11 @@ mod tests {
                 },
             ]
         );
-        assert!(parse_trades(&json!({"data": null}), MINT).is_empty());
+        // An empty tape is empty; a document that is not a tape is an
+        // error, not an empty tape.
+        assert!(trades(&json!({"data": []}), MINT).unwrap().is_empty());
+        assert!(trades(&json!({"data": null}), MINT).is_err());
+        assert!(trades(&json!({"data": [{"id": "x"}]}), MINT).is_err());
     }
 
     #[test]
@@ -409,7 +375,7 @@ mod tests {
             {"id": "gamma", "platforms": {"solana": "MintGamma"}},
             {"id": "on-ethereum", "platforms": {"ethereum": "0xabc", "solana": ""}}
         ]);
-        let universe = join_universe(&markets, &list);
+        let universe = join_universe(&markets, &list).unwrap();
         let seen: Vec<(&str, &str, Option<f64>, bool)> = universe
             .iter()
             .map(|c| {
@@ -431,18 +397,22 @@ mod tests {
                 ("GAM", "MintGamma", None, false),
             ]
         );
+        // A coins/list that is not a list, or markets that are not rows.
+        assert!(join_universe(&markets, &json!({"error": "x"})).is_err());
+        assert!(join_universe(&json!({"error": "x"}), &list).is_err());
     }
 
     #[test]
     fn tokens_closes_and_quotes_decode() {
-        let tokens = parse_tokens(&json!({"data": [{
+        let tokens = tokens(&json!({"data": [{
             "attributes": {"address": MINT, "symbol": "thin", "price_usd": "0.0421", "fdv_usd": "21300", "market_cap_usd": null},
             "relationships": {"top_pools": {"data": [{"id": "solana_PoolA"}, {"id": "solana_PoolB"}]}}
-        }, {"attributes": {"address": "NoPrice", "price_usd": null}, "relationships": {}}]}));
+        }, {"attributes": {"address": "NoPrice", "price_usd": null}, "relationships": {}}]}))
+        .unwrap();
         assert_eq!(tokens[0].price_usd, Some(0.0421));
         assert_eq!(
             (
-                tokens[0].symbol.as_str(),
+                symbol(&tokens[0]).as_str(),
                 tokens[0].fdv_usd,
                 tokens[0].market_cap_usd
             ),
@@ -450,13 +420,16 @@ mod tests {
         );
         assert_eq!(tokens[0].top_pools, ["PoolA", "PoolB"]);
         assert_eq!((tokens[1].price_usd, tokens[1].top_pools.len()), (None, 0));
+        assert_eq!(positive(Some(0.0)), None);
+        assert_eq!(positive(Some(-1.0)), None);
 
         // Newest first, as the API sends candles; a zero close is dropped.
-        let closes = parse_closes(&json!({"data": {"attributes": {"ohlcv_list": [
+        let closes = closes(&json!({"data": {"attributes": {"ohlcv_list": [
             [1_700_172_800, 1.0, 1.2, 0.9, 1.1, 5000.0],
             [1_700_086_400, 1.0, 1.2, 0.9, 1.0, 5000.0],
             [1_700_000_000, 1.0, 1.2, 0.9, 0.0, 5000.0]
-        ]}}}));
+        ]}}}))
+        .unwrap();
         assert_eq!(closes, [(1_700_086_400, 1.0), (1_700_172_800, 1.1)]);
 
         let quote = parse_jupiter_quote(
