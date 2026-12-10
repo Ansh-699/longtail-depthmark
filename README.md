@@ -21,16 +21,16 @@ Verified means a command below ran and passed on 10 Dec 2026 on this machine. **
 
 | Claim | How it was checked |
 | --- | --- |
-| The program builds for SBF and every instruction runs, refusals included, against the real delegation program | `REQUIRE_REAL_DLP=1 cargo test -p depthmark --features runtime-tests`: 84 tests on the built `.so` in LiteSVM, with the delegation program from `target/deploy/dlp.so` (a July 2026 build, sha256 `2d6b859d…1718`); the 12 rollup tests also pass against the copy shipped in `@magicblock-labs/ephemeral-validator` 2.0.3 (sha256 `54d0acd1…5212`, the one the local rollup runs) |
-| A level is the buy-and-hold portfolio of its weights, continuous across rolls and rebalances | `runtime_property`: four seeded walks of 350 steps over two indices sharing a board |
+| The program builds for SBF and every instruction runs, refusals included, against the real delegation program | `REQUIRE_REAL_DLP=1 cargo test -p depthmark --features runtime-tests`: 85 tests on the built `.so` in LiteSVM, with the delegation program from `target/deploy/dlp.so` (a July 2026 build, sha256 `2d6b859d…1718`); the 12 rollup tests also pass against the copy shipped in `@magicblock-labs/ephemeral-validator` 2.0.3 (sha256 `54d0acd1…5212`, the one the local rollup runs) |
+| A level is the buy-and-hold portfolio of its weights, continuous across rolls and rebalances | `runtime_property`: four seeded walks of 350 steps over two indices sharing a board; `runtime_hostile`: four seeded walks of 400 steps in which an outsider calls `UpdateLevel` and `Roll` with any pages at any moment and tries every privileged instruction, and the reporter tries what its bounds forbid |
 | The largest index (25 constituents on 4 pages) fits a crank's compute limit | `runtime_cu` |
 | The Hydra crank is created through rollup-kit's `crank::schedule` / `schedule_runs` with the bytes the official crate writes | `runtime_rollup`, against a recorder at Hydra's address |
 | The checks are tested, not just present | `scripts/mutants.py`: round 1 ran all 166 one-line mutations of the program and the reader and closed the 5 survivors. This round ScheduleCrank changed; its 5 mutants were run again and all were caught. A separate one-line mutation pass over the new depth code (7 mutants) is caught by `cargo test -p indexmath` |
 | The depth method, capped weights and the rule language | `cargo test -p indexmath`: 34 tests, including simulated trade tapes with a 0.25% fee on which the regression recovers the depth within 10% |
 | The CoinGecko documents the service reads have the fields it reads | `cargo test -p depthmarkd live -- --ignored` with the key: 4 tests (coins/list with platforms, coins/markets by category, tokens/multi, pools/multi with composition, trades, daily OHLCV, the DEX list, the category list) plus one Jupiter quote |
 | **The depth method against an aggregator, on live data** | `depthmarkd audit --jupiter` over three sectors: **12 of 17 tokens within 2x of Jupiter; the gate is not met.** Constant-product tokens are within 15%. Numbers, method and the five failures in [`docs/depth-audit.md`](docs/depth-audit.md) |
-| The service: universe, depth, selection, read API, reporter decisions, the payer top-up | `cargo test -p depthmarkd`: 51 tests. The top-up job is run against mock RPC servers and the transaction it sends is decoded: MagicBlock's delegated lamports transfer, from the reporter's key, to the payer, of the configured amount, only below the minimum |
-| The relay, the note guard, Privy token checks, the rule form, the embed, the attribution | `pnpm test`: 41 tests; `pnpm typecheck` |
+| The service: universe, depth, selection, read API, reporter decisions, the payer top-up | `cargo test -p depthmarkd`: 59 tests. The top-up job is run against mock RPC servers and the transaction it sends is decoded: MagicBlock's delegated lamports transfer, from the reporter's key, to the payer, of the configured amount, only below the minimum |
+| The relay, the note guard, Privy token checks, the rule form, the embed, the attribution | `pnpm test`: 43 tests; `pnpm typecheck` |
 | The web app builds and every route renders, with the attribution, and the embed has no script | `pnpm build:app` (Next 16.3.5, webpack) then `scripts/smoke-app.mjs` against `next start` and `depthmarkd demo`: 31 checks on sample data |
 | No secret in the built app | `bash scripts/check-bundle.sh` (see "Verification" below) |
 | The scripts build their instructions | dry runs of `init.mjs` (local and rollup mode, with the payer's top-up), `local-e2e.mjs` and `devnet-e2e.mjs`; `--send` was never used |
@@ -64,9 +64,9 @@ pnpm run build:program                    # depthmark.so and the consumer test p
 npm i -g @magicblock-labs/ephemeral-validator@2.0.3
 
 cargo test -p indexmath                                       # 34
-REQUIRE_REAL_DLP=1 cargo test -p depthmark --features runtime-tests   # 84
-cargo test -p depthmarkd                                      # 51 (4 live tests ignored)
-pnpm test && pnpm typecheck                                   # 41
+REQUIRE_REAL_DLP=1 cargo test -p depthmark --features runtime-tests   # 85
+cargo test -p depthmarkd                                      # 59 (4 live tests ignored)
+pnpm test && pnpm typecheck                                   # 43
 
 # The method on the sample sector, and its audit against sample quotes
 pnpm run snapshot
