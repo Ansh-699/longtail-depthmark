@@ -404,6 +404,7 @@ fn scheduled(program: Address, metas: &[(Address, bool)], data: &[u8]) -> Instru
 fn hydra_create(
     seed: [u8; 32],
     authority: Address,
+    start_slot: u64,
     interval_slots: u64,
     remaining: u64,
     instruction: &Instruction,
@@ -411,7 +412,7 @@ fn hydra_create(
     let mut out = vec![0u8]; // Create
     out.extend_from_slice(&seed);
     out.extend_from_slice(authority.as_ref());
-    for value in [0u64, interval_slots, remaining, 0] {
+    for value in [start_slot, interval_slots, remaining, 0] {
         out.extend_from_slice(&value.to_le_bytes()); // start, interval, remaining, tip
     }
     out.extend_from_slice(&0u32.to_le_bytes()); // compute limit: the default
@@ -430,6 +431,10 @@ fn hydra_create(
 fn schedule_crank_creates_a_hydra_crank_for_the_instruction_a_client_sends() {
     let (mut world, id, _) = index_in_rollup();
     let reporter = world.reporter_key();
+    // A rollup that has run a while: a crank due from slot 0 would run
+    // once a slot until it caught up with this one.
+    const SLOT: u64 = 5_000_000;
+    world.env.svm.warp_to_slot(SLOT);
     for (kind, interval, remaining, nonce) in [
         (crank_kind::UPDATE_LEVEL, 40u64, 0u64, 7u32),
         (crank_kind::ROLL, 1_728_000, 30, 8),
@@ -450,7 +455,7 @@ fn schedule_crank_creates_a_hydra_crank_for_the_instruction_a_client_sends() {
         let seed = crank_seed(kind, id, nonce);
         assert_eq!(
             calls[0].data,
-            hydra_create(seed, reporter.pubkey(), interval, remaining, &expected)
+            hydra_create(seed, reporter.pubkey(), SLOT + interval, interval, remaining, &expected)
         );
         // The same bytes as the official crate writes for these arguments.
         let metas: Vec<crank::SchedMeta> = expected
@@ -464,7 +469,8 @@ fn schedule_crank_creates_a_hydra_crank_for_the_instruction_a_client_sends() {
         let args = crank::CreateArgs {
             seed,
             authority: reporter.pubkey().to_bytes(),
-            start_slot: 0,
+            // The first run one interval from now.
+            start_slot: SLOT + interval,
             interval_slots: interval,
             remaining,
             priority_tip: 0,
@@ -539,6 +545,10 @@ fn schedule_crank_refuses_wrong_rollup_accounts() {
     // The pages must be the index's own, as in local mode.
     let missing = world.schedule_crank_ix(&reporter.pubkey(), id, 0, 40, 0, 1, &[0]);
     assert_err(world.env.send(missing, &[&reporter]), Error::MissingPage);
+    // A first run past the last slot there is.
+    world.env.svm.warp_to_slot(1);
+    let never = world.schedule_crank_ix(&reporter.pubkey(), id, 0, u64::MAX, 0, 1, &[0, 1]);
+    assert_err(world.env.send(never, &[&reporter]), KitError::ArithmeticOverflow);
     let meta = world.env.send(good, &[&reporter]).unwrap();
     assert_eq!(recorded_calls(&meta, &HYDRA).len(), 1);
 }

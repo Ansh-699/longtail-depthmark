@@ -14,7 +14,12 @@
 //! weights always sum to exactly [`WEIGHT_ONE`], so at unchanged prices the
 //! level is exactly the base level.
 
-use pinocchio::{cpi::Signer, error::ProgramError, AccountView, Address, ProgramResult};
+use pinocchio::{
+    cpi::Signer,
+    error::ProgramError,
+    sysvars::{clock::Clock, Sysvar},
+    AccountView, Address, ProgramResult,
+};
 use rollup_kit::{
     account::{bytes, cast, close_account, load, load_mut, now},
     magicblock,
@@ -25,6 +30,7 @@ use rollup_kit::{
 use crate::{
     board::Pages,
     error::Error,
+    kit_gaps::schedule_crank_at,
     opcode,
     registry::{load_registry, payer_bump, require_reporter},
     spec::load_spec,
@@ -490,9 +496,10 @@ pub fn crank_seed(kind: u8, id: u32, nonce: u32) -> [u8; 32] {
 ///
 /// Has Hydra run `UpdateLevel` or `Roll` for the index every
 /// `interval_slots` rollup slots, `remaining` times, over the accounts
-/// given here. The crank is sponsored by the payer and the reporter may
-/// cancel it. A reseed that changes the pages needs a new crank. In local
-/// mode this only runs the checks.
+/// given here, the first run one interval from now. The crank is
+/// sponsored by the payer and the reporter may cancel it. A reseed that
+/// changes the pages needs a new crank. In local mode this only runs the
+/// checks.
 pub fn schedule_crank(
     program_id: &Address,
     accounts: &[AccountView],
@@ -567,38 +574,28 @@ pub fn schedule_crank(
     let pb = [payer_bump];
     let payer_seeds = seeds!(PAYER_SEED, &pb);
     let signers = [Signer::from(&payer_seeds)];
-    let seed = crank_seed(kind, state.id, nonce);
-    let authority = reporter.address().to_bytes();
-    // The kit checks the vault, the Magic and Hydra programs and the
-    // crank's address before it calls Hydra.
-    if remaining == 0 {
-        crank::schedule(
-            payer,
-            crank_view,
-            magic_vault,
-            magic_program,
-            hydra_program,
-            seed,
-            authority,
-            interval_slots,
-            instruction,
-            &signers,
-        )
-    } else {
-        crank::schedule_runs(
-            payer,
-            crank_view,
-            magic_vault,
-            magic_program,
-            hydra_program,
-            seed,
-            authority,
-            interval_slots,
-            remaining,
-            instruction,
-            &signers,
-        )
-    }
+    // The first run one interval from now: a crank due at an earlier slot
+    // runs once a slot until it catches up (see `kit_gaps`).
+    let start_slot = Clock::get()?
+        .slot
+        .checked_add(interval_slots)
+        .ok_or_else(overflow)?;
+    // Checks the vault, the Magic and Hydra programs and the crank's
+    // address before it calls Hydra.
+    schedule_crank_at(
+        payer,
+        crank_view,
+        magic_vault,
+        magic_program,
+        hydra_program,
+        crank_seed(kind, state.id, nonce),
+        reporter.address().to_bytes(),
+        start_slot,
+        interval_slots,
+        remaining,
+        instruction,
+        &signers,
+    )
 }
 
 /// 15 `CloseState` (rollup; a reporter): `[reporter (s,w), registry, spec,

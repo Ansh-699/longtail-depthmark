@@ -24,6 +24,7 @@ use rollup_kit::{magicblock, Reader};
 
 pub mod board;
 pub mod error;
+pub mod kit_gaps;
 pub mod level;
 pub mod registry;
 pub mod spec;
