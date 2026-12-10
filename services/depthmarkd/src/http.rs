@@ -10,7 +10,7 @@
 //! | `GET /v1/index/{id}/week` | the facts the weekly note is written from |
 //! | `GET /v1/token/{mint}` | one token's exit ratio and pools |
 //! | `POST /v1/preview` | a rule nobody has published yet, run once |
-//! | `GET /status`, `/healthz` | the kit's status endpoints |
+//! | `GET /status`, `/healthz` | status; health of the price reporter |
 
 use std::{
     collections::BTreeMap,
@@ -466,24 +466,45 @@ pub fn routes(app: Arc<App>) -> Router {
         .with_state(app)
 }
 
-pub fn router(app: Arc<App>) -> Router {
-    let api = Router::new().nest("/v1", routes(app.clone()));
-    let status = {
-        let (for_status, for_health) = (app.clone(), app);
-        feed_kit::status::router(
-            move || {
-                let indices = for_status.indices.read().expect("index lock");
-                let payer = for_status.payer.read().expect("payer lock");
-                json!({
-                    "indices": indices.len(),
+/// The read API under `/v1`, `/status`, and `/healthz`, which answers 503
+/// once no price post has landed for `max_silence_s` (counted from the
+/// start before the first). feed-kit's `status::router` fixes that at 30 s,
+/// half of Depthmark's price interval, so it went 503 for about half of
+/// every minute: pass the price age the indices accept
+/// (`Config::price_max_age_s`), after which their prices are stale anyway.
+pub fn router(app: Arc<App>, max_silence_s: u64) -> Router {
+    let started = feed_kit::now_s();
+    let (for_status, for_health) = (app.clone(), app.clone());
+    Router::new()
+        .nest("/v1", routes(app))
+        .route(
+            "/status",
+            get(move || async move {
+                let indices = for_status.indices.read().expect("index lock").len();
+                let payer = for_status.payer.read().expect("payer lock").clone();
+                Json(json!({
+                    "indices": indices,
                     "lastLanded": for_status.last_landed.load(Ordering::Relaxed),
                     "payer": payer.as_ref().map(PayerStatus::json),
-                })
-            },
-            move || Some(for_health.last_landed.load(Ordering::Relaxed)).filter(|at| *at > 0),
+                }))
+            }),
         )
-    };
-    api.merge(status)
+        .route(
+            "/healthz",
+            get(move || async move {
+                let last =
+                    Some(for_health.last_landed.load(Ordering::Relaxed)).filter(|at| *at > 0);
+                let silent = feed_kit::now_s().saturating_sub(last.unwrap_or(started));
+                if silent <= max_silence_s {
+                    (StatusCode::OK, "ok".to_string())
+                } else {
+                    (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        format!("no price post landed for {silent} s"),
+                    )
+                }
+            }),
+        )
 }
 
 #[cfg(test)]
@@ -495,6 +516,8 @@ mod tests {
     use tower::ServiceExt;
 
     const NOW: u64 = 1_796_817_600;
+    /// The limit the service gives `/healthz` at its default price interval.
+    const MAX_SILENCE_S: u64 = 120;
     const RULE: &str = r#"{"v":1,"universe":{"categories":["artificial-intelligence"]},"filter":{"sellable_min":5000,"pool_age_h_min":72},"select":{"by":"sellable","top":20},"weight":{"by":"sellable","cap_bps":2500},"impact_bps":200}"#;
 
     fn fixtures() -> Source {
@@ -548,7 +571,10 @@ mod tests {
     }
 
     async fn call(app: &Arc<App>, request: Request<Body>) -> (StatusCode, Value) {
-        let response = router(app.clone()).oneshot(request).await.unwrap();
+        let response = router(app.clone(), MAX_SILENCE_S)
+            .oneshot(request)
+            .await
+            .unwrap();
         let status = response.status();
         let bytes = to_bytes(response.into_body(), 1 << 22).await.unwrap();
         (
@@ -873,9 +899,9 @@ mod tests {
     #[tokio::test]
     async fn health_follows_the_last_landed_post() {
         let app = app().await;
-        // Just started, nothing landed yet: healthy for the first 30 s.
+        // Just started, nothing landed yet: healthy for the first 120 s.
         assert_eq!(
-            router(app.clone())
+            router(app.clone(), MAX_SILENCE_S)
                 .oneshot(Request::get("/healthz").body(Body::empty()).unwrap())
                 .await
                 .unwrap()
@@ -883,9 +909,9 @@ mod tests {
             StatusCode::OK
         );
         app.last_landed
-            .store(feed_kit::now_s() - 31, Ordering::Relaxed);
+            .store(feed_kit::now_s() - MAX_SILENCE_S - 1, Ordering::Relaxed);
         assert_eq!(
-            router(app.clone())
+            router(app.clone(), MAX_SILENCE_S)
                 .oneshot(Request::get("/healthz").body(Body::empty()).unwrap())
                 .await
                 .unwrap()
@@ -894,7 +920,7 @@ mod tests {
         );
         app.last_landed.store(feed_kit::now_s(), Ordering::Relaxed);
         assert_eq!(
-            router(app.clone())
+            router(app.clone(), MAX_SILENCE_S)
                 .oneshot(Request::get("/healthz").body(Body::empty()).unwrap())
                 .await
                 .unwrap()

@@ -749,7 +749,7 @@ pub async fn run(config: Config, app: Arc<App>, budget: &Budget) -> Result<()> {
     let config = Arc::new(config);
     let server = tokio::spawn(feed_kit::status::serve(
         config.bind,
-        crate::http::router(app.clone()),
+        crate::http::router(app.clone(), u64::from(config.price_max_age_s())),
     ));
     let depth = {
         let (config, app) = (config.clone(), app.clone());
@@ -1140,6 +1140,42 @@ mod tests {
         }
         std::env::remove_var("DEPTHMARK_TEST_SOL");
         assert_eq!(sol("DEPTHMARK_TEST_SOL", 0.05).unwrap(), 0.05);
+    }
+
+    /// Round 2 suspected that `/healthz` flaps: feed-kit's route answers
+    /// 503 once no post has landed for 30 s, and prices land once a minute.
+    #[tokio::test]
+    async fn health_holds_between_two_price_ticks() {
+        use axum::{body::Body, http::Request, http::StatusCode};
+        use tower::ServiceExt;
+
+        let config = config("http://127.0.0.1:1", "http://127.0.0.1:2");
+        let every = config.price_every.as_secs();
+        let app = App::new(crate::source::Source::Dir(".".into()), None);
+        // As `run` builds it.
+        let max_silence_s = u64::from(config.price_max_age_s());
+        let health = |app: Arc<App>| async move {
+            crate::http::router(app, max_silence_s)
+                .oneshot(Request::get("/healthz").body(Body::empty()).unwrap())
+                .await
+                .unwrap()
+                .status()
+        };
+        // A reporter that lands a post every tick: its last post is up to
+        // one interval old, plus the seconds the next tick takes to land.
+        for age in [1, every / 2, every - 1, every + 15] {
+            app.last_landed
+                .store(feed_kit::now_s() - age, Ordering::Relaxed);
+            assert_eq!(
+                health(app.clone()).await,
+                StatusCode::OK,
+                "unhealthy {age} s after a post, with posts due every {every} s"
+            );
+        }
+        // One that missed two ticks is down: every index's prices are stale.
+        app.last_landed
+            .store(feed_kit::now_s() - 2 * every - 1, Ordering::Relaxed);
+        assert_eq!(health(app.clone()).await, StatusCode::SERVICE_UNAVAILABLE);
     }
 
     #[test]
