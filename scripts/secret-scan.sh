@@ -18,8 +18,10 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 status=0
-PRUNE=(-path ./node_modules -prune -o -path ./.git -prune -o -path ./target -prune -o -path ./dist -prune -o -path ./.keys -prune -o)
-EXCLUDE=(--exclude-dir=node_modules --exclude-dir=.git --exclude-dir=target --exclude-dir=dist --exclude-dir=.keys)
+# node_modules at any depth; .next is the web app's build output, which
+# scripts/check-bundle.sh checks on its own terms.
+PRUNE=(-name node_modules -prune -o -path ./.git -prune -o -path ./target -prune -o -path ./dist -prune -o -path ./.keys -prune -o -path ./.next -prune -o)
+EXCLUDE=(--exclude-dir=node_modules --exclude-dir=.git --exclude-dir=target --exclude-dir=dist --exclude-dir=.keys --exclude-dir=.next)
 
 # 1. Keypair files. cargo build-sbf writes program keypairs into
 # target/deploy, which is gitignored and pruned above.

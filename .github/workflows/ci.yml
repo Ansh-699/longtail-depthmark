@@ -52,12 +52,14 @@ jobs:
           cargo build-sbf --manifest-path programs/depthmark/Cargo.toml --features bpf-entrypoint --sbf-out-dir target/deploy
           cargo build-sbf --manifest-path programs/consumer/Cargo.toml --features bpf-entrypoint --sbf-out-dir target/deploy
 
-      # The real delegation program is not fetched here, so the two tests
-      # that need it print a notice and pass; the mock runs the same checks.
+      # The real delegation program comes with MagicBlock's validator
+      # package; REQUIRE_REAL_DLP makes its absence a failure, not a skip.
       # abi_fixtures fails when clients/depthmark/fixtures is stale.
       - name: LiteSVM tests against the built programs
         working-directory: depthmark
-        run: cargo test -p depthmark --features runtime-tests
+        run: |
+          npm i -g @magicblock-labs/ephemeral-validator@2.0.3
+          REQUIRE_REAL_DLP=1 cargo test -p depthmark --features runtime-tests
 
       - name: The snapshot and the audit on the sample sector
         working-directory: depthmark
@@ -89,6 +91,11 @@ jobs:
         working-directory: depthmark
       - run: pnpm typecheck && pnpm test
         working-directory: depthmark
+      # No API URL: the pages build with their empty states. The bundle must
+      # carry no secret's name and nothing shaped like a key.
+      - name: Build the web app and check what it ships
+        working-directory: depthmark
+        run: pnpm build:app && bash scripts/check-bundle.sh
       - name: The scripts as dry runs
         working-directory: depthmark
         run: pnpm build:client && node scripts/init.mjs && node scripts/devnet-e2e.mjs && node scripts/local-e2e.mjs
