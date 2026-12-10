@@ -17,12 +17,12 @@ import {
   type Instruction,
   type KeyPairSigner,
 } from "@solana/kit";
-import { COMPUTE_BUDGET_PROGRAM_ID, SYSTEM_PROGRAM_ID, coSign, decodeRelayRequest } from "rollup-kit-web";
+import { COMPUTE_BUDGET_PROGRAM_ID, SYSTEM_PROGRAM_ID, coSign, computeUnitLimit, computeUnitPrice, decodeRelayRequest } from "rollup-kit-web";
 import { describe, expect, it } from "vitest";
 
 import { createIndex, PLACEHOLDER_PROGRAM_ID, setPause, specPda } from "../../clients/depthmark/src/index.js";
 import { importVerificationKey, verifyPrivyToken } from "../src/auth.js";
-import { checkRelay } from "../src/relay.js";
+import { MAX_MICRO_LAMPORTS_PER_CU, checkRelay } from "../src/relay.js";
 
 const program = PLACEHOLDER_PROGRAM_ID;
 const relayerKey = await generateKeyPairSigner();
@@ -119,6 +119,21 @@ describe("the relay's check", () => {
     // A compute budget instruction that names accounts is not one.
     const odd: Instruction = { ...computeLimit, accounts: [{ address: mallory, role: AccountRole.WRITABLE }] };
     expect(await reason(wire(relayer, [odd, create]))).toBe("a compute budget instruction takes no accounts");
+  });
+
+  it("refuses a priority fee that would drain the relayer", async () => {
+    const create = await createIndex(program, { payer: relayer, creator, ...index });
+    // The fee payer pays limit x price: 1.4 million units at 10^9
+    // micro-lamports each is 1.4 SOL of the relayer's for one request.
+    const dear = [computeUnitLimit(1_400_000), computeUnitPrice(1_000_000_000n)];
+    expect(await reason(wire(relayer, [...dear, create]))).toBe("the priority fee is above what the relay pays");
+    expect(await reason(wire(relayer, [create, computeUnitPrice(MAX_MICRO_LAMPORTS_PER_CU + 1n)], 0))).toBe("the priority fee is above what the relay pays");
+    // A price that is not a u64 is not one the relay can bound.
+    const odd: Instruction = { programAddress: COMPUTE_BUDGET_PROGRAM_ID, data: Uint8Array.from([3, 1, 0, 0, 0]) };
+    expect(await reason(wire(relayer, [odd, create]))).toBe("the priority fee is above what the relay pays");
+    // Up to the cap it is paid.
+    const expected = { ok: true, creator, spec: await specPda(program, 1) };
+    expect(await check(await wire(relayer, [computeUnitLimit(1_400_000), computeUnitPrice(MAX_MICRO_LAMPORTS_PER_CU), create]))).toEqual(expected);
   });
 
   it("refuses a CreateIndex the creator has not signed", async () => {

@@ -16,6 +16,12 @@ import { COMPUTE_BUDGET_PROGRAM_ID, SYSTEM_PROGRAM_ID, decodeRelayRequest, type 
 export const CREATE_INDEX = 4;
 /** Indices the relay publishes for one user. */
 export const MAX_PER_USER = 3;
+/**
+ * The most the relay pays per compute unit on top of the base fee. The fee
+ * payer pays limit x price, so at the runtime's 1.4 million unit ceiling
+ * this is 14,000 lamports a transaction.
+ */
+export const MAX_MICRO_LAMPORTS_PER_CU = 10_000n;
 
 export type RelayCheck = { ok: true; creator: Address; spec: Address } | { ok: false; reason: string };
 
@@ -37,6 +43,11 @@ export function checkCreateIndex(request: RelayRequest, expected: { program: Add
     const accounts = (instruction.accounts ?? []).map((meta) => meta.address);
     if (instruction.programAddress === COMPUTE_BUDGET_PROGRAM_ID) {
       if (accounts.length > 0) return refuse("a compute budget instruction takes no accounts");
+      // SetComputeUnitPrice (3, u64 LE): the relayer pays it for every unit.
+      const data = instruction.data ?? new Uint8Array();
+      if (data[0] === 3 && (data.length !== 9 || data.slice(1).reduceRight((n, b) => n * 256n + BigInt(b), 0n) > MAX_MICRO_LAMPORTS_PER_CU)) {
+        return refuse("the priority fee is above what the relay pays");
+      }
       continue;
     }
     if (instruction.programAddress !== expected.program) return refuse("an instruction for another program");
