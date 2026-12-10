@@ -91,4 +91,4 @@ jobs:
         working-directory: depthmark
       - name: The scripts as dry runs
         working-directory: depthmark
-        run: pnpm build:client && node scripts/init.mjs && node scripts/devnet-e2e.mjs
+        run: pnpm build:client && node scripts/init.mjs && node scripts/devnet-e2e.mjs && node scripts/local-e2e.mjs
