@@ -24,6 +24,13 @@
 //! 3. A measurement is capped at 25 times the quote side; a pool that
 //!    cannot be measured is not counted.
 //!
+//! **Version 4** (11 Dec 2026): a concentrated pool whose liquidity can be
+//! read from chain (Orca Whirlpools and Raydium CLMM, in `depthmarkd`'s
+//! `onchain`) is worth what that liquidity pays a seller, walked tick by
+//! tick from the current price down to the impact ([`Pool::walked_depth_usd`],
+//! [`Measure::Chain`]). Its trades are needed only where the chain cannot be
+//! read; there the regression stands.
+//!
 //! The first measurement ([`Measure::Median`], round 1) took each sell
 //! against the execution price of the trade before it. After a buy that
 //! price sits a whole fee above the sell's for no movement of the pool at
@@ -79,7 +86,7 @@ pub const MIN_T: f64 = 2.0;
 /// broken print, not a measurement.
 pub const MAX_TICK: f64 = 0.2;
 /// How concentrated pools are measured.
-pub const MEASURE: Measure = Measure::Regression;
+pub const MEASURE: Measure = Measure::Chain;
 /// An estimate passes an audit within this factor of the aggregator.
 pub const AUDIT_FACTOR: f64 = 2.0;
 
@@ -366,14 +373,18 @@ pub enum Measure {
     Pairs,
     /// The regression over the whole tape ([`regressed_depth`]).
     Regression,
+    /// The pool's liquidity on chain, walked ([`Pool::walked_depth_usd`]);
+    /// the regression where the chain was not read.
+    Chain,
 }
 
 impl Measure {
-    pub const ALL: [Measure; 4] = [
+    pub const ALL: [Measure; 5] = [
         Measure::Composition,
         Measure::Median,
         Measure::Pairs,
         Measure::Regression,
+        Measure::Chain,
     ];
 
     pub fn name(self) -> &'static str {
@@ -382,17 +393,21 @@ impl Measure {
             Measure::Median => "median",
             Measure::Pairs => "pairs",
             Measure::Regression => "regression",
+            Measure::Chain => "chain",
         }
     }
 
     /// The depth `tape` shows, with how many measurements went into it.
-    /// `None` for [`Measure::Composition`], which does not read trades.
+    /// `None` for [`Measure::Composition`], which does not read trades;
+    /// [`Measure::Chain`] reads a tape as the regression does.
     pub fn depth(self, tape: &[Trade]) -> Option<(f64, usize)> {
         match self {
             Measure::Composition => None,
             Measure::Median => measured_depth(&sells_from_trades(tape)),
             Measure::Pairs => paired_depth(tape),
-            Measure::Regression => regressed_depth(tape).map(|fit| (fit.depth, fit.changes)),
+            Measure::Regression | Measure::Chain => {
+                regressed_depth(tape).map(|fit| (fit.depth, fit.changes))
+            }
         }
     }
 }
@@ -416,6 +431,12 @@ pub struct Pool {
     /// The pool's recent trades of the token, oldest first (ties keep
     /// their order).
     pub tape: Vec<Trade>,
+    /// What the pool's liquidity on chain pays a seller before spot falls
+    /// by the impact it was walked to, as the quote reserve of a
+    /// constant-product pool that would pay the same (the dollars divided
+    /// by [`impact_fraction`]). Exact at that impact only. `None` when not
+    /// read.
+    pub walked_depth_usd: Option<f64>,
 }
 
 /// Why a pool does not count.
@@ -471,6 +492,8 @@ pub enum Method {
     Bounded { trades: usize, measured_usd: f64 },
     /// Its quote side: a constant-product pool, where the formula is exact.
     Composition,
+    /// Its liquidity on chain, walked: exact for the pool as it stood.
+    Walked,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -484,9 +507,9 @@ pub struct PoolSellable {
     pub usd: f64,
 }
 
-/// One pool's depth: its quote side for a constant-product pool, measured
-/// from its trades for any other ([`MEASURE`]), with unseasoned liquidity
-/// taken out in proportion.
+/// One pool's depth: its quote side for a constant-product pool, walked on
+/// chain or measured from its trades for any other ([`MEASURE`]), with
+/// unseasoned liquidity taken out in proportion.
 pub fn pool_depth(pool: &Pool) -> Result<(f64, f64, Method), Ineligible> {
     pool_depth_with(pool, MEASURE)
 }
@@ -499,6 +522,12 @@ pub fn pool_depth_with(pool: &Pool, how: Measure) -> Result<(f64, f64, Method), 
     }
     // `seasoned_quote` passed, so the quote side is a positive number.
     let share = seasoned / pool.quote_usd.unwrap_or(seasoned);
+    if let (Measure::Chain, Some(walked)) = (how, pool.walked_depth_usd) {
+        // Exact for the pool as read: the bound guards against a noisy
+        // fit and does not apply. (A walk pays at most the quote side, but
+        // all of it within 2% is a reserve about 100 times as large.)
+        return Ok((seasoned, walked * share, Method::Walked));
+    }
     let (measured, trades) = how.depth(&pool.tape).ok_or(Ineligible::Unmeasured)?;
     let measured = measured * share;
     let high = seasoned * CONCENTRATED_BOUND;
@@ -653,6 +682,7 @@ mod tests {
             recent_adds_usd: 0.0,
             volume_24h_usd: 50_000.0,
             tape: vec![],
+            walked_depth_usd: None,
         }
     }
 
@@ -1022,6 +1052,59 @@ mod tests {
             assert!(close(value_.usd, value.usd, 1e-12), "{how:?}");
             assert_eq!(value_.pools[0].method, Method::Composition);
         }
+    }
+
+    #[test]
+    fn a_pool_walked_on_chain_is_worth_its_walk() {
+        // $200k on the quote side, a tape that trades like $1.6M, and a
+        // walk of its liquidity that pays what a $3M reserve would.
+        let walked = Pool {
+            concentrated: true,
+            tape: traded(1_600_000.0, 300, 21),
+            walked_depth_usd: Some(3_000_000.0),
+            ..pool(200_000.0)
+        };
+        let value = sellable_value(std::slice::from_ref(&walked), 200);
+        assert_eq!(value.pools[0].method, Method::Walked);
+        assert_eq!(value.pools[0].depth_usd, 3_000_000.0);
+        assert!(close(value.usd, 3_000_000.0 * impact_fraction(200), 1e-12));
+        // Past the 25 times bound a fit would be held to: a walk is not.
+        let thin = Pool {
+            walked_depth_usd: Some(400.0 * 20_000.0),
+            ..walked.clone()
+        };
+        let value = sellable_value(std::slice::from_ref(&thin), 200);
+        assert_eq!(value.pools[0].depth_usd, 8_000_000.0);
+        // The regression alone ignores it and reads the tape.
+        let value = sellable_value_with(std::slice::from_ref(&walked), 200, Measure::Regression);
+        assert_eq!(value.pools[0].method, Method::Measured { trades: 299 });
+        assert!(close(value.pools[0].depth_usd, 1_600_000.0, 0.1));
+        // Not walked: the chain measure falls back to the regression.
+        let unread = Pool {
+            walked_depth_usd: None,
+            ..walked.clone()
+        };
+        assert_eq!(
+            sellable_value(std::slice::from_ref(&unread), 200),
+            sellable_value_with(&[unread], 200, Measure::Regression)
+        );
+        // A walk does not make a pool eligible, nor change a
+        // constant-product pool's quote side.
+        let young = Pool {
+            age_hours: Some(10.0),
+            ..walked.clone()
+        };
+        assert_eq!(
+            sellable_value(&[young], 200).skipped[0].1,
+            Ineligible::Young
+        );
+        let plain = Pool {
+            concentrated: false,
+            ..walked
+        };
+        let value = sellable_value(&[plain], 200);
+        assert_eq!(value.pools[0].method, Method::Composition);
+        assert_eq!(value.pools[0].depth_usd, 200_000.0);
     }
 
     #[test]

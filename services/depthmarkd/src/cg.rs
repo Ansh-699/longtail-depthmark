@@ -211,6 +211,7 @@ pub fn depth_pool(
         recent_adds_usd: 0.0,
         volume_24h_usd: pool.volume_24h_usd,
         tape: trades.to_vec(),
+        walked_depth_usd: None,
     })
 }
 

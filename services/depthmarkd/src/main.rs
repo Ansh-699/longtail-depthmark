@@ -22,6 +22,7 @@ mod http;
 mod jupiter;
 #[cfg(test)]
 mod live;
+mod onchain;
 mod rebalance;
 mod reporter;
 mod run;
@@ -60,17 +61,24 @@ impl Args {
 }
 
 /// A fixture directory, or the live API with the plan and budget from the
-/// environment.
+/// environment and pool accounts from [`pools_rpc`].
 fn source(args: &Args) -> Result<Source> {
     if let Some(dir) = args.value("--fixtures") {
         return Ok(Source::Dir(PathBuf::from(dir)));
     }
     let plan = Plan::from_env()?;
     let budget = Arc::new(Budget::from_env(plan.kind)?);
-    Ok(Source::live(
-        Client::new(plan, budget)?,
-        Duration::from_secs(600),
-    ))
+    Source::live(Client::new(plan, budget)?, Duration::from_secs(600)).with_chain(&pools_rpc())
+}
+
+/// Where concentrated pools are read from chain: `POOLS_RPC_URL`, else
+/// Solana's public mainnet RPC. Reads only, and mainnet whatever cluster
+/// the program is on: the pools are mainnet pools.
+fn pools_rpc() -> String {
+    std::env::var("POOLS_RPC_URL")
+        .ok()
+        .filter(|url| !url.is_empty())
+        .unwrap_or_else(|| source::PUBLIC_RPC.to_string())
 }
 
 fn read_rule(path: &str) -> Result<Rule> {
@@ -175,7 +183,8 @@ async fn main() -> Result<()> {
         Some("run") => {
             let plan = Plan::from_env()?;
             let budget = Arc::new(Budget::from_env(plan.kind)?);
-            let source = Source::live(Client::new(plan, budget.clone())?, Duration::from_secs(30));
+            let source = Source::live(Client::new(plan, budget.clone())?, Duration::from_secs(30))
+                .with_chain(&pools_rpc())?;
             let token = std::env::var("SERVICE_TOKEN").ok();
             run::run(run::Config::from_env()?, http::App::new(source, token), &budget).await?;
         }

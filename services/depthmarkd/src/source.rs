@@ -1,22 +1,39 @@
-//! Where CoinGecko documents come from: the live API, or a directory of
-//! files in the same shape. Everything downstream is the same code.
+//! Where CoinGecko documents and pool accounts come from: the live API and
+//! a Solana RPC, or a directory of files in the same shapes. Everything
+//! downstream is the same code.
 
 use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::{anyhow, Context, Result};
-use feed_kit::{cache::Cache, client::Client};
+use feed_kit::{
+    cache::Cache,
+    client::Client,
+    rpc::Rpc,
+    solana::{b58, Pubkey},
+};
 use serde_json::{json, Value};
 
+use crate::onchain::{self, Account};
+
+/// Solana's public mainnet RPC: where pool accounts are read unless
+/// `POOLS_RPC_URL` says otherwise. Reads only.
+pub const PUBLIC_RPC: &str = "https://api.mainnet-beta.solana.com";
+
+// A process holds one or two, for its whole life: the size is no matter.
+#[allow(clippy::large_enum_variant)]
 pub enum Source {
     /// The API through feed-kit's client (key in a header, call budget,
     /// retries), with responses kept in memory for `ttl`: never on disk and
-    /// never longer than the 24 hours CoinGecko's terms allow.
+    /// never longer than the 24 hours CoinGecko's terms allow. Pool
+    /// accounts from `chain`, a mainnet RPC; without one none are read.
     Live {
         client: Client,
         cache: Cache<String, Value>,
+        chain: Option<Rpc>,
     },
-    /// Files named by [`fixture_name`].
+    /// Files named by [`fixture_name`], and `account.<address>.json`
+    /// (`{"owner", "data"}`, base64) for pool accounts.
     Dir(PathBuf),
 }
 
@@ -25,13 +42,46 @@ impl Source {
         Self::Live {
             client,
             cache: Cache::new(ttl),
+            chain: None,
+        }
+    }
+
+    /// Reads pool accounts from the RPC at `url`.
+    pub fn with_chain(self, url: &str) -> Result<Self> {
+        Ok(match self {
+            Self::Live { client, cache, .. } => Self::Live {
+                client,
+                cache,
+                chain: Some(Rpc::new(url)?),
+            },
+            dir => dir,
+        })
+    }
+
+    /// The accounts at `keys`, `None` where there is none (or no chain to
+    /// ask).
+    pub async fn accounts(&self, keys: &[Pubkey]) -> Result<Vec<Option<Account>>> {
+        match self {
+            Self::Live { chain: None, .. } => Ok(vec![None; keys.len()]),
+            Self::Live {
+                chain: Some(rpc), ..
+            } => onchain::fetch(rpc, keys).await,
+            Self::Dir(dir) => keys
+                .iter()
+                .map(|key| {
+                    match std::fs::read_to_string(dir.join(format!("account.{}.json", b58(key)))) {
+                        Ok(text) => onchain::account(&serde_json::from_str(&text)?),
+                        Err(_) => Ok(None),
+                    }
+                })
+                .collect(),
         }
     }
 
     /// `GET path?query`, as JSON.
     pub async fn get(&self, path: &str, query: &[(&str, &str)]) -> Result<Value> {
         match self {
-            Self::Live { client, cache } => {
+            Self::Live { client, cache, .. } => {
                 let key = format!("{path}?{query:?}");
                 if let Some(hit) = cache.get(&key) {
                     return Ok(hit);

@@ -19,6 +19,7 @@ use serde_json::Value;
 
 use crate::{
     cg::{self, Listed, PoolInfo, NETWORK},
+    onchain,
     rebalance::{select, Candidate, Selection},
     source::Source,
 };
@@ -35,7 +36,8 @@ pub const CANDIDATE_POOLS: usize = 8;
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Extra {
     /// Trades of constant-product pools too, which are valued by their
-    /// quote side: the control group the audit checks each measure on.
+    /// quote side, and of concentrated pools walked on chain: the control
+    /// group the audit checks each measure on.
     pub control_tapes: bool,
 }
 
@@ -44,7 +46,8 @@ pub struct Extra {
 pub struct PoolRow {
     pub address: String,
     pub dex: String,
-    /// `measured`, `bounded` or `composition`; or why the pool is not counted.
+    /// `walked` (its liquidity on chain), `measured`, `bounded` or
+    /// `composition`; or why the pool is not counted.
     pub method: String,
     /// Trades on the tape the pool was measured from (0: not fetched).
     pub trades: usize,
@@ -123,6 +126,7 @@ fn pool_row(pool: &PoolInfo, sellable: &Sellable, tape: &[depth::Trade]) -> Pool
         .find(|(address, _)| *address == pool.address);
     let method = match (counted, skipped) {
         (Some(p), _) => match p.method {
+            Method::Walked => "walked",
             Method::Measured { .. } => "measured",
             Method::Bounded { .. } => "bounded",
             Method::Composition => "composition",
@@ -147,7 +151,7 @@ fn pool_row(pool: &PoolInfo, sellable: &Sellable, tape: &[depth::Trade]) -> Pool
         measured_usd: counted.and_then(|p| match p.method {
             Method::Measured { .. } => Some(p.depth_usd),
             Method::Bounded { measured_usd, .. } => Some(measured_usd),
-            Method::Composition => None,
+            Method::Composition | Method::Walked => None,
         }),
         sellable_usd: counted.map_or(0.0, |p| p.usd),
         measures: if tape.is_empty() {
@@ -319,13 +323,13 @@ pub async fn build_with(
         }
     }
 
-    // 4. Depth: the quote side of a constant-product pool, the tape of any
-    // other among the five deepest that could count.
+    // 4. Depth: the quote side of a constant-product pool; for any other
+    // among the five deepest that could count, its liquidity on chain, or
+    // its tape where the chain cannot be read.
     let min_age_h = f64::from(rule.filter.pool_age_h_min);
-    let mut rows = vec![];
-    let mut candidates = vec![];
+    let mut ranked = vec![];
+    let mut wants = vec![];
     for coin in &universe {
-        let token = tokens.get(&coin.mint);
         let mut bare: Vec<(&PoolInfo, depth::Pool)> = listed
             .get(coin.mint.as_str())
             .map_or(&[][..], Vec::as_slice)
@@ -345,20 +349,58 @@ pub async fn build_with(
         // can count.
         let rank = |pool: &depth::Pool| seasoned_quote(pool).unwrap_or(-1.0);
         bare.sort_by(|a, b| rank(&b.1).total_cmp(&rank(&a.1)));
+        for (_, pool) in bare.iter().take(MAX_POOLS) {
+            if pool.concentrated && seasoned_quote(pool).is_ok() {
+                wants.push(onchain::Want {
+                    pool: pool.address.clone(),
+                    mint: coin.mint.clone(),
+                    quote_mint: pool.quote_mint.clone(),
+                });
+            }
+        }
+        ranked.push(bare);
+    }
+    // Every pool's accounts in two batched reads; a pool the chain does
+    // not answer for keeps the tape.
+    let walks = match onchain::read(source, &wants, rule.impact_bps).await {
+        Ok(walks) => walks,
+        Err(error) => {
+            notes.push(format!(
+                "pool accounts could not be read ({error}): concentrated pools were measured from their trades"
+            ));
+            HashMap::new()
+        }
+    };
+    let fraction = depth::impact_fraction(rule.impact_bps);
+    let mut rows = vec![];
+    let mut candidates = vec![];
+    for (coin, bare) in universe.iter().zip(ranked) {
+        let token = tokens.get(&coin.mint);
         let mut seen_pools = vec![];
         for (i, (info, pool)) in bare.into_iter().enumerate() {
+            // The walk in dollars at the quote token's price in this pool,
+            // as the quote reserve that would pay the same.
+            let walked_depth_usd = walks.get(&pool.address).and_then(|walk| {
+                Some(walk.quote * cg::pool_price(info, &pool.quote_mint)? / fraction)
+            });
             let needs_tape = i < MAX_POOLS
                 && seasoned_quote(&pool).is_ok()
-                && (pool.concentrated || extra.control_tapes);
-            let pool = if needs_tape {
+                && ((pool.concentrated && walked_depth_usd.is_none()) || extra.control_tapes);
+            let tape = if needs_tape {
                 let path = format!("onchain/networks/{NETWORK}/pools/{}/trades", info.address);
-                let tape = cg::trades(&source.get(&path, &[]).await?, &coin.mint)?;
                 calls += 1;
-                depth::Pool { tape, ..pool }
+                cg::trades(&source.get(&path, &[]).await?, &coin.mint)?
             } else {
-                pool
+                vec![]
             };
-            seen_pools.push((info, pool));
+            seen_pools.push((
+                info,
+                depth::Pool {
+                    tape,
+                    walked_depth_usd,
+                    ..pool
+                },
+            ));
         }
         let depth_pools: Vec<_> = seen_pools.iter().map(|(_, pool)| pool.clone()).collect();
         let sellable = sellable_value(&depth_pools, rule.impact_bps);
@@ -493,8 +535,10 @@ pub struct Coverage {
     /// Eligible constant-product pools: valued by their quote side.
     pub composition: usize,
     /// Concentrated pools among a token's five deepest eligible ones,
-    /// which must be measured from their trades...
+    /// which must be walked on chain or measured from their trades...
     pub concentrated: usize,
+    /// ...those walked on chain...
+    pub walked: usize,
     /// ...and those whose trades did measure a depth (taken, or bounded).
     pub measured: usize,
     pub bounded: usize,
@@ -508,10 +552,11 @@ pub struct Coverage {
 }
 
 impl Coverage {
-    /// Share of the concentrated pools that must be measured whose trades
-    /// did measure a depth.
+    /// Share of the concentrated pools that must be valued that got a
+    /// depth, walked on chain or measured from their trades.
     pub fn measured_share(&self) -> Option<f64> {
-        (self.concentrated > 0).then(|| self.measured as f64 / self.concentrated as f64)
+        (self.concentrated > 0)
+            .then(|| (self.walked + self.measured) as f64 / self.concentrated as f64)
     }
 }
 
@@ -532,6 +577,7 @@ pub fn coverage(snapshot: &Snapshot) -> Coverage {
         out.pools += 1;
         let method = pool.method.as_str();
         match method {
+            "walked" => out.walked += 1,
             "measured" => out.measured += 1,
             "bounded" => {
                 out.measured += 1;
@@ -540,7 +586,7 @@ pub fn coverage(snapshot: &Snapshot) -> Coverage {
             "composition" => out.composition += 1,
             _ => {}
         }
-        if matches!(method, "measured" | "bounded") || method == UNMEASURED {
+        if matches!(method, "walked" | "measured" | "bounded") || method == UNMEASURED {
             out.concentrated += 1;
         }
         if !method.starts_with("not counted")
@@ -664,6 +710,10 @@ pub fn by_dex(snapshot: &Snapshot) -> Vec<DexRow> {
                         .push((reading.measure, depth / pool.seasoned_usd));
                 }
             }
+            if pool.method == "walked" {
+                row.ratios
+                    .push((Measure::Chain.name(), pool.depth_usd / pool.seasoned_usd));
+            }
         }
     }
     dexes.sort_by(|a, b| b.pools.cmp(&a.pools).then(a.dex.cmp(&b.dex)));
@@ -705,7 +755,7 @@ pub fn render_coverage(snapshot: &Snapshot) -> String {
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "{} tokens, {} with a counted pool, {} constituents. {} pools looked at, {} eligible: {} constant product (quote side), {} concentrated to measure, {} measured ({}; {} bounded).",
+        "{} tokens, {} with a counted pool, {} constituents. {} pools looked at, {} eligible: {} constant product (quote side), {} concentrated to value, {} walked on chain and {} measured from trades ({}; {} bounded).",
         c.tokens,
         c.tokens_counted,
         c.constituents,
@@ -713,6 +763,7 @@ pub fn render_coverage(snapshot: &Snapshot) -> String {
         c.eligible,
         c.composition,
         c.concentrated,
+        c.walked,
         c.measured,
         c.measured_share()
             .map_or("-".into(), |share| format!("{:.0}%", share * 100.0)),
@@ -727,13 +778,18 @@ pub fn render_coverage(snapshot: &Snapshot) -> String {
         c.sellable_share.map_or("-".into(), |s| format!("{:.4}%", s * 100.0))
     );
     for row in by_dex(snapshot) {
-        let readings: Vec<String> = [Measure::Median, Measure::Pairs, Measure::Regression]
-            .into_iter()
-            .filter_map(|how| {
-                let (median, n) = row.median(how)?;
-                Some(format!("{} {median:.2} ({n})", how.name()))
-            })
-            .collect();
+        let readings: Vec<String> = [
+            Measure::Median,
+            Measure::Pairs,
+            Measure::Regression,
+            Measure::Chain,
+        ]
+        .into_iter()
+        .filter_map(|how| {
+            let (median, n) = row.median(how)?;
+            Some(format!("{} {median:.2} ({n})", how.name()))
+        })
+        .collect();
         let _ = writeln!(
             out,
             "  {:<22} {:>3} pools, {:>3} tapes{}{}",
@@ -879,6 +935,138 @@ mod tests {
 
     fn close(a: f64, b: f64, tolerance: f64) -> bool {
         (a - b).abs() <= tolerance * b.abs()
+    }
+
+    #[tokio::test]
+    async fn a_concentrated_pool_on_chain_is_walked_not_measured() {
+        use crate::onchain::{
+            array_address, decode_pool,
+            tests::{whirlpool, whirlpool_ticks, Q64},
+            Account,
+        };
+        use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+        use feed_kit::solana::{b58, pubkey};
+        use indexmath::depth::USDC;
+
+        // The sample sector, with AAA's Orca pool on chain: a copy in the
+        // repository's own (ignored) target/, plus the pool and one tick
+        // array in their real layouts with invented values.
+        const POOL: &str = "86V32cu56KBneWGHoNFUYv36dg68ig66fqyu7uhuSysE";
+        const AAA: &str = "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi";
+        let from = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures"));
+        let dir = PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../target/test-fixtures/walked"
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        for entry in std::fs::read_dir(&from).unwrap() {
+            let path = entry.unwrap().path();
+            std::fs::copy(&path, dir.join(path.file_name().unwrap())).unwrap();
+        }
+        let write = |address: &str, account: &Account| {
+            let json = serde_json::json!({"owner": b58(&account.owner), "data": B64.encode(&account.data)});
+            std::fs::write(
+                dir.join(format!("account.{address}.json")),
+                json.to_string(),
+            )
+            .unwrap();
+        };
+        // AAA at $0.82 in USDC, both of 6 decimals: tick -1985. L sqrt(P)
+        // is $2.4M of USDC; at tick -2080 half of the liquidity ends.
+        let liquidity: u128 = 2_650_356_000_000;
+        let pool = whirlpool(
+            4,
+            liquidity,
+            (0.82f64.sqrt() * Q64) as u128,
+            -1_985,
+            AAA,
+            USDC,
+        );
+        write(POOL, &pool);
+        let array = array_address(&pubkey(POOL).unwrap(), &decode_pool(&pool).unwrap(), -2_112);
+        let half = i128::try_from(liquidity / 2).unwrap();
+        write(&b58(&array), &whirlpool_ticks(POOL, -2_112, &[(8, half)]));
+
+        let rule = Rule::parse(RULE).unwrap();
+        let walked = build(&Source::Dir(dir.clone()), &rule, &[], NOW)
+            .await
+            .unwrap();
+        let aaa = token(&walked, "AAA");
+        let row = aaa.pools.iter().find(|p| p.address == POOL).unwrap();
+        assert_eq!((row.method.as_str(), row.trades), ("walked", 0));
+        // By hand, in USDC atoms:
+        //   sqrt(P) = sqrt(0.82)             = 0.90553851381
+        //   sqrt(P) at tick -2080             = 1.0001^-1040 = 0.90122998349
+        //   after a 2% fall: sqrt(0.82 x 0.98) = 0.89643739324
+        //   2,650,356,000,000 x (0.90553851381 - 0.90122998349) = 11,419,139,188
+        //   1,325,178,000,000 x (0.90122998349 - 0.89643739324) =  6,351,035,165
+        //   $17,770.17 in all, where a $2.4M constant-product pool pays $24,121.
+        assert!(
+            close(row.sellable_usd, 17_770.174_352_875, 1e-9),
+            "{}",
+            row.sellable_usd
+        );
+        let fraction = indexmath::depth::impact_fraction(200);
+        assert!(close(row.depth_usd, row.sellable_usd / fraction, 1e-12));
+        assert_eq!(row.measured_usd, None);
+        // Its tape is not fetched: one CoinGecko call fewer than the
+        // sample's 4 + 9 + 4.
+        assert_eq!(walked.calls, 4 + 9 + 3);
+        assert!(walked.notes.is_empty());
+        let c = coverage(&walked);
+        assert_eq!((c.concentrated, c.walked, c.measured), (4, 1, 2));
+        let orca = by_dex(&walked)
+            .into_iter()
+            .find(|row| row.dex == "orca")
+            .unwrap();
+        let (ratio, n) = orca.median(Measure::Chain).unwrap();
+        assert!(n == 1 && close(ratio, row.depth_usd / 300_000.0, 1e-12));
+        assert!(render_coverage(&walked).contains("1 walked on chain and 2 measured from trades"));
+        // AAA's other pool, and every other token, are as they were.
+        let plain = snapshot(RULE).await;
+        let other = &token(&plain, "AAA").pools[0];
+        assert_eq!(
+            (aaa.pools[0].method.as_str(), aaa.pools[0].sellable_usd),
+            (other.method.as_str(), other.sellable_usd)
+        );
+        for (a, b) in walked.tokens.iter().zip(&plain.tokens) {
+            if a.symbol != "AAA" {
+                assert_eq!(a.sellable_usd, b.sellable_usd, "{}", a.symbol);
+            }
+        }
+
+        // With the control group its tape is read as well, to show what
+        // the regression would have said; the walk is still what counts.
+        let control = build_with(
+            &Source::Dir(dir),
+            &rule,
+            &[],
+            NOW,
+            UNIVERSE_MAX,
+            Extra {
+                control_tapes: true,
+            },
+        )
+        .await
+        .unwrap();
+        let aaa_ = token(&control, "AAA");
+        let row_ = aaa_.pools.iter().find(|p| p.address == POOL).unwrap();
+        assert_eq!(row_.method, "walked");
+        assert!(row_.trades > 0 && !row_.measures.is_empty());
+        let alternative = |name: &str| {
+            aaa_.alternatives
+                .iter()
+                .find(|a| a.measure == name)
+                .unwrap()
+                .sellable_usd
+        };
+        assert_eq!(alternative("chain"), aaa_.sellable_usd);
+        assert_eq!(aaa_.sellable_usd, aaa.sellable_usd);
+        assert!(close(
+            alternative("regression"),
+            token(&plain, "AAA").sellable_usd,
+            1e-12
+        ));
     }
 
     #[tokio::test]

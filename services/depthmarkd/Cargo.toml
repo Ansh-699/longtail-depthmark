@@ -19,9 +19,10 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "sync", "signal", "net"] }
 tracing = "0.1"
+# Already built for feed-kit: account data from the RPC, and in tests the
+# transaction a mock RPC receives.
+base64 = "0.22"
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
-# Already built for feed-kit: decodes the transaction a mock RPC receives.
-base64 = "0.22"
 
