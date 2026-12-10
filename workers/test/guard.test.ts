@@ -61,6 +61,16 @@ describe("the number guard", () => {
     expect(unsupportedNumbers("the twin moved 0.5%", facts)).toEqual(["0.5%"]);
     expect(unsupportedNumbers("anything 1", {})).toEqual(["1"]);
   });
+
+  it("names a number written with a sign the facts do not have", () => {
+    // change7dPct is -1.84; gapPct is 3.22.
+    expect(unsupportedNumbers("up +1.84% this week", facts)).toEqual(["+1.84%"]);
+    expect(unsupportedNumbers("a gap of -3.22% to its twin", facts)).toEqual(["-3.22%"]);
+    expect(unsupportedNumbers("−$874M", facts)).toEqual(["−$874M"]);
+    // The facts' own signs pass, and so does a sign left to the words.
+    expect(unsupportedNumbers("down -1.84% (−1.84%), +3.22% against its twin; it fell 1.84%", facts)).toEqual([]);
+    expect(unsupportedNumbers("−1.84% in the week of 2026-12-07", { change: "-1.84%", week: "2026-12-07" })).toEqual([]);
+  });
 });
 
 describe("the weekly note", () => {

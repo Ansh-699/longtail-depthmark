@@ -27,21 +27,30 @@ export function numbersIn(text: string): [string, number][] {
   return out;
 }
 
-/** Every number in a facts document: numeric values, and numbers inside its strings. */
-export function factNumbers(facts: unknown, out: number[] = []): number[] {
-  if (typeof facts === "number" && Number.isFinite(facts)) out.push(Math.abs(facts));
-  else if (typeof facts === "string") for (const [, value] of numbersIn(facts)) out.push(value);
-  else if (Array.isArray(facts)) for (const item of facts) factNumbers(item, out);
-  else if (facts && typeof facts === "object") for (const value of Object.values(facts)) factNumbers(value, out);
+/** A number as written: negative when a minus sign was written in front of it. */
+const signed = (written: string, value: number) => (/^[-−]/.test(written) ? -value : value);
+
+/** Every number in a facts document, with its sign: numeric values, and numbers inside its strings. */
+function signedFacts(facts: unknown, out: number[] = []): number[] {
+  if (typeof facts === "number" && Number.isFinite(facts)) out.push(facts);
+  else if (typeof facts === "string") for (const [written, value] of numbersIn(facts)) out.push(signed(written, value));
+  else if (Array.isArray(facts)) for (const item of facts) signedFacts(item, out);
+  else if (facts && typeof facts === "object") for (const value of Object.values(facts)) signedFacts(value, out);
   return out;
 }
 
+/** Every number in a facts document: numeric values, and numbers inside its strings. */
+export const factNumbers = (facts: unknown): number[] => signedFacts(facts).map(Math.abs);
+
 const same = (a: number, b: number) => Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(a), Math.abs(b));
 
-/** The numbers in `text` that are not in `facts`, as written. Empty means the text passes. */
+/**
+ * The numbers in `text` that are not in `facts`, as written. Empty means the
+ * text passes. A number written with a sign must have that sign in the facts.
+ */
 export function unsupportedNumbers(text: string, facts: unknown): string[] {
-  const known = factNumbers(facts);
+  const known = signedFacts(facts);
   return numbersIn(text)
-    .filter(([, value]) => !known.some((fact) => same(fact, value)))
+    .filter(([written, value]) => !known.some((fact) => (/^[-+−]/.test(written) ? same(fact, signed(written, value)) : same(Math.abs(fact), value))))
     .map(([written]) => written);
 }
