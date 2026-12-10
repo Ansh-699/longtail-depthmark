@@ -5,6 +5,7 @@
 //! depthmarkd snapshot --rule rule.json             # live, needs COINGECKO_API_KEY
 //! depthmarkd audit    --rule a.json [--rule b.json ...] (--quotes quotes.json | --jupiter)
 //!                     [--fixtures dir] [--universe N] [--audit-tokens N] [--pools] [--control]
+//! depthmarkd demo [--fixtures dir] [--bind 127.0.0.1:8788]   # sample data for the web app
 //! depthmarkd run                                   # the service; see .env.example
 //! ```
 //! `snapshot` runs one pass of the method and prints the index it gives;
@@ -155,6 +156,22 @@ async fn main() -> Result<()> {
                 std::process::exit(1);
             }
         }
+        Some("demo") => {
+            // The read API over the sample sector, under /api as the Worker
+            // serves it: the web app with invented data, no key, no cluster.
+            let dir = args.value("--fixtures").unwrap_or("services/depthmarkd/fixtures");
+            let bind: std::net::SocketAddr = args
+                .value("--bind")
+                .unwrap_or("127.0.0.1:8788")
+                .parse()
+                .context("--bind")?;
+            let app = http::App::new(Source::Dir(PathBuf::from(dir)), None);
+            let rule = read_rule(&format!("{dir}/rule.sample.json"))?;
+            // The samples were made for 9 Dec 2026, 12:00 UTC.
+            http::load_demo(&app, &rule, 1_796_817_600, now as i64).await?;
+            println!("sample data on http://{bind}/api (index 1). Powered by CoinGecko (invented values).");
+            feed_kit::status::serve(bind, axum::Router::new().nest("/api", http::routes(app))).await?;
+        }
         Some("run") => {
             let plan = Plan::from_env()?;
             let budget = Arc::new(Budget::from_env(plan.kind)?);
@@ -162,7 +179,7 @@ async fn main() -> Result<()> {
             let token = std::env::var("SERVICE_TOKEN").ok();
             run::run(run::Config::from_env()?, http::App::new(source, token), &budget).await?;
         }
-        _ => bail!("usage: depthmarkd run | snapshot --rule <file> [--fixtures <dir>] [--json] | audit --rule <file>... (--quotes <file> | --jupiter) [--fixtures <dir>] [--universe N] [--audit-tokens N] [--pools] [--control] [--json]"),
+        _ => bail!("usage: depthmarkd run | demo [--fixtures <dir>] [--bind <addr>] | snapshot --rule <file> [--fixtures <dir>] [--json] | audit --rule <file>... (--quotes <file> | --jupiter) [--fixtures <dir>] [--universe N] [--audit-tokens N] [--pools] [--control] [--json]"),
     }
     Ok(())
 }

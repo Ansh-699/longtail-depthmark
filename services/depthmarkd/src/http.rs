@@ -357,33 +357,76 @@ async fn preview(
     })))
 }
 
-pub fn router(app: Arc<App>) -> Router {
-    let api = Router::new()
+/// The sample sector as index 1, what `depthmarkd demo` serves: the web
+/// app pointed at invented data, for building and looking at it without a
+/// cluster or a key. `as_of` is the samples' own time; the level is the
+/// backtest's last close, published `now`.
+pub async fn load_demo(app: &App, rule: &Rule, as_of: u64, now: i64) -> anyhow::Result<()> {
+    let snapshot = snapshot::build(&app.source, rule, &[], as_of).await?;
+    let history = history_of(&app.source, &snapshot).await?;
+    let n = snapshot.selection.constituents.len() as u8;
+    let level = history.last().map(|last| LevelView {
+        level: last.level,
+        cap_level: last.cap_level,
+        ema: last.level,
+        conf_bps: 12,
+        stale_bps: 0,
+        live: n,
+        n,
+        state: "live",
+        publish_time: now,
+        updated_at: now,
+        seq: 1,
+    });
+    let name = "AI agents (sample data)";
+    let view = IndexView {
+        id: 1,
+        name: name.into(),
+        slug: slug(name, 1),
+        status: "active",
+        epoch: 1,
+        creator: "SampLe1111111111111111111111111111111111111".into(),
+        spec: "SampLe1111111111111111111111111111111111111".into(),
+        rule: rule.canonical(),
+        rebalanced_at: now - 86_400,
+        level,
+        snapshot: Some(snapshot),
+        history,
+    };
+    app.indices.write().expect("index lock").insert(1, view);
+    Ok(())
+}
+
+/// The read API without its prefix: the service serves it under `/v1`,
+/// the Worker's `/api` proxies to that, and `depthmarkd demo` serves it
+/// under `/api` itself.
+pub fn routes(app: Arc<App>) -> Router {
+    Router::new()
         .route(
-            "/v1/indices",
+            "/indices",
             get(|State(app): State<Arc<App>>| async move {
                 let indices = app.indices.read().expect("index lock");
                 Json(json!({"indices": indices.values().map(summary).collect::<Vec<_>>(), "attribution": ATTRIBUTION}))
             }),
         )
         .route(
-            "/v1/index/{id}",
+            "/index/{id}",
             get(|State(app): State<Arc<App>>, Path(id): Path<u32>| async move {
                 with_index(&app, id, |view| Json(json!({"index": view, "attribution": ATTRIBUTION})))
             }),
         )
         .route(
-            "/v1/index/{id}/history",
+            "/index/{id}/history",
             get(|State(app): State<Arc<App>>, Path(id): Path<u32>| async move {
                 with_index(&app, id, |view| Json(json!({"id": id, "points": view.history, "kind": "backtest of the current weights", "attribution": ATTRIBUTION})))
             }),
         )
         .route(
-            "/v1/index/{id}/week",
+            "/index/{id}/week",
             get(|State(app): State<Arc<App>>, Path(id): Path<u32>| async move { with_index(&app, id, |view| Json(week_facts(view))) }),
         )
         .route(
-            "/v1/token/{mint}",
+            "/token/{mint}",
             get(|State(app): State<Arc<App>>, Path(mint): Path<String>| async move {
                 let indices = app.indices.read().expect("index lock");
                 let found = indices.values().find_map(|view| {
@@ -394,8 +437,12 @@ pub fn router(app: Arc<App>) -> Router {
                 found.map(Json).ok_or_else(|| refuse(StatusCode::NOT_FOUND, "no index holds that token"))
             }),
         )
-        .route("/v1/preview", post(preview))
-        .with_state(app.clone());
+        .route("/preview", post(preview))
+        .with_state(app)
+}
+
+pub fn router(app: Arc<App>) -> Router {
+    let api = Router::new().nest("/v1", routes(app.clone()));
     let status = {
         let (for_status, for_health) = (app.clone(), app);
         feed_kit::status::router(
@@ -716,6 +763,41 @@ mod tests {
         // An empty token is no token: a service started without one is open.
         let open = App::new(fixtures(), Some(String::new()));
         assert_eq!(call(&open, post_(None)).await.0, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn the_demo_serves_the_sample_sector_under_api() {
+        let app = App::new(fixtures(), None);
+        load_demo(&app, &Rule::parse(RULE).unwrap(), NOW, 1_800_000_000)
+            .await
+            .unwrap();
+        let demo = Router::new().nest("/api", routes(app.clone()));
+        let call = |path: &str| {
+            let demo = demo.clone();
+            let request = Request::get(path).body(Body::empty()).unwrap();
+            async move {
+                let response = demo.oneshot(request).await.unwrap();
+                let status = response.status();
+                let bytes = to_bytes(response.into_body(), 1 << 22).await.unwrap();
+                (
+                    status,
+                    serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null),
+                )
+            }
+        };
+        let (status, list) = call("/api/indices").await;
+        assert_eq!(status, StatusCode::OK);
+        let row = &list["indices"][0];
+        assert_eq!(row["slug"], "ai-agents-sample-data-1");
+        assert_eq!(row["constituents"], 7);
+        // The level is the backtest's last close, published now.
+        let (_, one) = call("/api/index/1").await;
+        let history = one["index"]["history"].as_array().unwrap();
+        assert_eq!(history.len(), 30);
+        assert_eq!(one["index"]["level"]["level"], history[29]["level"]);
+        assert_eq!(one["index"]["level"]["publishTime"], 1_800_000_000);
+        // Under /api only: the service's /v1 is not the demo's.
+        assert_eq!(call("/v1/indices").await.0, StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]
