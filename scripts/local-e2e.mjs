@@ -19,11 +19,13 @@
 //
 // Local services needed beyond those two validators:
 //   * None for the checks that must pass.
-//   * A Hydra cranker, for one optional check: that the crank ScheduleCrank
-//     creates runs UpdateLevel by itself. If the level does not move within
-//     20 s the script says so and takes the manual path: it sends
-//     UpdateLevel itself, which anyone may do (a crank only saves the
-//     transaction). --require-crank makes a crank that never runs a failure.
+//   * Hydra's cranker (LOCAL_ROLLUP_CRANKER=1), for the checks of what a
+//     crank does once it exists: that it runs UpdateLevel by itself, once an
+//     interval, and that the crank a rebalance replaced stops running. If
+//     the level does not move within 20 s the script says so and takes the
+//     manual path: it sends UpdateLevel itself, which anyone may do (a crank
+//     only saves the transaction). --require-crank makes a crank that never
+//     runs a failure. Creating and cancelling cranks is checked either way.
 //   * Not the query filtering service on 6699 (nothing in Depthmark is
 //     private) and not a VRF oracle (nothing is random).
 //
@@ -32,7 +34,7 @@
 // commit or an action, so the script checks the opposite: after all the
 // rollup work, nothing derived from prices exists on Solana.
 import { writeFileSync } from "node:fs";
-import { address, generateKeyPairSigner, lamports } from "@solana/kit";
+import { address, generateKeyPairSigner, getAddressDecoder, lamports } from "@solana/kit";
 import { DELEGATION_PROGRAM_ID, topUp, topUpRentPoolPda, transferInstruction, ZERO_ADDRESS } from "rollup-kit-web";
 import { accountBytes, banner, options, rpcFor, send } from "rollup-kit-web/scripts";
 
@@ -85,6 +87,7 @@ const refused = (name, rpc, instructions, payer) =>
     (error) => String(error.message),
   );
 const UNAUTHORIZED = /"Custom":28673|custom program error: 0x7001/;
+const MISSING_PAGE = /"Custom":28690|custom program error: 0x7012/;
 
 // Fresh wallets. The admin is also the reporter; the relayer pays for the
 // creator's CreateIndex, as the Worker does; the outsider holds no role.
@@ -94,6 +97,7 @@ const registry = await dm.registryPda(program);
 const payer = await dm.payerPda(program);
 const spec = await dm.specPda(program, id);
 const board = await dm.boardPda(program, 0);
+const board1 = await dm.boardPda(program, 1);
 const state = await dm.statePda(program, id);
 const levels = await dm.levelPagePda(program, id);
 
@@ -106,7 +110,8 @@ const mints = [
   "LbUiWL3xVV8hTFYBVdbTNrpDo41NKS6o3LHHuDzjfcY",
 ].map((mint) => address(mint));
 const slots = [0, 1, 2, 3, 4];
-const refs = slots.map((slot) => [0, slot]);
+// Where the constituents are: page 0 until the rebalance, page 1 after it.
+const refs = (page) => slots.map((slot) => [page, slot]);
 const rule = '{"v":1,"universe":{"categories":["artificial-intelligence"]},"filter":{"sellable_min":5000,"pool_age_h_min":72},"select":{"by":"sellable","top":20},"weight":{"by":"sellable","cap_bps":2500},"impact_bps":200}';
 const USD = dm.PRICE_SCALE;
 // A post must be newer than the last one on its slot, by a whole second.
@@ -128,6 +133,10 @@ const prices = async (up = 0n) => {
 const sell = [2500, 2500, 2000, 2000, 1000];
 const cap = [4000, 3000, 1500, 1000, 500];
 const ephemeralRent = (size) => BigInt((size + 60) * 32);
+/** The service's crank periods (services/depthmarkd/src/run.rs): Roll a day and an hour of 50 ms slots. */
+const ROLL_EVERY_SLOTS = ((86_400 + 3_600) * 1_000) / 50;
+/** How often the service looks at the payer's balance and tops it up (run.rs TOPUP_EVERY). */
+const TOPUP_EVERY_MS = 60_000;
 
 const ix = {
   initRegistry: () => dm.initRegistry(program, { admin: admin.address, validator, guardian: ZERO_ADDRESS, reporters: [admin.address, ZERO_ADDRESS], maxPerCreator: 3 }),
@@ -135,13 +144,14 @@ const ix = {
   createIndex: () => dm.createIndex(program, { payer: relayer.address, creator: creator.address, id, minN: 5, topN: 20, capBps: 2500, impactBps: 200, name: "e2e sector", rule }),
   setWeights: (epoch, weights, by = admin, emergency = false) => dm.setWeights(program, { reporter: by.address, id, epoch, emergency, weights }),
   initPage: (kind, n) => dm.initPage(program, { reporter: admin.address, kind, ...(kind === "indexState" ? { id: n } : { page: n }) }),
-  setToken: (slot, mint) => dm.setToken(program, { reporter: admin.address, page: 0, slot, mint }),
-  postPrices: (posts, by = admin) => dm.postPrices(program, { reporter: by.address, page: 0, posts }),
-  reseed: () => dm.reseed(program, { reporter: admin.address, id, refs, pages: [0] }),
-  updateLevel: () => dm.updateLevel(program, { id, pages: [0] }),
-  scheduleCrank: () => dm.scheduleCrank(program, { reporter: admin.address, id, kind: "updateLevel", intervalSlots: 20n, remaining: 600n, nonce: 1, pages: [0] }),
+  setToken: (slot, mint, page = 0) => dm.setToken(program, { reporter: admin.address, page, slot, mint }),
+  postPrices: (posts, by = admin, page = 0) => dm.postPrices(program, { reporter: by.address, page, posts }),
+  reseed: (page, pages) => dm.reseed(program, { reporter: admin.address, id, refs: refs(page), pages }),
+  updateLevel: (pages = [0]) => dm.updateLevel(program, { id, pages }),
+  scheduleCrank: (kind, intervalSlots, remaining, nonce, pages) => dm.scheduleCrank(program, { reporter: admin.address, id, kind, intervalSlots, remaining, nonce, pages }),
+  cancelCrank: (kind, nonce) => dm.cancelCrank(program, { reporter: admin.address, id, kind, nonce }),
   retire: () => dm.retireIndex(program, { signer: admin.address, id }),
-  closeState: () => dm.closeState(program, { reporter: admin.address, id, pages: [0] }),
+  closeState: (pages) => dm.closeState(program, { reporter: admin.address, id, pages }),
   closeIndex: () => dm.closeIndex(program, { signer: admin.address, id, rentTo: relayer.address }),
 };
 const weights1 = mints.map((mint, i) => [mint, sell[i], cap[i]]);
@@ -160,13 +170,18 @@ if (!o.send) {
   await step("SetToken x5", er, await Promise.all(slots.map((slot, i) => ix.setToken(slot, mints[i]))), admin);
   await step("PostPrices by an outsider (refused)", er, await ix.postPrices(await prices(), outsider), outsider);
   await step("PostPrices + InitPage state", er, [await ix.postPrices(await prices()), await ix.initPage("indexState", id)], admin);
-  await step("Reseed", er, await ix.reseed(), admin);
+  await step("Reseed", er, await ix.reseed(0, [0]), admin);
   await step("PostPrices (+0.4% on the second) + UpdateLevel", er, [await ix.postPrices(await prices(UP)), await ix.updateLevel()], admin);
-  await step("ScheduleCrank UpdateLevel every 20 slots, 600 runs", er, await ix.scheduleCrank(), admin);
+  await step("ScheduleCrank UpdateLevel every 20 slots, 600 runs", er, await ix.scheduleCrank("updateLevel", 20n, 600n, 1, [0]), admin);
+  await step("InitPage board 1 + SetToken x5 on page 1", er, [await ix.initPage("tokenBoard", 1), ...(await Promise.all(slots.map((slot, i) => ix.setToken(slot, mints[i], 1))))], admin);
   await step("SetWeights epoch 2 (emergency)", l1, await ix.setWeights(2, weights2, admin, true), admin);
-  await step("PostPrices + Reseed at the new weights", er, [await ix.postPrices(await prices(UP)), await ix.reseed()], admin);
+  await step("PostPrices on pages 0 and 1 + Reseed onto page 1", er, [await ix.postPrices(await prices(UP)), await ix.postPrices(await prices(UP), admin, 1), await ix.reseed(1, [1, 0])], admin);
+  await step("UpdateLevel over the old crank's pages (refused)", er, await ix.updateLevel([0]), admin);
+  await step("ScheduleCrank UpdateLevel on page 1 + Roll", er, [await ix.scheduleCrank("updateLevel", 20n, 600n, 2, [1]), await ix.scheduleCrank("roll", BigInt(ROLL_EVERY_SLOTS), 0n, 2, [1])], admin);
+  await step("CancelCrank the replaced crank", er, await ix.cancelCrank("updateLevel", 1), admin);
   await step("RetireIndex", l1, await ix.retire(), admin);
-  await step("CloseState", er, await ix.closeState(), admin);
+  await step("CancelCrank both cranks of the retired index", er, [await ix.cancelCrank("updateLevel", 2), await ix.cancelCrank("roll", 2)], admin);
+  await step("CloseState", er, await ix.closeState([1]), admin);
   await step("CloseIndex (rent to the relayer)", l1, await ix.closeIndex(), admin);
   console.log("\ndry run: nothing was sent");
   process.exit(0);
@@ -181,6 +196,21 @@ const levelOf = async () => {
   const page = await accountBytes(er, levels);
   return page ? dm.decodeLevelBoard(page.data).slots[dm.slotOf(id)] : null;
 };
+const slotNow = async () => Number(await er.getSlot({ commitment: "confirmed" }).send());
+/** The rollup slot a transaction landed in. */
+const slotOfTx = async (signature) => Number((await er.getTransaction(signature, { commitment: "confirmed", maxSupportedTransactionVersion: 0 }).send())?.slot ?? -1);
+const u64 = (data, offset) => Number(new DataView(data.buffer, data.byteOffset, data.byteLength).getBigUint64(offset, true));
+/** A Hydra crank's header (hydra-api 0.2.2 `state::Crank`). */
+async function crankOf(crank) {
+  const a = await accountBytes(er, crank);
+  if (!a) return null;
+  return { owner: a.owner, size: a.data.length, authority: getAddressDecoder().decode(a.data.slice(0, 32)), nextExec: u64(a.data, 64), interval: u64(a.data, 72), executed: u64(a.data, 96) };
+}
+/** What Hydra's cranker says about the cranks it holds back after repeated failures. */
+const crankerHealth = () =>
+  fetch("http://127.0.0.1:9797/healthz")
+    .then((response) => response.json())
+    .catch(() => null);
 
 // 0. Wallets.
 for (const [wallet, sol] of [[admin, 20n], [relayer, 2n], [outsider, 1n]]) {
@@ -188,6 +218,7 @@ for (const [wallet, sol] of [[admin, 20n], [relayer, 2n], [outsider, 1n]]) {
   await until("the airdrop", async () => (await l1.getSignatureStatuses([signature]).send()).value[0]?.confirmationStatus);
 }
 if (await accountBytes(l1, registry)) throw new Error(`the program at ${program} is already initialised; this run wants a fresh one`);
+const clock = { slot: await slotNow(), at: Date.now() };
 
 // 1. Registry and payer on Solana; the payer is delegated on creation.
 await step("InitRegistry", l1, await ix.initRegistry(), admin);
@@ -198,12 +229,17 @@ check("payer is delegated on Solana", (await accountBytes(l1, payer))?.owner ===
 const cloned = await until("the payer in the rollup", async () => (await accountBytes(er, payer))?.owner === program);
 check("the rollup sees the payer as the program's", !cloned.timedOut, `${cloned.ms} ms`);
 
-// 2. The payer's first top-up (07-rollup-findings rule 1).
+// 2. The payer's first top-up (07-rollup-findings rule 1). The service
+// looks at the payer once a minute and sends another top-up when it is
+// still low, so one that has not landed by then is sent twice.
 const unfunded = await lamportsOf(er, payer);
 await step("Fund the local rent pool", l1, transferInstruction(admin.address, await topUpRentPoolPda(), 50_000_000n), admin);
-await step("TopUp the payer", l1, await topUp(admin.address, payer, 100_000_000n), admin);
+const sentAt = Date.now();
+const topped = await step("TopUp the payer", l1, await topUp(admin.address, payer, 100_000_000n), admin);
 const funded = await until("the top-up in the rollup", async () => (await lamportsOf(er, payer)) >= unfunded + 100_000_000n);
 check("top-up from Solana reaches the payer in the rollup", !funded.timedOut, `${funded.ms} ms`);
+const landed = Date.now() - sentAt;
+check("the top-up lands before the service's next look at the payer, so it is not sent twice", !funded.timedOut && landed < TOPUP_EVERY_MS, `${landed} ms from send (${topped.ms} ms to confirm on Solana), the service looks every ${TOPUP_EVERY_MS / 1000} s`);
 
 // 3. Rollup-only pages, sponsored by the payer.
 const beforePages = await lamportsOf(er, payer);
@@ -239,8 +275,11 @@ const named = dm.decodeTokenBoard((await accountBytes(er, board)).data).slots.sl
 check("the refused post priced nothing", named.every((slot, i) => slot.mint === mints[i] && slot.price === 0n && slot.seq === 0n));
 const seen = await until("the active spec in the rollup", async () => (await decoded(er, spec, dm.decodeSpec))?.epoch === 1);
 check("the rollup reads the IndexSpec from Solana", !seen.timedOut, `${seen.ms} ms`);
+const beforeState = await lamportsOf(er, payer);
 await step("PostPrices + InitPage state", er, [await ix.postPrices(await prices()), await ix.initPage("indexState", id)], admin);
-await step("Reseed", er, await ix.reseed(), admin);
+const statePaid = beforeState - (await lamportsOf(er, payer));
+check("the payer paid exactly the state's ephemeral rent", statePaid === ephemeralRent(dm.LAYOUT.IndexState.size), `${statePaid} lamports`);
+await step("Reseed", er, await ix.reseed(0, [0]), admin);
 let st = await decoded(er, state, dm.decodeIndexState);
 check("state in the rollup at epoch 1, weights summing to 1e9 each", st?.epoch === 1 && st.n === 5 && st.constituents.reduce((a, c) => a + c.dwSell, 0) === 1e9 && st.constituents.reduce((a, c) => a + c.dwCap, 0) === 1e9);
 let level = await levelOf();
@@ -254,43 +293,93 @@ check("sellable level 1,001.000000, cap-weighted 1,001.200000", level?.level ===
 const read = dm.readLevel(dm.decodeLevelBoard((await accountBytes(er, levels)).data), id, BigInt(Math.floor(Date.now() / 1000)), 30, 200);
 check("a consumer's read passes its checks", !("refused" in read), "refused" in read ? read.refused : "");
 
-// 9. The crank (optional) or the manual path.
+// 9. The crank: an ephemeral account under Hydra, paid by the payer, its
+// first run one interval after it is made (or the manual path).
+const crank1 = await dm.crankPda(program, dm.CRANK_KIND.updateLevel, id, 1);
 const seqBefore = (await levelOf()).seq;
-await step("ScheduleCrank UpdateLevel every 20 slots, 600 runs", er, await ix.scheduleCrank(), admin);
+const beforeCrank = await lamportsOf(er, payer);
+const scheduled = await step("ScheduleCrank UpdateLevel every 20 slots, 600 runs", er, await ix.scheduleCrank("updateLevel", 20n, 600n, 1, [0]), admin);
+const scheduledAt = await slotOfTx(scheduled.signature);
+const c1 = await crankOf(crank1);
+check("the crank is in the rollup, Hydra's, with the payer as its authority", c1?.owner === dm.HYDRA_PROGRAM_ID && c1.authority === payer, `${c1?.size} bytes, authority ${c1?.authority}`);
+const crankRent = ephemeralRent(c1?.size ?? 0);
+check("the payer paid exactly the crank's ephemeral rent", beforeCrank - (await lamportsOf(er, payer)) === crankRent, `${beforeCrank - (await lamportsOf(er, payer))} lamports, (len + 60) * 32 says ${crankRent}`);
+check("its first run is one interval after the slot it was made in", c1?.nextExec === scheduledAt + 20 && c1.executed === 0, `made in slot ${scheduledAt}, first run at ${c1?.nextExec}`);
 const crank = await until("a crank run", async () => (await levelOf()).seq > seqBefore, 20_000);
-if (crank.timedOut) {
+const cranked = !crank.timedOut;
+if (!cranked) {
   console.log("NOTE  no crank ran UpdateLevel within 20 s: no Hydra cranker on this stack? Taking the manual path.");
   if (requireCrank) check("the Hydra crank ran UpdateLevel by itself", false, "--require-crank");
   await step("UpdateLevel by hand (the manual path)", er, await ix.updateLevel(), admin);
   check("UpdateLevel by hand moves the level's sequence", (await levelOf()).seq > seqBefore);
 } else {
   check("the Hydra crank ran UpdateLevel by itself", true, `${crank.ms} ms`);
+  await wait(3_000);
+  const [ran, at] = [await crankOf(crank1), await slotNow()];
+  // Due at the first run and every 20 slots after it, never more often.
+  const due = Math.floor((at - (scheduledAt + 20)) / 20) + 1;
+  check("it runs once an interval, not once a slot", ran.executed >= 1 && ran.executed <= due, `${ran.executed} runs by slot ${at}, ${due} due`);
 }
 
-// 10. A rebalance: the level does not move, to the atom.
+// 10. A rebalance that moves the index to another board page: the level
+// does not move, to the atom, and the old crank cannot follow it.
+await step("InitPage board 1 + SetToken x5 on page 1", er, [await ix.initPage("tokenBoard", 1), ...(await Promise.all(slots.map((slot, i) => ix.setToken(slot, mints[i], 1))))], admin);
 await step("PostPrices (unchanged) + UpdateLevel", er, [await ix.postPrices(await prices(UP)), await ix.updateLevel()], admin);
 const before = await levelOf();
 await step("SetWeights epoch 2 (emergency)", l1, await ix.setWeights(2, weights2, admin, true), admin);
 check("spec at epoch 2 on Solana", (await decoded(l1, spec, dm.decodeSpec))?.epoch === 2);
 const seen2 = await until("epoch 2 in the rollup", async () => (await decoded(er, spec, dm.decodeSpec))?.epoch === 2);
 check("the rollup sees the new weights", !seen2.timedOut, `${seen2.ms} ms`);
-await step("PostPrices (unchanged) + Reseed at the new weights", er, [await ix.postPrices(await prices(UP)), await ix.reseed()], admin);
+await step("PostPrices on pages 0 and 1 + Reseed onto page 1", er, [await ix.postPrices(await prices(UP)), await ix.postPrices(await prices(UP), admin, 1), await ix.reseed(1, [1, 0])], admin);
 const after = await levelOf();
 check("continuous across the rebalance: level and twin unchanged", after?.level === before.level && after.capLevel === before.capLevel && after.epoch === 2, `${before.level} -> ${after?.level}, ${before.capLevel} -> ${after?.capLevel}`);
 st = await decoded(er, state, dm.decodeIndexState);
 check("state carries the new weights", st?.epoch === 2 && st.constituents.every((c) => c.dwSell === 200_000_000 && c.dwCap === 200_000_000));
+check("and draws from page 1 now", st?.constituents.every((c) => c.page === 1));
+const stale = await refused("UpdateLevel over the old crank's pages", er, await ix.updateLevel([0]), admin);
+check("UpdateLevel over the replaced crank's pages is refused (MissingPage)", stale && MISSING_PAGE.test(stale), stale?.split("\n")[0] ?? "it landed");
+if (cranked) {
+  const [was, wasAt] = [await crankOf(crank1), await slotNow()];
+  await wait(3_000);
+  const [now, nowAt] = [await crankOf(crank1), await slotNow()];
+  check("the replaced crank stopped running: Hydra keeps it due and it fails", now.executed === was.executed && now.nextExec < nowAt, `${now.executed} runs, due since slot ${now.nextExec}, slots ${wasAt} to ${nowAt}`);
+}
+const crank2 = await dm.crankPda(program, dm.CRANK_KIND.updateLevel, id, 2);
+const roll2 = await dm.crankPda(program, dm.CRANK_KIND.roll, id, 2);
+const seqOnPage1 = (await levelOf()).seq;
+const rescheduled = await step("ScheduleCrank UpdateLevel on page 1 + Roll", er, [await ix.scheduleCrank("updateLevel", 20n, 600n, 2, [1]), await ix.scheduleCrank("roll", BigInt(ROLL_EVERY_SLOTS), 0n, 2, [1])], admin);
+const rescheduledAt = await slotOfTx(rescheduled.signature);
+const r2 = await crankOf(roll2);
+check("a Roll crank's first run is a day and an hour of slots away (Roll refuses less than a day)", r2?.owner === dm.HYDRA_PROGRAM_ID && r2.nextExec === rescheduledAt + ROLL_EVERY_SLOTS && r2.authority === payer, `first run at slot ${r2?.nextExec}`);
+if (cranked) {
+  const moved = await until("the new crank's run", async () => (await levelOf()).seq > seqOnPage1, 20_000);
+  check("the new crank runs UpdateLevel over page 1", !moved.timedOut, `${moved.ms} ms`);
+}
+const health = await crankerHealth();
+if (health) console.log(`NOTE  Hydra's cranker holds back ${health.parked_now} crank(s) after repeated failures (/healthz parked_now)`);
+const beforeCancel = await lamportsOf(er, payer);
+await step("CancelCrank the replaced crank", er, await ix.cancelCrank("updateLevel", 1), admin);
+check("the replaced crank is gone", (await accountBytes(er, crank1)) === null);
+check("its rent went back to the payer", (await lamportsOf(er, payer)) - beforeCancel === crankRent, `${(await lamportsOf(er, payer)) - beforeCancel} lamports`);
 
 // 11. Nothing derived from prices reaches Solana.
-check("no board, state or level page on Solana", (await accountBytes(l1, board)) === null && (await accountBytes(l1, state)) === null && (await accountBytes(l1, levels)) === null);
+check("no board, state or level page on Solana", (await accountBytes(l1, board)) === null && (await accountBytes(l1, board1)) === null && (await accountBytes(l1, state)) === null && (await accountBytes(l1, levels)) === null);
 check("payer still delegated: nothing was committed or handed back", (await accountBytes(l1, payer))?.owner === DELEGATION_PROGRAM_ID);
 
-// 12. End of life: retire on Solana, close the state in the rollup, close the spec.
+// 12. End of life: retire on Solana, cancel the index's cranks and close
+// its state in the rollup, close the spec.
 await step("RetireIndex", l1, await ix.retire(), admin);
 check("spec retired on Solana", (await decoded(l1, spec, dm.decodeSpec))?.statusName === "retired");
 const retired = await until("the retirement in the rollup", async () => (await decoded(er, spec, dm.decodeSpec))?.statusName === "retired");
 check("the rollup sees the retirement", !retired.timedOut, `${retired.ms} ms`);
-await step("CloseState", er, await ix.closeState(), admin);
+const cranksRent = ephemeralRent((await crankOf(crank2)).size) + ephemeralRent(r2.size);
+const beforeRetiredCancel = await lamportsOf(er, payer);
+await step("CancelCrank both cranks of the retired index", er, [await ix.cancelCrank("updateLevel", 2), await ix.cancelCrank("roll", 2)], admin);
+check("the retired index's cranks are gone, their rent back with the payer", (await accountBytes(er, crank2)) === null && (await accountBytes(er, roll2)) === null && (await lamportsOf(er, payer)) - beforeRetiredCancel === cranksRent, `${(await lamportsOf(er, payer)) - beforeRetiredCancel} lamports`);
+const beforeClose = await lamportsOf(er, payer);
+await step("CloseState", er, await ix.closeState([1]), admin);
 check("state closed in the rollup", (await accountBytes(er, state)) === null);
+check("its rent went back to the payer as well", (await lamportsOf(er, payer)) - beforeClose === ephemeralRent(dm.LAYOUT.IndexState.size), `${(await lamportsOf(er, payer)) - beforeClose} lamports`);
 check("level slot cleared: readers find no level", (await levelOf())?.seq === 0n);
 const relayerBefore = await lamportsOf(l1, relayer.address);
 const specRent = await lamportsOf(l1, spec);
@@ -299,7 +388,9 @@ check("spec closed on Solana", (await accountBytes(l1, spec)) === null);
 check("its rent went back to the relayer that paid it", (await lamportsOf(l1, relayer.address)) === relayerBefore + specRent, `${specRent} lamports`);
 check("registry still counts one index ever published", (await decoded(l1, registry, dm.decodeRegistry))?.indexCount === 1);
 
+const slotMs = (Date.now() - clock.at) / ((await slotNow()) - clock.slot);
+console.log(`NOTE  rollup slot time over the run: ${slotMs.toFixed(2)} ms`);
 const failed = results.filter((x) => !x.pass);
-if (o.out) writeFileSync(o.out, JSON.stringify({ l1: o.l1, er: o.er, program, validator, steps, results }, (_, v) => (typeof v === "bigint" ? v.toString() : v), 2));
+if (o.out) writeFileSync(o.out, JSON.stringify({ l1: o.l1, er: o.er, program, validator, slotMs, steps, results }, (_, v) => (typeof v === "bigint" ? v.toString() : v), 2));
 console.log(`\n${results.length - failed.length} of ${results.length} checks passed`);
 process.exit(failed.length ? 1 : 0);
