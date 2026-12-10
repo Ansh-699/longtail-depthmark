@@ -1,0 +1,56 @@
+# Runbook
+
+How to deploy and operate Depthmark. None of this has been done on a cluster yet: the steps are written from the scripts and the service as they stand, and each says what checks it. Every script is a dry run unless given `--send`.
+
+## Before anything
+
+* Build the program with its real id, which `build.rs` compiles in: `DEPTHMARK_PROGRAM_ID=<id> cargo build-sbf --manifest-path programs/depthmark/Cargo.toml --features bpf-entrypoint --sbf-out-dir target/deploy`.
+* Run the suites (README, "Setup") against that build, with `REQUIRE_REAL_DLP=1`.
+* `pnpm run build:client`: the scripts import the client's built `dist/`.
+* Keys live outside the repository: the admin (deploys, initialises, may retire), the reporter (`REPORTER_KEYPAIR_JSON`, posts prices and weights and pays the payer's top-ups), the relayer (`RELAYER_KEYPAIR_JSON`, the Worker's, pays for `CreateIndex` only). `bash scripts/secret-scan.sh` before every commit.
+
+## Rehearse on a local rollup
+
+```sh
+ID=$(solana-keygen pubkey <a throwaway keypair>)
+DEPTHMARK_PROGRAM_ID=$ID cargo build-sbf --manifest-path programs/depthmark/Cargo.toml --features bpf-entrypoint --sbf-out-dir <dir>
+../rollup-kit/scripts/local-rollup.sh "$ID=<dir>/depthmark.so" -- node scripts/local-e2e.mjs --program "$ID" --send
+```
+
+`local-rollup.sh` needs fixed ports (8899, 7799) and about 10 GB free; only one can run on a machine at a time. The script exits 1 on any failed check. It needs no service beyond the two validators; the one optional check, that a Hydra crank runs `UpdateLevel` by itself, falls back to sending it by hand unless `--require-crank` is given.
+
+## Deploy and initialise
+
+```sh
+node scripts/deploy.mjs --program-keypair <file> --keypair <admin> --l1 <rpc> --send
+DEPTHMARK_PROGRAM_ID=<id> node scripts/init.mjs --validator <rollup validator> --reporter <reporter address> \
+    --keypair <admin> --l1 <rpc> --er <rollup rpc> --send
+```
+
+`InitRegistry` is first come, first served: run `init.mjs` straight after the deploy. In rollup mode it creates and delegates the payer, tops it up in the rollup (`--topup-lamports`, default 0.1 SOL) and waits until the lamports are there, then creates board page 0 and level page 0. Without `--validator` everything stays on Solana (local mode).
+
+## The service
+
+```sh
+depthmarkd run          # every variable in .env.example's depthmarkd section
+```
+
+* `/status`: indices held, the last landed price post, and the payer: its rollup balance, the minimum and `low`. `/healthz` answers 503 after 30 s without a landed post.
+* Loops: prices every `PRICE_EVERY_S` (60), then a reconcile pass (slots, states, reseeds, cranks, a nudge for a lagging level) and a read of the payer's balance; depth every `DEPTH_EVERY_S` (7,200), which also sends due weights; the top-up job every 60 s in rollup mode.
+* Budget: the service refuses to start if the polling plan (prices, and 300 calls per depth pass) does not fit the key's month. A pro key carries 194,400 of its 500,000 calls a month.
+
+## The Worker and the app
+
+* Worker secrets: `PRIVY_APP_ID`, `PRIVY_VERIFICATION_KEY`, `RELAYER_KEYPAIR_JSON`, `SERVICE_TOKEN`; variables `DEPTHMARK_API_URL`, `DEPTHMARK_PROGRAM_ID`, `L1_RPC_URL`; bindings `DB` (D1, `workers/migrations`), `NOTES` (KV), `AI` (Workers AI). The cron writes notes daily.
+* App build variables (`NEXT_PUBLIC_*` in `.env.example`) are inlined at build time: rebuild after changing them. After every build: `bash scripts/check-bundle.sh`, and `node scripts/smoke-app.mjs` against it.
+
+## When something goes wrong
+
+| Symptom | What to do |
+| --- | --- |
+| `/status` shows `payer.low` | The top-up job sends `PAYER_TOPUP_SOL` from the reporter's key when it can; its log says if the reporter holds too little (it keeps 0.1 SOL back for its own fees). Fund the reporter. |
+| A level is `degraded` or `halted` | Prices are stale: check `/healthz`, the CoinGecko budget and the reporter's log. A token whose price stays stale for 30 minutes is dead: the next depth pass sends emergency weights without it, at its last price. |
+| `PostPrices` posts are flagged | A post moved further than the cap allows or carried too wide a confidence. The reporter walks large moves in under the cap; a flag on every post means the feed and the board disagree. |
+| The rollup was reset | States and levels are gone. The reconcile pass recreates the pages and reseeds each index. If its level page survived, the index resumes at the level that page shows (a state with no weights accepts a resume level); if not, it restarts at 1,000, because levels are never committed to Solana and nothing else remembers them. |
+| A rebalance does not happen | `SetWeights` refuses inside 6 days unless flagged as an emergency. With fewer constituents than the rule's minimum it lands but suspends the index. |
+| The depth looks wrong for a token | `depthmarkd audit --rule <rule> --jupiter --pools` shows each pool, how it was valued and what each reading of its tape says, next to Jupiter's quotes; `docs/depth-audit.md` lists the known blind spots. |
