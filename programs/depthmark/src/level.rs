@@ -30,7 +30,6 @@ use rollup_kit::{
 use crate::{
     board::Pages,
     error::Error,
-    kit_gaps::schedule_crank_at,
     opcode,
     registry::{load_registry, payer_bump, require_reporter},
     spec::load_spec,
@@ -575,14 +574,14 @@ pub fn schedule_crank(
     let payer_seeds = seeds!(PAYER_SEED, &pb);
     let signers = [Signer::from(&payer_seeds)];
     // The first run one interval from now: a crank due at an earlier slot
-    // runs once a slot until it catches up (see `kit_gaps`).
+    // runs once a slot until it catches up (the kit's `crank` docs).
     let start_slot = Clock::get()?
         .slot
         .checked_add(interval_slots)
         .ok_or_else(overflow)?;
     // Checks the vault, the Magic and Hydra programs and the crank's
     // address before it calls Hydra.
-    schedule_crank_at(
+    crank::schedule_at(
         payer,
         crank_view,
         magic_vault,
@@ -608,7 +607,9 @@ pub fn schedule_crank(
 /// authority because a wallet cannot be: Hydra refunds a cancelled
 /// crank's rent to its authority, and the rollup refuses a transaction
 /// that credits a wallet it does not hold (`InvalidAccountForFee` on the
-/// local rollup, 10 Dec 2026). In local mode this only runs the checks.
+/// local rollup, 10 Dec 2026). In local mode this checks the reporter and
+/// the payer and calls nothing; the kit checks the MagicBlock accounts
+/// where it uses them, in rollup mode.
 pub fn cancel_crank(program_id: &Address, accounts: &[AccountView]) -> ProgramResult {
     let [reporter, registry, payer, crank_view, magic_vault, magic_program, hydra_program, ..] =
         accounts
@@ -618,25 +619,19 @@ pub fn cancel_crank(program_id: &Address, accounts: &[AccountView]) -> ProgramRe
     let registry = load_registry(registry, program_id)?;
     require_reporter(registry, reporter)?;
     let payer_bump = payer_bump(payer, program_id)?;
-    if *magic_vault.address() != magicblock::EPHEMERAL_VAULT_ID
-        || *magic_program.address() != magicblock::MAGIC_PROGRAM_ID
-        || *hydra_program.address() != crank::HYDRA_EPHEMERAL_PROGRAM_ID
-    {
-        return Err(KitError::MagicBlockInvalidAccount.into());
-    }
     if !registry.rollup() {
         return Ok(());
     }
     let pb = [payer_bump];
     let payer_seeds = seeds!(PAYER_SEED, &pb);
-    // Hydra checks that the crank is its own and that the payer is its
-    // authority.
-    crank::ephemeral::cancel(
+    // The kit checks the vault and the Magic and Hydra programs; Hydra that
+    // the crank is its own and that the payer is its authority.
+    crank::cancel(
         payer,
         crank_view,
-        payer,
         magic_vault,
         magic_program,
+        hydra_program,
         &[Signer::from(&payer_seeds)],
     )
 }

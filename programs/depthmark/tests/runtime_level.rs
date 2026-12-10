@@ -618,11 +618,14 @@ fn cancel_crank_checks_everything_in_local_mode() {
         let ix = world.cancel_crank_ix(&key.pubkey(), crank);
         assert_err(world.env.send(ix, &[&key]), Error::Unauthorized);
     }
-    let mut not_hydra = world.cancel_crank_ix(&reporter.pubkey(), crank);
-    not_hydra.accounts[6] = r(MAGIC_PROGRAM);
+    // Not the payer. The vault and the Magic and Hydra programs are checked
+    // by the kit's `crank::cancel`, which only rollup mode calls
+    // (runtime_rollup).
+    let mut not_payer = world.cancel_crank_ix(&reporter.pubkey(), crank);
+    not_payer.accounts[2] = w(registry());
     assert_err(
-        world.env.send(not_hydra, &[&reporter]),
-        KitError::MagicBlockInvalidAccount,
+        world.env.send(not_payer, &[&reporter]),
+        KitError::InvalidAccount,
     );
 }
 

@@ -80,14 +80,15 @@ async function step(name, rpc, instructions, payer, extra = []) {
   if (sent) steps.push({ step: name, where, ...sent });
   return sent;
 }
-/** Sends what must be refused; returns the error text, or null if it landed. */
+/** Sends what must be refused; returns send()'s error (`code` the custom error, a number), or null if it landed. */
 const refused = (name, rpc, instructions, payer) =>
   step(name, rpc, instructions, payer).then(
     () => null,
-    (error) => String(error.message),
+    (error) => error,
   );
-const UNAUTHORIZED = /"Custom":28673|custom program error: 0x7001/;
-const MISSING_PAGE = /"Custom":28690|custom program error: 0x7012/;
+const firstLine = (error) => (error ? String(error.message).split("\n")[0] : "it landed");
+const UNAUTHORIZED = 0x7001;
+const MISSING_PAGE = 0x7012;
 
 // Fresh wallets. The admin is also the reporter; the relayer pays for the
 // creator's CreateIndex, as the Worker does; the outsider holds no role.
@@ -258,7 +259,7 @@ check("registry counts it", (await decoded(l1, registry, dm.decodeRegistry))?.in
 
 // 5. A refusal on Solana: weights from a wallet that is not a reporter.
 const noRole = await refused("SetWeights by an outsider", l1, await ix.setWeights(1, weights1, outsider), outsider);
-check("SetWeights from a non-reporter is refused (Unauthorized)", noRole && UNAUTHORIZED.test(noRole), noRole?.split("\n")[0] ?? "it landed");
+check("SetWeights from a non-reporter is refused (Unauthorized)", noRole?.code === UNAUTHORIZED, firstLine(noRole));
 s = await decoded(l1, spec, dm.decodeSpec);
 check("the refused weights changed nothing", s?.statusName === "draft" && s.epoch === 0 && s.n === 0);
 
@@ -270,7 +271,7 @@ check("spec active at epoch 1 with both weight columns", s?.statusName === "acti
 // 7. Prices, state and the first level in the rollup.
 await step("SetToken x5", er, await Promise.all(slots.map((slot, i) => ix.setToken(slot, mints[i]))), admin);
 const noPost = await refused("PostPrices by an outsider", er, await ix.postPrices(await prices(), outsider), outsider);
-check("PostPrices from a non-reporter is refused in the rollup (Unauthorized)", noPost && UNAUTHORIZED.test(noPost), noPost?.split("\n")[0] ?? "it landed");
+check("PostPrices from a non-reporter is refused in the rollup (Unauthorized)", noPost?.code === UNAUTHORIZED, firstLine(noPost));
 const named = dm.decodeTokenBoard((await accountBytes(er, board)).data).slots.slice(0, 5);
 check("the refused post priced nothing", named.every((slot, i) => slot.mint === mints[i] && slot.price === 0n && slot.seq === 0n));
 const seen = await until("the active spec in the rollup", async () => (await decoded(er, spec, dm.decodeSpec))?.epoch === 1);
@@ -337,7 +338,7 @@ st = await decoded(er, state, dm.decodeIndexState);
 check("state carries the new weights", st?.epoch === 2 && st.constituents.every((c) => c.dwSell === 200_000_000 && c.dwCap === 200_000_000));
 check("and draws from page 1 now", st?.constituents.every((c) => c.page === 1));
 const stale = await refused("UpdateLevel over the old crank's pages", er, await ix.updateLevel([0]), admin);
-check("UpdateLevel over the replaced crank's pages is refused (MissingPage)", stale && MISSING_PAGE.test(stale), stale?.split("\n")[0] ?? "it landed");
+check("UpdateLevel over the replaced crank's pages is refused (MissingPage)", stale?.code === MISSING_PAGE, firstLine(stale));
 if (cranked) {
   const [was, wasAt] = [await crankOf(crank1), await slotNow()];
   await wait(3_000);

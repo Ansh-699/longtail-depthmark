@@ -195,7 +195,7 @@ pnpm build:app && bash scripts/check-bundle.sh
 ## Layout
 
 ```
-programs/depthmark/      src/{lib,state,error,registry,spec,board,level,kit_gaps}.rs   tests/{runtime_*,abi_fixtures}.rs
+programs/depthmark/      src/{lib,state,error,registry,spec,board,level}.rs   tests/{runtime_*,abi_fixtures}.rs
 programs/consumer/       the test program that reads a level through the reader
 crates/depthmark-reader/ no_std: the level board layout and the consumer's read
 crates/indexmath/        depth.rs (sellable value, the tape regression, audit), weights.rs, rules.rs
@@ -216,7 +216,7 @@ toolchain/runtime.env    .github/workflows/ci.yml   .env.example
 * `cap_bps * min_n >= 10,000` (the design said `top_n`): every size the index may have must be able to reach 100% under the cap.
 * A board slot counts the index states that hold it and cannot be reused while one does; `SetToken` with the zero mint retires a slot at its last price.
 * `Reseed` takes the maximum price age per index, and refuses a resume level for a state that already holds weights, so a reporter cannot restate a live index.
-* `ScheduleCrank` schedules one crank a call (kind and nonce), for a set number of runs or forever, its first run one interval on, through a copy of rollup-kit's crank helper that takes a start slot (`kit_gaps.rs`). The payer is each crank's authority, and `CancelCrank` (not in the design) ends one: in the rollup a wallet cannot.
+* `ScheduleCrank` schedules one crank a call (kind and nonce), for a set number of runs or forever, its first run one interval on (rollup-kit's `crank::schedule_at`). The payer is each crank's authority, and `CancelCrank` (not in the design) ends one through the kit's `crank::cancel`: in the rollup a wallet cannot.
 * Liquidity added in the last 72 hours is not subtracted: no CoinGecko endpoint lists liquidity events. Seasoning rests on pool age.
 * **Notes use Cloudflare Workers AI, not the Claude API** (there is no Anthropic key), behind a one-function interface, and are kept in KV for 24 hours and rewritten daily rather than stored in D1 for good: a note is full of figures derived from CoinGecko data. D1 holds only what the relay paid for.
 * The history endpoint is a backtest of the current weights, not past levels: those may not be stored.
