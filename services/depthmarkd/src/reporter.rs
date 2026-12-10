@@ -12,7 +12,7 @@ use std::collections::HashMap;
 
 use depthmark::{
     board::{MAX_POSTS, PRICE_CAPS},
-    state::{TokenBoard, TokenSlot, TOKENS_PER_PAGE, TOKEN_RETIRED},
+    state::{TokenBoard, TokenSlot, MAX_PAGES, TOKENS_PER_PAGE, TOKEN_RETIRED},
 };
 use feed_kit::{
     reference::{decide, PostPolicy},
@@ -139,8 +139,10 @@ pub fn plan_posts(
 /// `(page, slot, mint)` to send first.
 ///
 /// A mint that already has a live slot keeps it. A new one takes the first
-/// empty slot, then a retired slot no index holds. `None` when the pages
-/// given have no room: the caller creates another page.
+/// empty slot, then a retired slot no index holds. `Reseed` refuses an
+/// index on more than four pages: once the index draws on four, a mint
+/// that lives on another page is named again on one of them. `None` when
+/// the pages given have no room: the caller creates another page.
 #[allow(clippy::type_complexity)]
 pub fn assign_slots(
     boards: &[TokenBoard],
@@ -149,8 +151,10 @@ pub fn assign_slots(
     let mut taken: Vec<(u8, u8)> = vec![];
     let mut places = vec![];
     let mut new = vec![];
+    let mut pages: Vec<u8> = vec![];
     for mint in mints {
-        let live = boards.iter().find_map(|board| {
+        let fits = |board: &&TokenBoard| pages.contains(&board.page) || pages.len() < MAX_PAGES;
+        let live = boards.iter().filter(fits).find_map(|board| {
             let slot = board
                 .slots
                 .iter()
@@ -161,7 +165,7 @@ pub fn assign_slots(
             Some(place) => place,
             None => {
                 let free = |want_empty: bool| {
-                    boards.iter().find_map(|board| {
+                    boards.iter().filter(fits).find_map(|board| {
                         (0..TOKENS_PER_PAGE).find_map(|i| {
                             let slot = &board.slots[i];
                             let empty = slot.mint == [0; 32];
@@ -178,6 +182,9 @@ pub fn assign_slots(
                 place
             }
         };
+        if !pages.contains(&place.0) {
+            pages.push(place.0);
+        }
         taken.push(place);
         places.push(place);
     }
@@ -433,6 +440,33 @@ mod tests {
         // A retired token that comes back gets a new slot, not its old one.
         let (places, _) = assign_slots(&boards, &[[3; 32]]).unwrap();
         assert_eq!(places, [(1, 1)]);
+    }
+
+    #[test]
+    fn an_index_draws_on_four_board_pages_at_most() {
+        use depthmark::state::MAX_PAGES;
+        // Five tokens, each live on a page of its own: `Reseed` refuses an
+        // index whose constituents sit on a fifth page.
+        let boards: Vec<TokenBoard> = (0..5u8)
+            .map(|page| board(page, &[(0, slot(page + 1, USD, 10))]))
+            .collect();
+        let mints: Vec<Pubkey> = (1..=5u8).map(|m| [m; 32]).collect();
+        let (places, new) = assign_slots(&boards, &mints).unwrap();
+        let mut pages: Vec<u8> = places.iter().map(|(page, _)| *page).collect();
+        pages.sort_unstable();
+        pages.dedup();
+        assert!(pages.len() <= MAX_PAGES, "{places:?}");
+        // The fifth is named again on a page the index already draws on.
+        assert_eq!(places, [(0, 0), (1, 0), (2, 0), (3, 0), (0, 1)]);
+        assert_eq!(new, [(0, 1, [5; 32])]);
+        // A token new to the board, when the first free slot is on a fifth
+        // page, goes on one of the four as well.
+        let mut boards = boards;
+        boards.rotate_left(4);
+        let mints = [[1; 32], [2; 32], [3; 32], [4; 32], [6; 32]];
+        let (places, new) = assign_slots(&boards, &mints).unwrap();
+        assert_eq!(places, [(0, 0), (1, 0), (2, 0), (3, 0), (0, 1)]);
+        assert_eq!(new, [(0, 1, [6; 32])]);
     }
 
     #[test]
