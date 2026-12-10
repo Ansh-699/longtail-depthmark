@@ -29,13 +29,15 @@ use feed_kit::{
     budget::{Budget, Poll},
     rpc::Rpc,
     solana::{b58, pubkey, sign_transaction, Instruction, Keypair, Pubkey},
+    topup::TopUp,
 };
 use indexmath::rules::Rule;
+use serde_json::json;
 
 use crate::{
     cg,
     chain::{pages_of, read, Program},
-    http::{history_of, level_view, slug, App},
+    http::{history_of, level_view, slug, App, PayerStatus},
     rebalance::weekly_due,
     reporter::{assign_slots, crank_lagging, cross_checked, plan_posts, Reading},
     snapshot::{self, MULTI},
@@ -56,14 +58,42 @@ pub struct Config {
     pub program: Program,
     pub l1: Rpc,
     pub er: Rpc,
+    /// The same endpoints as text, for the top-up job.
+    pub l1_url: String,
+    pub send_url: String,
+    pub er_url: String,
     pub reporter: Keypair,
     pub price_every: Duration,
     pub depth_every: Duration,
     pub bind: SocketAddr,
+    /// In rollup mode the delegated payer is topped up from the reporter's
+    /// key with `payer_topup_sol` whenever its rollup balance is below
+    /// `payer_min_sol`.
+    pub payer_min_sol: f64,
+    pub payer_topup_sol: f64,
 }
+
+const LAMPORTS_PER_SOL: f64 = 1e9;
+/// How often the top-up job looks at the payer.
+const TOPUP_EVERY: Duration = Duration::from_secs(60);
 
 fn var(name: &str) -> Result<String> {
     std::env::var(name).map_err(|_| anyhow!("{name} is not set"))
+}
+
+/// A positive amount of SOL from `name`, or `default`.
+fn sol(name: &str, default: f64) -> Result<f64> {
+    let value = match std::env::var(name) {
+        Ok(text) => text
+            .trim()
+            .parse()
+            .with_context(|| format!("{name} must be an amount of SOL"))?,
+        Err(_) => default,
+    };
+    if !(value > 0.0 && value < 1_000.0) {
+        bail!("{name} must be more than 0 and less than 1,000 SOL");
+    }
+    Ok(value)
 }
 
 fn seconds(name: &str, default: u64) -> Result<Duration> {
@@ -79,17 +109,25 @@ fn seconds(name: &str, default: u64) -> Result<Duration> {
 
 impl Config {
     pub fn from_env() -> Result<Self> {
-        let l1 = Rpc::new(&var("L1_RPC_URL")?)?;
+        let l1_url = var("L1_RPC_URL")?;
+        let send = std::env::var("L1_SEND_URL").ok();
+        let l1 = Rpc::new(&l1_url)?;
+        let er_url = var("ER_RPC_URL")?;
         Ok(Self {
             program: Program {
                 id: pubkey(&var("DEPTHMARK_PROGRAM_ID")?)?,
             },
-            l1: match std::env::var("L1_SEND_URL") {
-                Ok(url) => l1.with_fallback(&url),
-                Err(_) => l1,
+            l1: match &send {
+                Some(url) => l1.with_fallback(url),
+                None => l1,
             },
-            er: Rpc::new(&var("ER_RPC_URL")?)?,
+            send_url: send.unwrap_or_else(|| l1_url.clone()),
+            er: Rpc::new(&er_url)?,
+            l1_url,
+            er_url,
             reporter: Keypair::from_json(&var("REPORTER_KEYPAIR_JSON")?)?,
+            payer_min_sol: sol("PAYER_MIN_SOL", 0.05)?,
+            payer_topup_sol: sol("PAYER_TOPUP_SOL", 0.1)?,
             price_every: seconds("PRICE_EVERY_S", 60)?,
             depth_every: seconds("DEPTH_EVERY_S", 7_200)?,
             bind: var("HTTP_BIND")
@@ -97,6 +135,23 @@ impl Config {
                 .parse()
                 .context("HTTP_BIND")?,
         })
+    }
+
+    /// The job that keeps the delegated payer funded in the rollup: when its
+    /// balance there is under `payer_min_sol` it moves `payer_topup_sol`
+    /// from the reporter's key on Solana with MagicBlock's delegated
+    /// lamports transfer (feed-kit's `topup`).
+    pub fn topup(&self) -> Result<TopUp> {
+        TopUp::new(
+            &self.er_url,
+            &self.l1_url,
+            &self.send_url,
+            self.reporter.clone(),
+            self.program.payer(),
+            "depthmark payer".into(),
+            self.payer_min_sol,
+            self.payer_topup_sol,
+        )
     }
 
     /// The polling this configuration will do, for the budget to accept or
@@ -576,10 +631,56 @@ pub async fn reconcile(config: &Config, app: &App) -> Result<()> {
     Ok(())
 }
 
+/// Reads the payer's balance in the rollup into `/status`. On a failed read
+/// the last reading stays, with its time.
+pub async fn refresh_payer(er: &Rpc, app: &App) -> Result<()> {
+    let Some(address) = app
+        .payer
+        .read()
+        .expect("payer lock")
+        .as_ref()
+        .map(|payer| payer.address.clone())
+    else {
+        return Ok(());
+    };
+    let result = er
+        .call(
+            "getBalance",
+            json!([address, { "commitment": "confirmed" }]),
+        )
+        .await?;
+    let lamports = result["value"].as_u64().context("getBalance: no value")?;
+    if let Some(payer) = app.payer.write().expect("payer lock").as_mut() {
+        payer.rollup_lamports = Some(lamports);
+        payer.read_at = feed_kit::now_s();
+    }
+    Ok(())
+}
+
 /// Runs until the process ends.
 pub async fn run(config: Config, app: Arc<App>, budget: &Budget) -> Result<()> {
     // Refuse a polling plan the key cannot carry before the first call.
     budget.plan(&config.polls())?;
+    let registry: Registry = config
+        .l1
+        .account(&config.program.registry())
+        .await?
+        .and_then(|bytes| read(&bytes))
+        .ok_or_else(|| anyhow!("no registry: is the program initialised?"))?;
+    // In local mode the payer is an ordinary account: nothing tops it up.
+    let rollup = registry.validator != [0; 32];
+    *app.payer.write().expect("payer lock") = Some(PayerStatus {
+        address: b58(&config.program.payer()),
+        min_lamports: if rollup {
+            (config.payer_min_sol * LAMPORTS_PER_SOL) as u64
+        } else {
+            0
+        },
+        ..PayerStatus::default()
+    });
+    if rollup {
+        tokio::spawn(Arc::new(config.topup()?).run(TOPUP_EVERY));
+    }
     let config = Arc::new(config);
     let server = tokio::spawn(feed_kit::status::serve(
         config.bind,
@@ -606,6 +707,9 @@ pub async fn run(config: Config, app: Arc<App>, budget: &Budget) -> Result<()> {
                 if let Err(error) = price_tick(&config, &app).await {
                     tracing::warn!(%error, "price tick failed");
                 }
+                if let Err(error) = refresh_payer(&config.er, &app).await {
+                    tracing::warn!(%error, "reading the payer's balance failed");
+                }
                 if let Err(error) = reconcile(&config, &app).await {
                     tracing::warn!(%error, "reconcile failed");
                 }
@@ -624,6 +728,8 @@ pub async fn run(config: Config, app: Arc<App>, budget: &Budget) -> Result<()> {
 mod tests {
     use super::*;
     use depthmark::state::{StateConstituent, TokenSlot, MAX_CONSTITUENTS, TOKENS_PER_PAGE};
+    use serde_json::Value;
+    use std::sync::Mutex;
 
     fn board(page: u8, slots: &[(usize, TokenSlot)]) -> TokenBoard {
         let mut board = TokenBoard {
@@ -756,6 +862,219 @@ mod tests {
         ));
         // A place for every mint.
         assert!(!reseed_ready(&boards, &mints, &places[..2], now, 30));
+    }
+
+    /// A JSON-RPC server on a free local port: answers each method from
+    /// `answers`, refuses any other, and records every request.
+    async fn rpc_server(answers: Vec<(&'static str, Value)>) -> (String, Arc<Mutex<Vec<Value>>>) {
+        let seen = Arc::new(Mutex::new(vec![]));
+        let answers: Arc<HashMap<&str, Value>> = Arc::new(answers.into_iter().collect());
+        let record = seen.clone();
+        let app = axum::Router::new().route(
+            "/",
+            axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
+                let (record, answers) = (record.clone(), answers.clone());
+                async move {
+                    record.lock().unwrap().push(body.clone());
+                    let method = body["method"].as_str().unwrap_or_default();
+                    axum::Json(match answers.get(method) {
+                        Some(result) => json!({"jsonrpc": "2.0", "id": body["id"], "result": result}),
+                        None => json!({"jsonrpc": "2.0", "id": body["id"], "error": {"code": -32601, "message": "no such method"}}),
+                    })
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (url, seen)
+    }
+
+    fn balance(lamports: u64) -> Value {
+        json!({"context": {"slot": 1}, "value": lamports})
+    }
+
+    fn methods(seen: &Mutex<Vec<Value>>) -> Vec<String> {
+        seen.lock()
+            .unwrap()
+            .iter()
+            .map(|request| request["method"].as_str().unwrap_or_default().to_string())
+            .collect()
+    }
+
+    fn config(l1: &str, er: &str) -> Config {
+        Config {
+            program: Program { id: [9; 32] },
+            l1: Rpc::new(l1).unwrap(),
+            er: Rpc::new(er).unwrap(),
+            l1_url: l1.into(),
+            send_url: l1.into(),
+            er_url: er.into(),
+            // A throwaway key from a fixed seed: nothing here is real.
+            reporter: Keypair::from_seed(&[5; 32]),
+            price_every: Duration::from_secs(60),
+            depth_every: Duration::from_secs(7_200),
+            bind: "127.0.0.1:0".parse().unwrap(),
+            payer_min_sol: 0.05,
+            payer_topup_sol: 0.1,
+        }
+    }
+
+    /// The account keys and the instructions `(program, accounts, data)`
+    /// of a legacy wire transaction, as the kit signs them.
+    fn decode(wire: &[u8]) -> (Vec<Pubkey>, Vec<(usize, Vec<usize>, Vec<u8>)>) {
+        let short = |at: &mut usize| {
+            let (mut value, mut shift) = (0usize, 0);
+            loop {
+                let byte = wire[*at];
+                *at += 1;
+                value |= usize::from(byte & 0x7f) << shift;
+                if byte & 0x80 == 0 {
+                    return value;
+                }
+                shift += 7;
+            }
+        };
+        let mut at = 0;
+        at += 64 * short(&mut at) + 3;
+        let count = short(&mut at);
+        let keys = (0..count)
+            .map(|i| wire[at + 32 * i..at + 32 * (i + 1)].try_into().unwrap())
+            .collect();
+        at += 32 * count + 32;
+        let mut instructions = vec![];
+        for _ in 0..short(&mut at) {
+            let program = usize::from(wire[at]);
+            at += 1;
+            let n = short(&mut at);
+            let accounts = wire[at..at + n].iter().map(|i| usize::from(*i)).collect();
+            at += n;
+            let n = short(&mut at);
+            instructions.push((program, accounts, wire[at..at + n].to_vec()));
+            at += n;
+        }
+        (keys, instructions)
+    }
+
+    async fn until(what: &str, done: impl Fn() -> bool) {
+        for _ in 0..250 {
+            if done() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("timed out waiting for {what}");
+    }
+
+    #[tokio::test]
+    async fn a_low_payer_is_topped_up_from_the_reporters_key() {
+        let (l1, l1_seen) = rpc_server(vec![
+            ("getBalance", balance(10_000_000_000)),
+            (
+                "getLatestBlockhash",
+                json!({"context": {"slot": 1}, "value": {"blockhash": b58(&[7; 32]), "lastValidBlockHeight": 100}}),
+            ),
+            ("sendTransaction", json!("sig")),
+        ])
+        .await;
+        // 0.049 SOL in the rollup: under the 0.05 minimum.
+        let (er, er_seen) = rpc_server(vec![("getBalance", balance(49_000_000))]).await;
+        let config = config(&l1, &er);
+        let job = tokio::spawn(Arc::new(config.topup().unwrap()).run(Duration::from_secs(3_600)));
+        until("the top-up", || {
+            methods(&l1_seen).contains(&"sendTransaction".into())
+        })
+        .await;
+        job.abort();
+
+        // The rollup balance asked about is the payer's.
+        let asked = er_seen.lock().unwrap()[0]["params"][0].clone();
+        assert_eq!(asked, json!(b58(&config.program.payer())));
+
+        let sent = l1_seen
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|request| request["method"] == "sendTransaction")
+            .cloned()
+            .unwrap();
+        use base64::Engine;
+        let wire = base64::engine::general_purpose::STANDARD
+            .decode(sent["params"][0].as_str().unwrap())
+            .unwrap();
+        let (keys, instructions) = decode(&wire);
+        // Paid and signed by the reporter's key.
+        assert_eq!(keys[0], config.reporter.pubkey());
+        assert_eq!(instructions.len(), 1);
+        let (program, accounts, data) = &instructions[0];
+        // MagicBlock's delegated lamports transfer, to the payer, of 0.1 SOL.
+        assert_eq!(
+            b58(&keys[*program]),
+            "SPLxh1LVZzEkX99H6rqYizhytLWPZVV296zyYDPagv2"
+        );
+        assert_eq!(keys[accounts[0]], config.reporter.pubkey());
+        assert_eq!(keys[accounts[9]], config.program.payer());
+        assert_eq!(data[0], 20);
+        assert_eq!(
+            u64::from_le_bytes(data[1..9].try_into().unwrap()),
+            100_000_000
+        );
+    }
+
+    #[tokio::test]
+    async fn a_funded_payer_is_left_alone() {
+        let (l1, l1_seen) = rpc_server(vec![("getBalance", balance(10_000_000_000))]).await;
+        // Exactly the minimum is enough.
+        let (er, er_seen) = rpc_server(vec![("getBalance", balance(50_000_000))]).await;
+        let job = tokio::spawn(
+            Arc::new(config(&l1, &er).topup().unwrap()).run(Duration::from_secs(3_600)),
+        );
+        until("the balance read", || !er_seen.lock().unwrap().is_empty()).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        job.abort();
+        assert!(methods(&l1_seen).is_empty(), "{:?}", methods(&l1_seen));
+    }
+
+    #[tokio::test]
+    async fn the_status_follows_the_payers_rollup_balance() {
+        let (er, _) = rpc_server(vec![("getBalance", balance(1_234))]).await;
+        let app = App::new(crate::source::Source::Dir("/nowhere".into()), None);
+        // Before the service knows its payer there is nothing to read.
+        refresh_payer(&Rpc::new(&er).unwrap(), &app).await.unwrap();
+        assert!(app.payer.read().unwrap().is_none());
+
+        *app.payer.write().unwrap() = Some(PayerStatus {
+            address: b58(&[1; 32]),
+            min_lamports: 2_000,
+            ..PayerStatus::default()
+        });
+        refresh_payer(&Rpc::new(&er).unwrap(), &app).await.unwrap();
+        let payer = app.payer.read().unwrap().clone().unwrap();
+        assert_eq!(payer.rollup_lamports, Some(1_234));
+        assert!(payer.low() && payer.read_at > 0);
+
+        // A failed read keeps the last reading.
+        let (broken, _) = rpc_server(vec![]).await;
+        assert!(refresh_payer(&Rpc::new(&broken).unwrap(), &app)
+            .await
+            .is_err());
+        assert_eq!(
+            app.payer.read().unwrap().as_ref().unwrap().rollup_lamports,
+            Some(1_234)
+        );
+    }
+
+    #[test]
+    fn payer_amounts_are_checked() {
+        // Read from variables only this test sets.
+        std::env::set_var("DEPTHMARK_TEST_SOL", "0.25");
+        assert_eq!(sol("DEPTHMARK_TEST_SOL", 1.0).unwrap(), 0.25);
+        for bad in ["0", "-1", "abc", "NaN", "1000", ""] {
+            std::env::set_var("DEPTHMARK_TEST_SOL", bad);
+            assert!(sol("DEPTHMARK_TEST_SOL", 1.0).is_err(), "{bad}");
+        }
+        std::env::remove_var("DEPTHMARK_TEST_SOL");
+        assert_eq!(sol("DEPTHMARK_TEST_SOL", 0.05).unwrap(), 0.05);
     }
 
     #[test]

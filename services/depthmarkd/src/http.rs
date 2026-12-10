@@ -205,6 +205,8 @@ pub struct App {
     pub token: Option<String>,
     /// Unix time of the last price post seen on the board.
     pub last_landed: AtomicU64,
+    /// The program's delegated payer; `None` until the service knows it.
+    pub payer: RwLock<Option<PayerStatus>>,
 }
 
 impl App {
@@ -214,7 +216,38 @@ impl App {
             source,
             token: token.filter(|token| !token.is_empty()),
             last_landed: AtomicU64::new(0),
+            payer: RwLock::new(None),
         })
+    }
+}
+
+/// The program's delegated payer as `/status` shows it. It sponsors every
+/// rollup-only page and crank, so it must not run dry: the service tops it
+/// up from the reporter's key below `min_lamports` (`run`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PayerStatus {
+    pub address: String,
+    /// Its balance in the rollup at the last read; `None` before the first.
+    pub rollup_lamports: Option<u64>,
+    /// Below this the top-up job sends more. Zero in local mode, where the
+    /// payer is an ordinary account and nothing tops it up.
+    pub min_lamports: u64,
+    /// Unix time of the last read.
+    pub read_at: u64,
+}
+
+impl PayerStatus {
+    /// Read and below the minimum.
+    pub fn low(&self) -> bool {
+        self.rollup_lamports
+            .is_some_and(|lamports| lamports < self.min_lamports)
+    }
+
+    fn json(&self) -> Value {
+        let mut value = serde_json::to_value(self).expect("plain fields");
+        value["low"] = json!(self.low());
+        value
     }
 }
 
@@ -368,7 +401,12 @@ pub fn router(app: Arc<App>) -> Router {
         feed_kit::status::router(
             move || {
                 let indices = for_status.indices.read().expect("index lock");
-                json!({"indices": indices.len(), "lastLanded": for_status.last_landed.load(Ordering::Relaxed)})
+                let payer = for_status.payer.read().expect("payer lock");
+                json!({
+                    "indices": indices.len(),
+                    "lastLanded": for_status.last_landed.load(Ordering::Relaxed),
+                    "payer": payer.as_ref().map(PayerStatus::json),
+                })
             },
             move || Some(for_health.last_landed.load(Ordering::Relaxed)).filter(|at| *at > 0),
         )
@@ -713,5 +751,39 @@ mod tests {
         );
         let (_, status) = get_(&app, "/status").await;
         assert_eq!(status["indices"], 1);
+        assert_eq!(status["payer"], Value::Null, "not known yet");
+    }
+
+    #[tokio::test]
+    async fn the_status_shows_the_payers_rollup_balance() {
+        let app = app().await;
+        let payer = |lamports| PayerStatus {
+            address: "Payer1111111111111111111111111111111111111".into(),
+            rollup_lamports: lamports,
+            min_lamports: 50_000_000,
+            read_at: 1_700_000_000,
+        };
+        *app.payer.write().unwrap() = Some(payer(Some(49_999_999)));
+        let (_, status) = get_(&app, "/status").await;
+        assert_eq!(
+            status["payer"],
+            json!({
+                "address": "Payer1111111111111111111111111111111111111",
+                "rollupLamports": 49_999_999u64,
+                "minLamports": 50_000_000u64,
+                "readAt": 1_700_000_000u64,
+                "low": true,
+            })
+        );
+        // At the minimum it is not low; before the first read it is not
+        // called low either, only unknown.
+        *app.payer.write().unwrap() = Some(payer(Some(50_000_000)));
+        assert_eq!(get_(&app, "/status").await.1["payer"]["low"], false);
+        *app.payer.write().unwrap() = Some(payer(None));
+        let (_, status) = get_(&app, "/status").await;
+        assert_eq!(
+            (&status["payer"]["low"], &status["payer"]["rollupLamports"]),
+            (&json!(false), &Value::Null)
+        );
     }
 }
