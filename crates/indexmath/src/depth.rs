@@ -270,8 +270,17 @@ pub struct Fit {
 ///
 /// `None` with fewer than [`MIN_TAPE`] changes, when nothing separates the
 /// two effects, or when the impact is not [`MIN_T`] standard errors above
-/// zero: a pool that cannot be measured is not guessed at.
+/// zero (which also refuses a slope of zero or below): a pool that cannot
+/// be measured is not guessed at.
 pub fn regressed_depth(tape: &[Trade]) -> Option<Fit> {
+    fit_tape(tape).filter(|fit| fit.t >= MIN_T)
+}
+
+/// The least-squares fit behind [`regressed_depth`], before it is judged:
+/// `depth` is `1 / slope` whatever its sign, `t` the slope over its
+/// standard error. `None` with fewer than [`MIN_TAPE`] changes or when
+/// nothing separates the two effects.
+pub fn fit_tape(tape: &[Trade]) -> Option<Fit> {
     let ordered = in_order(tape);
     let signed = |t: &Trade| if t.side == Side::Buy { t.usd } else { -t.usd };
     let sign = |t: &Trade| if t.side == Side::Buy { 1.0 } else { -1.0 };
@@ -307,12 +316,12 @@ pub fn regressed_depth(tape: &[Trade]) -> Option<Fit> {
     let one_sided = zz <= f64::EPSILON * n as f64;
     let det = xx * zz - xz * xz;
     let (slope, bounce, dof) = if one_sided {
-        if !(xx > 0.0) {
+        if !xx.is_finite() || xx <= 0.0 {
             return None;
         }
         (xr / xx, 0.0, n - 2)
     } else {
-        if !(det > 0.0) {
+        if !det.is_finite() || det <= 0.0 {
             return None;
         }
         ((zz * xr - xz * zr) / det, (xx * zr - xz * xr) / det, n - 3)
@@ -334,11 +343,10 @@ pub fn regressed_depth(tape: &[Trade]) -> Option<Fit> {
     let t = if error > 0.0 {
         slope / error
     } else {
-        f64::INFINITY
+        f64::INFINITY * slope.signum()
     };
-    let depth = 1.0 / slope;
-    (slope > 0.0 && t >= MIN_T && depth.is_finite()).then_some(Fit {
-        depth,
+    Some(Fit {
+        depth: 1.0 / slope,
         changes: n,
         bounce,
         t,
@@ -902,6 +910,33 @@ mod tests {
             })
             .collect();
         assert!(regressed_depth(&noise).is_none());
+        // An impact that is there but drowned in noise is not taken: noise
+        // on a tape of small trades brings the fit under two standard errors
+        // while its slope is still positive, and there it is refused.
+        let small = traded_sized(1e6, 300, 5, 0.0005);
+        let noisy = |seed: u64, amplitude: f64| -> Vec<Trade> {
+            let mut state = seed;
+            small
+                .iter()
+                .map(|t| {
+                    state = state
+                        .wrapping_mul(6_364_136_223_846_793_005)
+                        .wrapping_add(1);
+                    let wobble = (state >> 33) as f64 / (1u64 << 31) as f64 - 0.5;
+                    Trade {
+                        price_usd: t.price_usd * (1.0 + amplitude * wobble),
+                        ..*t
+                    }
+                })
+                .collect()
+        };
+        let weak = (1..40u64)
+            .flat_map(|seed| [3e-3, 1e-2, 3e-2].map(|amplitude| noisy(seed, amplitude)))
+            .find(|tape| {
+                fit_tape(tape).is_some_and(|fit| fit.depth > 0.0 && fit.t > 0.0 && fit.t < MIN_T)
+            })
+            .expect("a noisy tape whose slope is positive and weak");
+        assert!(regressed_depth(&weak).is_none());
         // Prices that rise on sells: not a pool at all.
         let backwards: Vec<Trade> = tape
             .iter()
@@ -951,6 +986,18 @@ mod tests {
         let good = regressed_depth(&tape).unwrap();
         assert!(close(good.depth, 500_000.0, 0.1));
         let bad = regressed_depth(&shuffled_within_seconds);
+        // Seconds in any order, each second's trades in theirs: sorted by
+        // time, the tape is whole again.
+        let mut seconds: Vec<Vec<Trade>> = vec![];
+        for trade in &tape {
+            match seconds.last_mut() {
+                Some(last) if last[0].time == trade.time => last.push(*trade),
+                _ => seconds.push(vec![*trade]),
+            }
+        }
+        seconds.reverse();
+        let regrouped: Vec<Trade> = seconds.into_iter().flatten().collect();
+        assert_eq!(regressed_depth(&regrouped), Some(good));
         assert!(
             bad.is_none_or(|fit| !close(fit.depth, 500_000.0, 0.1)),
             "{bad:?}"
