@@ -70,6 +70,9 @@ pub fn fixture_name(path: &str, query: &[(&str, &str)]) -> Option<String> {
         ["coins", "markets"] => format!("coins-markets.{}.sample.json", value("category")?),
         ["coins", "list"] => "coins-list.sample.json".to_string(),
         ["onchain", "networks", _, "tokens", "multi", _] => "tokens-multi.sample.json".to_string(),
+        ["onchain", "networks", _, "tokens", mint, "pools"] => {
+            format!("token-pools.{mint}.sample.json")
+        }
         ["onchain", "networks", _, "pools", "multi", _] => "pools-multi.sample.json".to_string(),
         ["onchain", "networks", _, "pools", pool, "trades"] => format!("trades.{pool}.sample.json"),
         ["onchain", "networks", _, "pools", pool, "ohlcv", _] => {
@@ -102,6 +105,10 @@ mod tests {
         assert_eq!(
             name("onchain/networks/solana/tokens/multi/A,B", &[]).as_deref(),
             Some("tokens-multi.sample.json")
+        );
+        assert_eq!(
+            name("onchain/networks/solana/tokens/M1/pools", &[("page", "1")]).as_deref(),
+            Some("token-pools.M1.sample.json")
         );
         assert_eq!(
             name("onchain/networks/solana/pools/multi/P1,P2", &[]).as_deref(),

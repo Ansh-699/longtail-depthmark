@@ -8,7 +8,10 @@ use std::collections::{HashMap, HashSet};
 
 use anyhow::Result;
 use indexmath::{
-    depth::{seasoned_quote, sellable_value, Ineligible, Method, Quote, Sellable, MAX_POOLS},
+    depth::{
+        self, seasoned_quote, sellable_value, sellable_value_with, Ineligible, Measure, Method,
+        Quote, Sellable, MAX_POOLS,
+    },
     rules::Rule,
 };
 use serde::Serialize;
@@ -24,6 +27,17 @@ use crate::{
 pub const MULTI: usize = 30;
 /// The largest universe one pass looks at, by market cap.
 pub const UNIVERSE_MAX: usize = 60;
+/// A token's pools considered, the largest by reserve among those quoted
+/// in USDC, USDT or SOL: the composition of these is fetched.
+pub const CANDIDATE_POOLS: usize = 8;
+
+/// What a pass fetches beyond what the method needs.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Extra {
+    /// Trades of constant-product pools too, which are valued by their
+    /// quote side: the control group the audit checks each measure on.
+    pub control_tapes: bool,
+}
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -32,11 +46,31 @@ pub struct PoolRow {
     pub dex: String,
     /// `measured`, `bounded` or `composition`; or why the pool is not counted.
     pub method: String,
-    pub sells: usize,
+    /// Trades on the tape the pool was measured from (0: not fetched).
+    pub trades: usize,
     pub seasoned_usd: f64,
     pub depth_usd: f64,
-    /// What the pool's sells measured, before the composition bound.
+    /// What the pool's trades measured, before the composition bound.
     pub measured_usd: Option<f64>,
+    pub sellable_usd: f64,
+    /// What each way of reading the tape says, where there is a tape.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub measures: Vec<Reading>,
+}
+
+/// One way of reading a pool's tape.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Reading {
+    pub measure: &'static str,
+    pub depth_usd: Option<f64>,
+}
+
+/// A token's sellable value had its concentrated pools been read another way.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Alternative {
+    pub measure: &'static str,
     pub sellable_usd: f64,
 }
 
@@ -52,6 +86,8 @@ pub struct TokenRow {
     /// The market cap is the FDV: CoinGecko has no circulating supply.
     pub fdv_as_cap: bool,
     pub sellable_usd: f64,
+    /// The same, with concentrated pools read by each [`Measure`].
+    pub alternatives: Vec<Alternative>,
     /// The token's price in its deepest counted pool, to check the price
     /// feed against.
     pub pool_price_usd: Option<f64>,
@@ -77,7 +113,9 @@ pub struct Snapshot {
     pub attribution: &'static str,
 }
 
-fn pool_row(pool: &PoolInfo, sellable: &Sellable, sells: usize) -> PoolRow {
+pub const UNMEASURED: &str = "not counted: trades do not measure a depth";
+
+fn pool_row(pool: &PoolInfo, sellable: &Sellable, tape: &[depth::Trade]) -> PoolRow {
     let counted = sellable.pools.iter().find(|p| p.address == pool.address);
     let skipped = sellable
         .skipped
@@ -95,7 +133,7 @@ fn pool_row(pool: &PoolInfo, sellable: &Sellable, sells: usize) -> PoolRow {
             Ineligible::NoComposition => "not counted: no composition",
             Ineligible::Thin => "not counted: thin",
             Ineligible::Quiet => "not counted: no volume",
-            Ineligible::Unmeasured => "not counted: too few sells to measure",
+            Ineligible::Unmeasured => UNMEASURED,
         },
         (None, None) => "not counted: beyond the five deepest",
     };
@@ -103,7 +141,7 @@ fn pool_row(pool: &PoolInfo, sellable: &Sellable, sells: usize) -> PoolRow {
         address: pool.address.clone(),
         dex: pool.dex.clone(),
         method: method.to_string(),
-        sells,
+        trades: tape.len(),
         seasoned_usd: counted.map_or(0.0, |p| p.seasoned_usd),
         depth_usd: counted.map_or(0.0, |p| p.depth_usd),
         measured_usd: counted.and_then(|p| match p.method {
@@ -112,6 +150,17 @@ fn pool_row(pool: &PoolInfo, sellable: &Sellable, sells: usize) -> PoolRow {
             Method::Composition => None,
         }),
         sellable_usd: counted.map_or(0.0, |p| p.usd),
+        measures: if tape.is_empty() {
+            vec![]
+        } else {
+            [Measure::Median, Measure::Pairs, Measure::Regression]
+                .into_iter()
+                .map(|how| Reading {
+                    measure: how.name(),
+                    depth_usd: how.depth(tape).map(|(depth, _)| depth),
+                })
+                .collect()
+        },
     }
 }
 
@@ -142,16 +191,18 @@ pub async fn build(
     members: &[String],
     now_s: u64,
 ) -> Result<Snapshot> {
-    build_with(source, rule, members, now_s, UNIVERSE_MAX).await
+    build_with(source, rule, members, now_s, UNIVERSE_MAX, Extra::default()).await
 }
 
-/// [`build`] over at most `universe_max` coins of the rule's universe.
+/// [`build`] over at most `universe_max` coins of the rule's universe,
+/// fetching `extra` as well.
 pub async fn build_with(
     source: &Source,
     rule: &Rule,
     members: &[String],
     now_s: u64,
     universe_max: usize,
+    extra: Extra,
 ) -> Result<Snapshot> {
     let mut calls = 0;
     let mut notes = vec![];
@@ -202,18 +253,10 @@ pub async fn build_with(
     });
     universe.truncate(universe_max);
 
-    // 2. Each token's price and top pools.
+    // 2. Each token's price, decimals and cap.
     let mints: Vec<String> = universe.iter().map(|coin| coin.mint.clone()).collect();
     let mut tokens = HashMap::new();
-    for document in multi(
-        source,
-        "tokens",
-        &mints,
-        &[("include", "top_pools")],
-        &mut calls,
-    )
-    .await?
-    {
+    for document in multi(source, "tokens", &mints, &[], &mut calls).await? {
         for token in cg::tokens(&document)? {
             tokens.insert(token.address.clone(), token);
         }
@@ -238,19 +281,32 @@ pub async fn build_with(
         }
     }
 
-    // 3. The composition of those pools.
+    // 3. Each token's pools: the largest by reserve of those quoted in
+    // USDC, USDT or SOL, then their composition.
+    let mut listed: HashMap<&str, Vec<String>> = HashMap::new();
     let mut wanted: Vec<String> = vec![];
     for mint in &mints {
-        for pool in tokens
-            .get(mint)
-            .map_or(&[][..], |t| &t.top_pools)
-            .iter()
-            .take(MAX_POOLS)
-        {
-            if !wanted.contains(pool) {
-                wanted.push(pool.clone());
+        let path = format!("onchain/networks/{NETWORK}/tokens/{mint}/pools");
+        let mut found: Vec<PoolInfo> = cg::pools(&source.get(&path, &[("page", "1")]).await?)?
+            .into_iter()
+            .filter(|pool| {
+                (pool.base_mint == *mint && depth::is_quote(&pool.quote_mint))
+                    || (pool.quote_mint == *mint && depth::is_quote(&pool.base_mint))
+            })
+            .collect();
+        calls += 1;
+        found.sort_by(|a, b| {
+            b.reserve_usd
+                .unwrap_or(0.0)
+                .total_cmp(&a.reserve_usd.unwrap_or(0.0))
+        });
+        found.truncate(CANDIDATE_POOLS);
+        for pool in &found {
+            if !wanted.contains(&pool.address) {
+                wanted.push(pool.address.clone());
             }
         }
+        listed.insert(mint, found.into_iter().map(|pool| pool.address).collect());
     }
     let mut pools: HashMap<String, PoolInfo> = HashMap::new();
     let query = [
@@ -263,47 +319,56 @@ pub async fn build_with(
         }
     }
 
-    // 4. Depth, measured from each pool's sells.
+    // 4. Depth: the quote side of a constant-product pool, the tape of any
+    // other among the five deepest that could count.
     let min_age_h = f64::from(rule.filter.pool_age_h_min);
     let mut rows = vec![];
     let mut candidates = vec![];
     for coin in &universe {
         let token = tokens.get(&coin.mint);
-        let mut seen_pools = vec![];
-        let mut sells = HashMap::new();
-        for address in token
-            .map_or(&[][..], |t| &t.top_pools)
+        let mut bare: Vec<(&PoolInfo, depth::Pool)> = listed
+            .get(coin.mint.as_str())
+            .map_or(&[][..], Vec::as_slice)
             .iter()
-            .take(MAX_POOLS)
-        {
-            let Some(info) = pools.get(address) else {
-                continue;
-            };
-            let Some(mut bare) = cg::depth_pool(info, &coin.mint, &[], now_s) else {
-                continue;
-            };
-            // A rule may ask for older pools than the method's 72 hours:
-            // a pool younger than that is too young for this index.
-            if bare.age_hours.is_some_and(|age| age < min_age_h) {
-                bare.age_hours = None;
-            }
-            // Trades are only fetched for a pool that could count.
-            let pool = if seasoned_quote(&bare).is_ok() {
-                let path = format!("onchain/networks/{NETWORK}/pools/{address}/trades");
-                let trades = cg::trades(&source.get(&path, &[]).await?, &coin.mint)?;
-                calls += 1;
-                indexmath::depth::Pool {
-                    sells: indexmath::depth::sells_from_trades(&trades),
-                    ..bare
+            .filter_map(|address| {
+                let info = pools.get(address)?;
+                let mut pool = cg::depth_pool(info, &coin.mint, &[], now_s)?;
+                // A rule may ask for older pools than the method's 72 hours:
+                // a pool younger than that is too young for this index.
+                if pool.age_hours.is_some_and(|age| age < min_age_h) {
+                    pool.age_hours = None;
                 }
+                Some((info, pool))
+            })
+            .collect();
+        // Eligible first, by quote side: the first five are the ones that
+        // can count.
+        let rank = |pool: &depth::Pool| seasoned_quote(pool).unwrap_or(-1.0);
+        bare.sort_by(|a, b| rank(&b.1).total_cmp(&rank(&a.1)));
+        let mut seen_pools = vec![];
+        for (i, (info, pool)) in bare.into_iter().enumerate() {
+            let needs_tape = i < MAX_POOLS
+                && seasoned_quote(&pool).is_ok()
+                && (pool.concentrated || extra.control_tapes);
+            let pool = if needs_tape {
+                let path = format!("onchain/networks/{NETWORK}/pools/{}/trades", info.address);
+                let tape = cg::trades(&source.get(&path, &[]).await?, &coin.mint)?;
+                calls += 1;
+                depth::Pool { tape, ..pool }
             } else {
-                bare
+                pool
             };
-            sells.insert(address.clone(), pool.sells.len());
             seen_pools.push((info, pool));
         }
         let depth_pools: Vec<_> = seen_pools.iter().map(|(_, pool)| pool.clone()).collect();
         let sellable = sellable_value(&depth_pools, rule.impact_bps);
+        let alternatives = Measure::ALL
+            .into_iter()
+            .map(|how| Alternative {
+                measure: how.name(),
+                sellable_usd: sellable_value_with(&depth_pools, rule.impact_bps, how).usd,
+            })
+            .collect();
         // Prices of the counted pools, deepest first.
         let prices: Vec<f64> = sellable
             .pools
@@ -326,15 +391,10 @@ pub async fn build_with(
             market_cap_usd: coin.market_cap_usd,
             fdv_as_cap: coin.fdv_as_cap,
             sellable_usd: sellable.usd,
+            alternatives,
             pools: seen_pools
                 .iter()
-                .map(|(info, _)| {
-                    pool_row(
-                        info,
-                        &sellable,
-                        sells.get(&info.address).copied().unwrap_or(0),
-                    )
-                })
+                .map(|(info, pool)| pool_row(info, &sellable, &pool.tape))
                 .collect(),
         });
         candidates.push(Candidate {
@@ -421,25 +481,32 @@ pub struct Coverage {
     /// Tokens with at least one counted pool.
     pub tokens_counted: usize,
     pub constituents: usize,
-    /// Every top pool looked at.
+    /// Every pool looked at (each token's largest by reserve).
     pub pools: usize,
     /// Pools that passed quote token, age, depth and volume.
     pub eligible: usize,
-    /// Eligible pools whose sells measured a depth (taken, or bounded).
+    /// Eligible constant-product pools: valued by their quote side.
+    pub composition: usize,
+    /// Concentrated pools among a token's five deepest eligible ones,
+    /// which must be measured from their trades...
+    pub concentrated: usize,
+    /// ...and those whose trades did measure a depth (taken, or bounded).
     pub measured: usize,
     pub bounded: usize,
-    /// Constant-product pools with too few sells: their quote side.
-    pub composition: usize,
-    /// Concentrated pools with too few sells: not counted.
-    pub unmeasured: usize,
+    /// Pools whose trades were read, constant-product ones included when
+    /// the pass fetched the control group...
+    pub tapes: usize,
+    /// ...and those the regression could read a depth from.
+    pub readable: usize,
     pub sellable_share: Option<f64>,
     pub active_share: f64,
 }
 
 impl Coverage {
-    /// Share of the top pools looked at whose trades measured a depth.
+    /// Share of the concentrated pools that must be measured whose trades
+    /// did measure a depth.
     pub fn measured_share(&self) -> Option<f64> {
-        (self.pools > 0).then(|| self.measured as f64 / self.pools as f64)
+        (self.concentrated > 0).then(|| self.measured as f64 / self.concentrated as f64)
     }
 }
 
@@ -466,17 +533,33 @@ pub fn coverage(snapshot: &Snapshot) -> Coverage {
                 out.bounded += 1
             }
             "composition" => out.composition += 1,
-            "not counted: too few sells to measure" => out.unmeasured += 1,
             _ => {}
         }
+        if matches!(method, "measured" | "bounded") || method == UNMEASURED {
+            out.concentrated += 1;
+        }
         if !method.starts_with("not counted")
-            || method.ends_with("to measure")
+            || method == UNMEASURED
             || method.ends_with("five deepest")
         {
             out.eligible += 1;
         }
+        if pool.trades > 0 {
+            out.tapes += 1;
+            if regression(pool).is_some() {
+                out.readable += 1;
+            }
+        }
     }
     out
+}
+
+/// What the regression read from a pool's tape.
+fn regression(pool: &PoolRow) -> Option<f64> {
+    pool.measures
+        .iter()
+        .find(|reading| reading.measure == Measure::Regression.name())
+        .and_then(|reading| reading.depth_usd)
 }
 
 /// One token's estimate next to an aggregator.
@@ -492,6 +575,9 @@ pub struct AuditRow {
     pub within: bool,
     /// The aggregator's venues, where known.
     pub venues: Vec<String>,
+    /// The aggregator over the estimate with concentrated pools read by
+    /// each measure.
+    pub alternatives: Vec<(&'static str, Option<f64>)>,
 }
 
 /// One token of `snapshot` against `quotes` for it.
@@ -510,6 +596,16 @@ pub fn audit_row(
         ratio: result.map(|a| a.ratio),
         within: result.is_some_and(|a| a.within),
         venues,
+        alternatives: token
+            .alternatives
+            .iter()
+            .map(|alt| {
+                let ratio = result
+                    .filter(|_| alt.sellable_usd > 0.0)
+                    .map(|a| a.quoted_usd / alt.sellable_usd);
+                (alt.measure, ratio)
+            })
+            .collect(),
     }
 }
 
@@ -533,82 +629,122 @@ pub fn audit(snapshot: &Snapshot, quotes: &Value) -> Vec<AuditRow> {
         .collect()
 }
 
-/// Per DEX: pools looked at, pools measured, and the median of measured
-/// depth over the quote side for the measured ones. A constant-product
-/// pool measures close to 1.
-pub fn by_dex(snapshot: &Snapshot) -> Vec<(String, usize, usize, Option<f64>)> {
-    let mut dexes: Vec<(String, usize, Vec<f64>)> = vec![];
+/// Per DEX: pools looked at, pools whose trades were read, and for each
+/// way of reading them the median of the depth read over the quote side.
+/// A constant-product pool's quote side is its depth, so on those the
+/// ratio shows how right each reading is.
+pub fn by_dex(snapshot: &Snapshot) -> Vec<DexRow> {
+    let mut dexes: Vec<DexRow> = vec![];
     for pool in snapshot.tokens.iter().flat_map(|t| &t.pools) {
-        let at = match dexes.iter().position(|(dex, ..)| *dex == pool.dex) {
+        let at = match dexes.iter().position(|row| row.dex == pool.dex) {
             Some(at) => at,
             None => {
-                dexes.push((pool.dex.clone(), 0, vec![]));
+                dexes.push(DexRow {
+                    dex: pool.dex.clone(),
+                    constant_product: crate::cg::is_constant_product(&pool.dex),
+                    ..DexRow::default()
+                });
                 dexes.len() - 1
             }
         };
-        dexes[at].1 += 1;
-        if let Some(measured) = pool.measured_usd.filter(|_| pool.seasoned_usd > 0.0) {
-            dexes[at].2.push(measured / pool.seasoned_usd);
+        let row = &mut dexes[at];
+        row.pools += 1;
+        if pool.trades > 0 {
+            row.tapes += 1;
+        }
+        if pool.seasoned_usd > 0.0 {
+            for reading in &pool.measures {
+                if let Some(depth) = reading.depth_usd {
+                    row.ratios
+                        .push((reading.measure, depth / pool.seasoned_usd));
+                }
+            }
         }
     }
-    dexes.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    dexes.sort_by(|a, b| b.pools.cmp(&a.pools).then(a.dex.cmp(&b.dex)));
     dexes
-        .into_iter()
-        .map(|(dex, seen, mut ratios)| {
-            ratios.sort_by(f64::total_cmp);
-            let median = (!ratios.is_empty()).then(|| {
-                let mid = ratios.len() / 2;
-                if ratios.len() % 2 == 1 {
-                    ratios[mid]
-                } else {
-                    (ratios[mid - 1] + ratios[mid]) / 2.0
-                }
-            });
-            (dex, seen, ratios.len(), median)
-        })
-        .collect()
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DexRow {
+    pub dex: String,
+    pub constant_product: bool,
+    pub pools: usize,
+    pub tapes: usize,
+    /// `(measure, depth read / quote side)`, one per pool and measure.
+    pub ratios: Vec<(&'static str, f64)>,
+}
+
+impl DexRow {
+    /// The median ratio of `measure`, with how many pools it read.
+    pub fn median(&self, measure: Measure) -> Option<(f64, usize)> {
+        let mut ratios: Vec<f64> = self
+            .ratios
+            .iter()
+            .filter(|(name, _)| *name == measure.name())
+            .map(|(_, ratio)| *ratio)
+            .collect();
+        ratios.sort_by(f64::total_cmp);
+        let mid = ratios.len() / 2;
+        match ratios.len() {
+            0 => None,
+            n if n % 2 == 1 => Some((ratios[mid], n)),
+            n => Some(((ratios[mid - 1] + ratios[mid]) / 2.0, n)),
+        }
+    }
 }
 
 pub fn render_coverage(snapshot: &Snapshot) -> String {
     use std::fmt::Write;
     let c = coverage(snapshot);
-    let pct = |part: usize, of: usize| {
-        if of == 0 {
-            0.0
-        } else {
-            part as f64 * 100.0 / of as f64
-        }
-    };
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "{} tokens, {} with a counted pool, {} constituents. {} top pools: {} eligible, {} measured from trades ({:.0}% of all, {:.0}% of eligible; {} of them bounded), {} by composition, {} not measurable.",
+        "{} tokens, {} with a counted pool, {} constituents. {} pools looked at, {} eligible: {} constant product (quote side), {} concentrated to measure, {} measured ({}; {} bounded).",
         c.tokens,
         c.tokens_counted,
         c.constituents,
         c.pools,
         c.eligible,
-        c.measured,
-        c.measured_share().unwrap_or(0.0) * 100.0,
-        pct(c.measured, c.eligible),
-        c.bounded,
         c.composition,
-        c.unmeasured
+        c.concentrated,
+        c.measured,
+        c.measured_share()
+            .map_or("-".into(), |share| format!("{:.0}%", share * 100.0)),
+        c.bounded
     );
     let _ = writeln!(
         out,
-        "Active share {:.1}%; sellable share {}.",
+        "Tapes read {}, the regression read a depth from {}. Active share {:.1}%; sellable share {}.",
+        c.tapes,
+        c.readable,
         c.active_share * 100.0,
-        c.sellable_share
-            .map_or("-".into(), |s| format!("{:.4}%", s * 100.0))
+        c.sellable_share.map_or("-".into(), |s| format!("{:.4}%", s * 100.0))
     );
-    for (dex, seen, measured, median) in by_dex(snapshot) {
+    for row in by_dex(snapshot) {
+        let readings: Vec<String> = [Measure::Median, Measure::Pairs, Measure::Regression]
+            .into_iter()
+            .filter_map(|how| {
+                let (median, n) = row.median(how)?;
+                Some(format!("{} {median:.2} ({n})", how.name()))
+            })
+            .collect();
         let _ = writeln!(
             out,
-            "  {dex:<20} {seen:>3} pools, {measured:>3} measured{}",
-            median.map_or(String::new(), |m| format!(
-                ", median depth / quote side {m:.2}"
-            ))
+            "  {:<22} {:>3} pools, {:>3} tapes{}{}",
+            row.dex,
+            row.pools,
+            row.tapes,
+            if row.constant_product {
+                " [constant product]"
+            } else {
+                ""
+            },
+            if readings.is_empty() {
+                String::new()
+            } else {
+                format!("; read / quote side: {}", readings.join(", "))
+            }
         );
     }
     out
@@ -625,15 +761,26 @@ pub fn render_pools(snapshot: &Snapshot) -> String {
             token.symbol, token.sellable_usd
         );
         for pool in &token.pools {
+            let readings: Vec<String> = pool
+                .measures
+                .iter()
+                .map(|r| {
+                    format!(
+                        "{} {}",
+                        r.measure,
+                        r.depth_usd.map_or("-".into(), |d| format!("{d:.0}"))
+                    )
+                })
+                .collect();
             let _ = writeln!(
                 out,
-                "      {:<16} {:<40} sells {:>3}  quote side {:>12.0}  measured {:>12}  used {:>12.0}",
+                "      {:<16} {:<44} trades {:>3}  quote side {:>11.0}  used {:>11.0}  {}",
                 pool.dex,
                 pool.method,
-                pool.sells,
+                pool.trades,
                 pool.seasoned_usd,
-                pool.measured_usd.map_or("-".into(), |m| format!("{m:.0}")),
-                pool.depth_usd
+                pool.depth_usd,
+                readings.join(", ")
             );
         }
     }
@@ -661,7 +808,24 @@ pub fn render_audit(rows: &[AuditRow]) -> String {
                 } else {
                     format!("  via {}", row.venues.join(", "))
                 }
-            ),
+            )
+            .and_then(|_| {
+                let other: Vec<String> = row
+                    .alternatives
+                    .iter()
+                    .map(|(measure, ratio)| {
+                        format!(
+                            "{measure} {}",
+                            ratio.map_or("-".into(), |r| format!("{r:.2}"))
+                        )
+                    })
+                    .collect();
+                if other.is_empty() {
+                    Ok(())
+                } else {
+                    writeln!(out, "{:<10} ratio by measure: {}", "", other.join(", "))
+                }
+            }),
             _ => writeln!(
                 out,
                 "{:<10} {:>14.0} {:>14} {:>8} NOT COMPARABLE",
@@ -757,9 +921,10 @@ mod tests {
         );
         assert_eq!(snapshot.attribution, "Powered by CoinGecko");
         assert!(snapshot.notes.is_empty());
-        // coins/list, coins/markets, tokens/multi, pools/multi and one
-        // trades call for each pool that could count.
-        assert_eq!(snapshot.calls, 4 + 10);
+        // coins/list, coins/markets, tokens/multi, each token's pools (9),
+        // pools/multi, and the trades of the four concentrated pools that
+        // could count. Constant-product pools need no trades.
+        assert_eq!(snapshot.calls, 4 + 9 + 4);
     }
 
     #[tokio::test]
@@ -767,19 +932,17 @@ mod tests {
         let snapshot = snapshot(RULE).await;
         let fraction = indexmath::depth::impact_fraction(200);
 
-        // AAA: a constant-product pool of $2M and a concentrated pool with
-        // $300k on its quote side that trades like $2.4M.
+        // AAA: a constant-product pool of $2M, valued by its quote side
+        // without its trades, and a concentrated pool with $300k on its
+        // quote side that trades like $2.4M.
         let aaa = token(&snapshot, "AAA");
         let plain = &aaa.pools[0];
         assert_eq!(
-            (plain.dex.as_str(), plain.method.as_str()),
-            ("raydium", "measured")
+            (plain.dex.as_str(), plain.method.as_str(), plain.trades),
+            ("raydium", "composition", 0)
         );
-        assert!(
-            close(plain.depth_usd, 2_000_000.0, 0.15),
-            "{}",
-            plain.depth_usd
-        );
+        assert_eq!(plain.depth_usd, 2_000_000.0);
+        assert!(plain.measures.is_empty());
         let deep = &aaa.pools[1];
         assert_eq!(
             (deep.dex.as_str(), deep.method.as_str()),
@@ -794,6 +957,19 @@ mod tests {
             deep.depth_usd > 6.0 * deep.seasoned_usd,
             "composition alone would be 8 times low"
         );
+        // Every way of reading its tape is shown; round 1's median reads
+        // the fee bounce as movement.
+        let reading = |name: &str| {
+            deep.measures
+                .iter()
+                .find(|r| r.measure == name)
+                .and_then(|r| r.depth_usd)
+        };
+        assert_eq!(reading("regression"), Some(deep.depth_usd));
+        let median = reading("median").unwrap();
+        assert!(median < 0.8 * 2_400_000.0, "{median}");
+        // Its tape never has two sells in a row: pairs read nothing.
+        assert_eq!(reading("pairs"), None);
         assert!(close(
             aaa.sellable_usd,
             (plain.depth_usd + deep.depth_usd) * fraction,
@@ -822,9 +998,10 @@ mod tests {
             (Some(0.82), Some(0))
         );
 
-        // GGG: a concentrated pool with three sells cannot be measured.
+        // GGG: a concentrated pool with nine trades cannot be measured.
         let ggg = token(&snapshot, "GGG");
-        assert_eq!(ggg.pools[0].method, "not counted: too few sells to measure");
+        assert_eq!(ggg.pools[0].method, UNMEASURED);
+        assert_eq!(ggg.pools[0].trades, 9);
         assert_eq!(ggg.sellable_usd, 0.0);
         assert_eq!((ggg.pool_price_usd, ggg.price_spread_bps), (None, None));
 
@@ -928,42 +1105,80 @@ mod tests {
     async fn coverage_counts_what_the_method_could_see() {
         let snapshot = snapshot(RULE).await;
         let c = coverage(&snapshot);
-        // Nine Solana tokens, twelve top pools (README of the fixtures).
         assert_eq!((c.tokens, c.constituents), (9, 7));
-        assert_eq!(
-            c.pools,
-            snapshot.tokens.iter().map(|t| t.pools.len()).sum::<usize>()
-        );
-        // FFF's ten-hour pool is the one pool not eligible.
-        assert_eq!(c.eligible, c.pools - 1);
-        // GGG's concentrated pool has three sells and is not counted; the
-        // constant-product pools of CCC, EEE, FFF, HHH and III have too few
-        // sells and fall back to their quote side.
-        assert_eq!((c.unmeasured, c.composition), (1, 5));
-        assert_eq!(c.measured, c.eligible - c.unmeasured - c.composition);
         assert_eq!(c.tokens_counted, 8, "all but GGG");
+        // Eleven pools; FFF's ten-hour pool is the one not eligible.
+        assert_eq!((c.pools, c.eligible), (11, 10));
+        // Six constant-product pools by their quote side; four concentrated
+        // ones to measure, of which GGG's nine trades are too few.
+        assert_eq!(
+            (c.composition, c.concentrated, c.measured, c.bounded),
+            (6, 4, 3, 0)
+        );
+        assert_eq!(c.measured_share(), Some(0.75));
+        assert_eq!((c.tapes, c.readable), (4, 3));
         assert_eq!(c.active_share, snapshot.selection.active_share);
-        // AAA's two pools, BBB's and DDD's: 4 of 11.
-        assert_eq!(c.measured, 4);
-        assert_eq!(c.measured_share(), Some(4.0 / 11.0));
         assert_eq!(Coverage::default().measured_share(), None);
 
-        // The raw measurement is kept next to what was used: AAA's
-        // concentrated pool measures about 8 times its quote side.
+        // The raw measurement is kept next to what was used.
         let aaa = token(&snapshot, "AAA");
         assert_eq!(aaa.pools[1].measured_usd, Some(aaa.pools[1].depth_usd));
         assert_eq!(token(&snapshot, "CCC").pools[0].measured_usd, None);
         assert_eq!(aaa.decimals, Some(6));
+        // What each measure would have made of the token.
+        let alternative = |name: &str| {
+            aaa.alternatives
+                .iter()
+                .find(|a| a.measure == name)
+                .unwrap()
+                .sellable_usd
+        };
+        assert_eq!(alternative("regression"), aaa.sellable_usd);
+        assert!(alternative("composition") < alternative("regression") / 1.5);
+
         let dexes = by_dex(&snapshot);
-        let orca = dexes.iter().find(|(dex, ..)| dex == "orca").unwrap();
-        assert!(orca.3.unwrap() > 6.0, "{orca:?}");
-        let raydium = dexes.iter().find(|(dex, ..)| dex == "raydium").unwrap();
-        assert!((0.8..1.3).contains(&raydium.3.unwrap()), "{raydium:?}");
+        let orca = dexes.iter().find(|row| row.dex == "orca").unwrap();
+        assert_eq!(
+            (orca.pools, orca.tapes, orca.constant_product),
+            (2, 2, false)
+        );
+        // One orca pool read (AAA's, about 8 times its quote side); GGG's
+        // tape is too short for any reading.
+        let (ratio, n) = orca.median(Measure::Regression).unwrap();
+        assert!(n == 1 && ratio > 6.0, "{orca:?}");
+        let raydium = dexes.iter().find(|row| row.dex == "raydium").unwrap();
+        assert!(raydium.constant_product && raydium.tapes == 0);
         let text = render_coverage(&snapshot);
         assert!(
             text.contains("9 tokens, 8 with a counted pool, 7 constituents"),
             "{text}"
         );
+
+        // The control group: constant-product pools read too, where the
+        // quote side is the known answer.
+        let control = build_with(
+            &fixtures(),
+            &Rule::parse(RULE).unwrap(),
+            &[],
+            NOW,
+            UNIVERSE_MAX,
+            Extra {
+                control_tapes: true,
+            },
+        )
+        .await
+        .unwrap();
+        let raydium = by_dex(&control)
+            .into_iter()
+            .find(|row| row.dex == "raydium")
+            .unwrap();
+        // AAA's and EEE's raydium pools have tapes; the rest traded nothing.
+        assert_eq!(raydium.tapes, 2);
+        let (ratio, n) = raydium.median(Measure::Regression).unwrap();
+        assert!(n == 1 && close(ratio, 1.0, 0.1), "{raydium:?}");
+        // The values do not change: those pools are still their quote side.
+        assert_eq!(control.selection, snapshot.selection);
+        assert!(control.calls > snapshot.calls);
     }
 
     #[tokio::test]

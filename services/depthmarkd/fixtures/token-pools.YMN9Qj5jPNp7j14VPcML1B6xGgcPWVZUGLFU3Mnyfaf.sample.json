@@ -1,0 +1,39 @@
+{
+ "data": [
+  {
+   "id": "solana_9vJ1tkUM4NCuQx1zaS4HQYshDxmZuPdEkrychAv5cyaK",
+   "type": "pool",
+   "attributes": {
+    "address": "9vJ1tkUM4NCuQx1zaS4HQYshDxmZuPdEkrychAv5cyaK",
+    "name": "HHH / SOL",
+    "base_token_price_usd": "0.064",
+    "quote_token_price_usd": "61.64",
+    "pool_created_at": "2026-05-23T12:00:00Z",
+    "reserve_in_usd": "1400000",
+    "volume_usd": {
+     "h24": "60000"
+    }
+   },
+   "relationships": {
+    "base_token": {
+     "data": {
+      "id": "solana_YMN9Qj5jPNp7j14VPcML1B6xGgcPWVZUGLFU3Mnyfaf",
+      "type": "token"
+     }
+    },
+    "quote_token": {
+     "data": {
+      "id": "solana_So11111111111111111111111111111111111111112",
+      "type": "token"
+     }
+    },
+    "dex": {
+     "data": {
+      "id": "raydium",
+      "type": "dex"
+     }
+    }
+   }
+  }
+ ]
+}

@@ -13,16 +13,17 @@
 //! | --- | --- |
 //! | `coins/markets?category=` | the coins of a sector with market cap and FDV |
 //! | `coins/list?include_platform=true` | coin id to Solana mint |
-//! | `onchain/networks/solana/tokens/multi/{mints}` | price, FDV and each token's top pools |
+//! | `onchain/networks/solana/tokens/multi/{mints}` | price, decimals, market cap and FDV |
+//! | `onchain/networks/solana/tokens/{mint}/pools` | the pools each token trades in |
 //! | `onchain/networks/solana/pools/multi/{pools}?include_composition=true` | quote side, age, volume, DEX |
-//! | `onchain/networks/solana/pools/{pool}/trades` | the sells depth is measured from |
+//! | `onchain/networks/solana/pools/{pool}/trades` | the tape a concentrated pool's depth is measured from |
 //! | `onchain/networks/solana/pools/{pool}/ohlcv/day` | closes for the backtest |
 
 use std::collections::HashMap;
 
 use anyhow::Result;
 use feed_kit::client::{unix_from_rfc3339, Candle, CoinMarket, Pool, Token, Trade as Swap};
-use indexmath::depth::{self, sells_from_trades, Side, Trade};
+use indexmath::depth::{self, Side, Trade};
 use serde_json::Value;
 
 pub const NETWORK: &str = "solana";
@@ -120,6 +121,8 @@ pub struct PoolInfo {
     /// Only with `include_composition=true`.
     pub base_liquidity_usd: Option<f64>,
     pub quote_liquidity_usd: Option<f64>,
+    /// Both sides together.
+    pub reserve_usd: Option<f64>,
     pub volume_24h_usd: f64,
 }
 
@@ -138,6 +141,7 @@ pub fn pools(document: &Value) -> Result<Vec<PoolInfo>> {
                 quote_price_usd: pool.quote_price_usd,
                 base_liquidity_usd: pool.base_liquidity_usd,
                 quote_liquidity_usd: pool.quote_liquidity_usd,
+                reserve_usd: pool.reserve_usd,
                 volume_24h_usd: pool.volume_usd_h24.unwrap_or(0.0),
                 address: pool.address,
             })
@@ -206,7 +210,7 @@ pub fn depth_pool(
         // the pool's age alone until one does.
         recent_adds_usd: 0.0,
         volume_24h_usd: pool.volume_24h_usd,
-        sells: sells_from_trades(trades),
+        tape: trades.to_vec(),
     })
 }
 
@@ -375,7 +379,7 @@ mod tests {
             trade(MINT, depth::WSOL, "0.5", "61.0", json!("120.5")),
             trade(depth::WSOL, MINT, "61.1", "0.51", json!(10)),
         ]});
-        let sells = sells_from_trades(&trades(&tape, MINT).unwrap());
+        let sells = depth::sells_from_trades(&trades(&tape, MINT).unwrap());
         assert_eq!(sells.len(), 1);
         assert_eq!(
             (sells[0].price_before, sells[0].price_executed),

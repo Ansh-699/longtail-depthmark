@@ -1,0 +1,39 @@
+{
+ "data": [
+  {
+   "id": "solana_8Zv72jA9EQGNd91qrTXub3SSLnZYS7tqaheVXa26gK8B",
+   "type": "pool",
+   "attributes": {
+    "address": "8Zv72jA9EQGNd91qrTXub3SSLnZYS7tqaheVXa26gK8B",
+    "name": "CCC / USD",
+    "base_token_price_usd": "0.0421",
+    "quote_token_price_usd": "1.0",
+    "pool_created_at": "2026-05-23T12:00:00Z",
+    "reserve_in_usd": "1800000",
+    "volume_usd": {
+     "h24": "90000"
+    }
+   },
+   "relationships": {
+    "base_token": {
+     "data": {
+      "id": "solana_CktRuQ2mttgRGkXJtyksdKHjUdc2C4TgDzyB98oEzy8",
+      "type": "token"
+     }
+    },
+    "quote_token": {
+     "data": {
+      "id": "solana_EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+      "type": "token"
+     }
+    },
+    "dex": {
+     "data": {
+      "id": "raydium",
+      "type": "dex"
+     }
+    }
+   }
+  }
+ ]
+}

@@ -1,0 +1,39 @@
+{
+ "data": [
+  {
+   "id": "solana_AByCTxLPRZPoyK22KdMxa3xkCbcNbeNWzVeEvh6UcJs9",
+   "type": "pool",
+   "attributes": {
+    "address": "AByCTxLPRZPoyK22KdMxa3xkCbcNbeNWzVeEvh6UcJs9",
+    "name": "III / USD",
+    "base_token_price_usd": "0.0052",
+    "quote_token_price_usd": "1.0",
+    "pool_created_at": "2026-05-23T12:00:00Z",
+    "reserve_in_usd": "1040000",
+    "volume_usd": {
+     "h24": "25000"
+    }
+   },
+   "relationships": {
+    "base_token": {
+     "data": {
+      "id": "solana_cGfHiC6Kgg3FpFZvgwGcswsCRtp4aBP2fzuXRQPizuN",
+      "type": "token"
+     }
+    },
+    "quote_token": {
+     "data": {
+      "id": "solana_Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB",
+      "type": "token"
+     }
+    },
+    "dex": {
+     "data": {
+      "id": "raydium",
+      "type": "dex"
+     }
+    }
+   }
+  }
+ ]
+}

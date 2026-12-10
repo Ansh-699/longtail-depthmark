@@ -1,0 +1,39 @@
+{
+ "data": [
+  {
+   "id": "solana_9ecqKYcJhB1zrb1xqEkcF3neFKvmD8sxXEJzTejgdeHV",
+   "type": "pool",
+   "attributes": {
+    "address": "9ecqKYcJhB1zrb1xqEkcF3neFKvmD8sxXEJzTejgdeHV",
+    "name": "GGG / USD",
+    "base_token_price_usd": "0.19",
+    "quote_token_price_usd": "1.0",
+    "pool_created_at": "2026-05-23T12:00:00Z",
+    "reserve_in_usd": "500000",
+    "volume_usd": {
+     "h24": "30000"
+    }
+   },
+   "relationships": {
+    "base_token": {
+     "data": {
+      "id": "solana_US517G5965aydkZ46HS38QLi7UQiSojurfbQfKCELFx",
+      "type": "token"
+     }
+    },
+    "quote_token": {
+     "data": {
+      "id": "solana_EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+      "type": "token"
+     }
+    },
+    "dex": {
+     "data": {
+      "id": "orca",
+      "type": "dex"
+     }
+    }
+   }
+  }
+ ]
+}

@@ -6,31 +6,32 @@
 //! else, the average execution price against the starting price, which for
 //! the same sale is about half as much; [`execution_impact`] converts.
 //!
-//! **Depth is measured, not assumed.** The first version of this module
-//! took a pool's quote side from its composition and applied the
-//! constant-product formula, with a correction factor for concentrated
-//! pools clamped to `[1, 4]`. Checked against live aggregator quotes
-//! (`docs/architecture.md`, "Depth method") that was within 1.2 times for
-//! constant-product pools once the impact definitions matched, 4 to 12
-//! times too low for concentrated pools and 100 times too high for a bin
-//! pool whose quote liquidity sat far from the price. So:
+//! **Version 3** (10 Dec 2026, after the first audit on live data):
 //!
-//! 1. Each sell in a pool's recent trades shows what the pool paid and how
-//!    far the execution price was below the price before it. In a pool
-//!    that is locally constant product with quote reserve `Y`, a sale that
-//!    receives `u` dollars has execution impact `e = u / Y` exactly, so
-//!    every sell is one measurement `Y = u / e` of the reserve the pool
-//!    behaves as if it had ([`measured_depth`], the median over the
-//!    largest sells).
-//! 2. Sellable value is `Y * (1 - sqrt(1 - impact))`: what such a pool pays
-//!    before spot has fallen by `impact`. At 2% the factor is 0.01005.
-//! 3. Composition is only a sanity bound ([`sellable_value`]). For a
-//!    constant-product pool, where the formula is exact, a measurement
-//!    more than 2 times away from the quote side is replaced by it. For
-//!    any other pool a measurement is capped at 25 times the quote side.
-//! 4. Without enough sells a constant-product pool falls back to its
-//!    composition. Any other pool is not counted: nothing here guesses the
-//!    depth of a pool it has not seen trade.
+//! 1. A constant-product pool (`x * y = k` over the whole range) is worth
+//!    its quote side times `1 - sqrt(1 - impact)`: the formula is exact.
+//!    Its trades are not needed.
+//! 2. Any other pool (concentrated liquidity, bins) is measured from its
+//!    recent trades, because its composition says nothing about where in
+//!    the price range the liquidity sits. In a pool that is locally
+//!    constant product with quote reserve `Y`, every trade of `s` dollars
+//!    (positive a buy, negative a sell) executes at `S (1 + s / Y)` against
+//!    spot `S`, plus a fee in the direction of the trade, and moves spot to
+//!    `S (1 + s / Y)^2`. So the change between two consecutive execution
+//!    prices is `(s_k + s_k-1) / Y` plus a fee bounce when the side
+//!    changes. [`regressed_depth`] fits `1 / Y` and the bounce over the
+//!    whole tape ([`Measure::Regression`]).
+//! 3. A measurement is capped at 25 times the quote side; a pool that
+//!    cannot be measured is not counted.
+//!
+//! The first measurement ([`Measure::Median`], round 1) took each sell
+//! against the execution price of the trade before it. After a buy that
+//! price sits a whole fee above the sell's for no movement of the pool at
+//! all, so a sale of a few hundred dollars looked like a 0.5% move: on the
+//! first live audit it measured constant-product pools at a median of 4%
+//! of their known depth. [`Measure::Pairs`] (a sell against a sell just
+//! before it) removes the bounce by construction. Both are kept so the
+//! audit can show what each says; `docs/depth-audit.md` has the numbers.
 //!
 //! Liquidity added in the last 72 hours is taken out in proportion, so
 //! depth parked for a day does not count. [`audit`] compares an estimate
@@ -68,11 +69,17 @@ pub const MAX_EXECUTION_IMPACT: f64 = 0.5;
 // depth by up to a third when that trade was a buy at this limit. If audits
 // show it matters, track spot through the tape instead.
 pub const MAX_REFERENCE_SHARE: f64 = 0.25;
-/// A constant-product pool's measured depth is trusted within this factor
-/// of its quote side, either way.
-pub const CONSTANT_PRODUCT_BOUND: f64 = 2.0;
 /// No pool is taken to be deeper than this many times its quote side.
 pub const CONCENTRATED_BOUND: f64 = 25.0;
+/// The regression needs at least this many price changes...
+pub const MIN_TAPE: usize = 30;
+/// ...and an impact at least this many standard errors above zero.
+pub const MIN_T: f64 = 2.0;
+/// A change of more than this (in log terms) between two trades is a
+/// broken print, not a measurement.
+pub const MAX_TICK: f64 = 0.2;
+/// How concentrated pools are measured.
+pub const MEASURE: Measure = Measure::Regression;
 /// An estimate passes an audit within this factor of the aggregator.
 pub const AUDIT_FACTOR: f64 = 2.0;
 
@@ -179,10 +186,18 @@ pub fn sells_from_trades(trades: &[Trade]) -> Vec<Sell> {
 /// usable sells, with how many went into it. `None` with fewer than
 /// [`MEASURE_MIN_SELLS`].
 pub fn measured_depth(sells: &[Sell]) -> Option<(f64, usize)> {
-    let mut usable: Vec<(f64, f64)> = sells
-        .iter()
-        .filter_map(|sell| Some((sell.usd_out, sell.depth()?)))
-        .collect();
+    median_of_largest(
+        sells
+            .iter()
+            .filter_map(|sell| Some((sell.usd_out, sell.depth()?)))
+            .collect(),
+    )
+}
+
+/// The median depth over the [`MEASURE_SAMPLES`] largest `(size, depth)`
+/// measurements, with how many went into it; `None` under
+/// [`MEASURE_MIN_SELLS`].
+fn median_of_largest(mut usable: Vec<(f64, f64)>) -> Option<(f64, usize)> {
     if usable.len() < MEASURE_MIN_SELLS {
         return None;
     }
@@ -197,6 +212,181 @@ pub fn measured_depth(sells: &[Sell]) -> Option<(f64, usize)> {
         (depths[mid - 1] + depths[mid]) / 2.0
     };
     Some((median, depths.len()))
+}
+
+/// The usable trades of a tape in time order; equal times keep the order
+/// they came in, which is the only record of their sequence.
+fn in_order(tape: &[Trade]) -> Vec<&Trade> {
+    let mut ordered: Vec<&Trade> = tape
+        .iter()
+        .filter(|t| {
+            t.usd > 0.0 && t.price_usd > 0.0 && t.usd.is_finite() && t.price_usd.is_finite()
+        })
+        .collect();
+    ordered.sort_by_key(|trade| trade.time);
+    ordered
+}
+
+/// [`Measure::Pairs`]: each sell against a sell just before it. Two sells
+/// in a row pay the same fee, so the bounce cancels, and the second
+/// executes `(u_k + u_k-1) / Y` below the first: one measurement of `Y`
+/// per pair. The median over the largest pairs, as [`measured_depth`].
+pub fn paired_depth(tape: &[Trade]) -> Option<(f64, usize)> {
+    let ordered = in_order(tape);
+    median_of_largest(
+        ordered
+            .windows(2)
+            .filter(|pair| pair[0].side == Side::Sell && pair[1].side == Side::Sell)
+            .filter_map(|pair| {
+                let size = pair[0].usd + pair[1].usd;
+                let impact = 1.0 - pair[1].price_usd / pair[0].price_usd;
+                (MIN_EXECUTION_IMPACT..=MAX_EXECUTION_IMPACT)
+                    .contains(&impact)
+                    .then_some((size, size / impact))
+            })
+            .collect(),
+    )
+}
+
+/// What [`regressed_depth`] found.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fit {
+    /// The quote reserve the pool trades like, in dollars.
+    pub depth: f64,
+    /// Price changes the fit used.
+    pub changes: usize,
+    /// Half the gap between a buy's and a sell's execution at the same
+    /// spot: the fee, as a fraction.
+    pub bounce: f64,
+    /// The impact's distance from zero in standard errors.
+    pub t: f64,
+}
+
+/// [`Measure::Regression`]: every change between consecutive execution
+/// prices, `ln(P_k / P_k-1)`, regressed on the two trades around it,
+/// `s_k + s_k-1` (dollars, positive a buy), and on the change of side,
+/// `d_k - d_k-1` (the fee bounce), with an intercept for drift. The slope
+/// on dollars is `1 / Y`.
+///
+/// `None` with fewer than [`MIN_TAPE`] changes, when nothing separates the
+/// two effects, or when the impact is not [`MIN_T`] standard errors above
+/// zero: a pool that cannot be measured is not guessed at.
+pub fn regressed_depth(tape: &[Trade]) -> Option<Fit> {
+    let ordered = in_order(tape);
+    let signed = |t: &Trade| if t.side == Side::Buy { t.usd } else { -t.usd };
+    let sign = |t: &Trade| if t.side == Side::Buy { 1.0 } else { -1.0 };
+    let rows: Vec<[f64; 3]> = ordered
+        .windows(2)
+        .filter_map(|pair| {
+            let change = (pair[1].price_usd / pair[0].price_usd).ln();
+            (change.abs() <= MAX_TICK).then(|| {
+                [
+                    signed(pair[1]) + signed(pair[0]),
+                    sign(pair[1]) - sign(pair[0]),
+                    change,
+                ]
+            })
+        })
+        .collect();
+    let n = rows.len();
+    if n < MIN_TAPE {
+        return None;
+    }
+    let mean = |i: usize| rows.iter().map(|row| row[i]).sum::<f64>() / n as f64;
+    let means = [mean(0), mean(1), mean(2)];
+    let (mut xx, mut zz, mut xz, mut xr, mut zr) = (0.0, 0.0, 0.0, 0.0, 0.0);
+    for row in &rows {
+        let (x, z, r) = (row[0] - means[0], row[1] - means[1], row[2] - means[2]);
+        xx += x * x;
+        zz += z * z;
+        xz += x * z;
+        xr += x * r;
+        zr += z * r;
+    }
+    // A tape on one side only has no bounce to separate: fit the slope alone.
+    let one_sided = zz <= f64::EPSILON * n as f64;
+    let det = xx * zz - xz * xz;
+    let (slope, bounce, dof) = if one_sided {
+        if !(xx > 0.0) {
+            return None;
+        }
+        (xr / xx, 0.0, n - 2)
+    } else {
+        if !(det > 0.0) {
+            return None;
+        }
+        ((zz * xr - xz * zr) / det, (xx * zr - xz * xr) / det, n - 3)
+    };
+    let squared: f64 = rows
+        .iter()
+        .map(|row| {
+            let residual =
+                (row[2] - means[2]) - slope * (row[0] - means[0]) - bounce * (row[1] - means[1]);
+            residual * residual
+        })
+        .sum();
+    let variance = squared / dof as f64;
+    let error = if one_sided {
+        (variance / xx).sqrt()
+    } else {
+        (variance * zz / det).sqrt()
+    };
+    let t = if error > 0.0 {
+        slope / error
+    } else {
+        f64::INFINITY
+    };
+    let depth = 1.0 / slope;
+    (slope > 0.0 && t >= MIN_T && depth.is_finite()).then_some(Fit {
+        depth,
+        changes: n,
+        bounce,
+        t,
+    })
+}
+
+/// How a concentrated pool's depth is read from its trades.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Measure {
+    /// No measurement: the quote side, as for a constant-product pool. The
+    /// first version of the method, kept only for the audit's comparison.
+    Composition,
+    /// Round 1: the median over the largest sells of `u / e`, each against
+    /// the trade before it ([`measured_depth`]).
+    Median,
+    /// Each sell against a sell just before it ([`paired_depth`]).
+    Pairs,
+    /// The regression over the whole tape ([`regressed_depth`]).
+    Regression,
+}
+
+impl Measure {
+    pub const ALL: [Measure; 4] = [
+        Measure::Composition,
+        Measure::Median,
+        Measure::Pairs,
+        Measure::Regression,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Measure::Composition => "composition",
+            Measure::Median => "median",
+            Measure::Pairs => "pairs",
+            Measure::Regression => "regression",
+        }
+    }
+
+    /// The depth `tape` shows, with how many measurements went into it.
+    /// `None` for [`Measure::Composition`], which does not read trades.
+    pub fn depth(self, tape: &[Trade]) -> Option<(f64, usize)> {
+        match self {
+            Measure::Composition => None,
+            Measure::Median => measured_depth(&sells_from_trades(tape)),
+            Measure::Pairs => paired_depth(tape),
+            Measure::Regression => regressed_depth(tape).map(|fit| (fit.depth, fit.changes)),
+        }
+    }
 }
 
 /// What the depth method needs to know about a pool.
@@ -215,8 +405,9 @@ pub struct Pool {
     /// Quote-side dollars added in the last [`SEASONING_HOURS`].
     pub recent_adds_usd: f64,
     pub volume_24h_usd: f64,
-    /// Recent sells, any order ([`sells_from_trades`]).
-    pub sells: Vec<Sell>,
+    /// The pool's recent trades of the token, oldest first (ties keep
+    /// their order).
+    pub tape: Vec<Trade>,
 }
 
 /// Why a pool does not count.
@@ -232,7 +423,7 @@ pub enum Ineligible {
     Thin,
     /// Less than [`MIN_VOLUME_24H_USD`] traded in 24 hours.
     Quiet,
-    /// Not a constant-product pool, and too few usable sells to measure.
+    /// Not a constant-product pool, and its trades do not measure a depth.
     Unmeasured,
 }
 
@@ -266,11 +457,11 @@ pub fn seasoned_quote(pool: &Pool) -> Result<f64, Ineligible> {
 /// Where a pool's depth came from.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Method {
-    /// The median of this many sells.
-    Measured { sells: usize },
-    /// Measured, but outside the sanity bound, which was used instead.
-    Bounded { sells: usize, measured_usd: f64 },
-    /// A constant-product pool with too few sells: its quote side.
+    /// Measured from this many trades (or pairs, or sells: see [`Measure`]).
+    Measured { trades: usize },
+    /// Measured above the bound, which was used instead.
+    Bounded { trades: usize, measured_usd: f64 },
+    /// Its quote side: a constant-product pool, where the formula is exact.
     Composition,
 }
 
@@ -285,48 +476,36 @@ pub struct PoolSellable {
     pub usd: f64,
 }
 
-/// One pool's depth: measured where it can be, inside the composition
-/// bound, with unseasoned liquidity taken out in proportion.
+/// One pool's depth: its quote side for a constant-product pool, measured
+/// from its trades for any other ([`MEASURE`]), with unseasoned liquidity
+/// taken out in proportion.
 pub fn pool_depth(pool: &Pool) -> Result<(f64, f64, Method), Ineligible> {
+    pool_depth_with(pool, MEASURE)
+}
+
+/// [`pool_depth`] with concentrated pools read by `how`.
+pub fn pool_depth_with(pool: &Pool, how: Measure) -> Result<(f64, f64, Method), Ineligible> {
     let seasoned = seasoned_quote(pool)?;
+    if !pool.concentrated || how == Measure::Composition {
+        return Ok((seasoned, seasoned, Method::Composition));
+    }
     // `seasoned_quote` passed, so the quote side is a positive number.
     let share = seasoned / pool.quote_usd.unwrap_or(seasoned);
-    let (depth, method) = match measured_depth(&pool.sells) {
-        Some((measured, sells)) => {
-            let measured = measured * share;
-            let (low, high) = if pool.concentrated {
-                (0.0, seasoned * CONCENTRATED_BOUND)
-            } else {
-                (
-                    seasoned / CONSTANT_PRODUCT_BOUND,
-                    seasoned * CONSTANT_PRODUCT_BOUND,
-                )
-            };
-            if pool.concentrated && measured > high {
-                (
-                    high,
-                    Method::Bounded {
-                        sells,
-                        measured_usd: measured,
-                    },
-                )
-            } else if !pool.concentrated && !(low..=high).contains(&measured) {
-                // The formula is exact for this pool: disbelieve the sells.
-                (
-                    seasoned,
-                    Method::Bounded {
-                        sells,
-                        measured_usd: measured,
-                    },
-                )
-            } else {
-                (measured, Method::Measured { sells })
-            }
-        }
-        None if pool.concentrated => return Err(Ineligible::Unmeasured),
-        None => (seasoned, Method::Composition),
-    };
-    Ok((seasoned, depth, method))
+    let (measured, trades) = how.depth(&pool.tape).ok_or(Ineligible::Unmeasured)?;
+    let measured = measured * share;
+    let high = seasoned * CONCENTRATED_BOUND;
+    Ok(if measured > high {
+        (
+            seasoned,
+            high,
+            Method::Bounded {
+                trades,
+                measured_usd: measured,
+            },
+        )
+    } else {
+        (seasoned, measured, Method::Measured { trades })
+    })
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -343,10 +522,15 @@ pub struct Sellable {
 /// A token's sellable value at `impact_bps` over its [`MAX_POOLS`] deepest
 /// eligible pools.
 pub fn sellable_value(pools: &[Pool], impact_bps: u16) -> Sellable {
+    sellable_value_with(pools, impact_bps, MEASURE)
+}
+
+/// [`sellable_value`] with concentrated pools read by `how`.
+pub fn sellable_value_with(pools: &[Pool], impact_bps: u16, how: Measure) -> Sellable {
     let fraction = impact_fraction(impact_bps);
     let mut out = Sellable::default();
     for pool in pools {
-        match pool_depth(pool) {
+        match pool_depth_with(pool, how) {
             Ok((seasoned_usd, depth_usd, method)) => out.pools.push(PoolSellable {
                 address: pool.address.clone(),
                 seasoned_usd,
@@ -460,7 +644,7 @@ mod tests {
             quote_usd: Some(quote_usd),
             recent_adds_usd: 0.0,
             volume_24h_usd: 50_000.0,
-            sells: vec![],
+            tape: vec![],
         }
     }
 
@@ -624,6 +808,155 @@ mod tests {
         assert!(close(depth, 300_000.0, 1e-9), "{depth}");
     }
 
+    /// A pool that trades like a constant-product pool with quote reserve
+    /// `depth` (price 0.5) and a 0.25% fee, as a trade feed shows it: a
+    /// deterministic mix of buys and sells from 0.01% to 1% of the reserve,
+    /// three to a second, oldest first.
+    fn traded(depth: f64, count: usize, seed: u64) -> Vec<Trade> {
+        traded_sized(depth, count, seed, 0.01)
+    }
+
+    /// [`traded`] with trades from a hundredth of `largest` to `largest`,
+    /// as fractions of the reserve.
+    fn traded_sized(depth: f64, count: usize, seed: u64, largest: f64) -> Vec<Trade> {
+        const FEE: f64 = 0.0025;
+        let mut amm = Amm {
+            x: depth / 0.5,
+            y: depth,
+        };
+        let mut state = seed.max(1);
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        (0..count)
+            .map(|i| {
+                let buy = next() % 2 == 0;
+                let usd = depth * largest / 100.0 * 100f64.powf((next() % 1_000) as f64 / 1_000.0);
+                let (side, price_usd) = if buy {
+                    (Side::Buy, amm.buy(usd) * (1.0 + FEE))
+                } else {
+                    (Side::Sell, amm.sell(usd).price_executed * (1.0 - FEE))
+                };
+                Trade {
+                    time: 1_000 + i as u64 / 3,
+                    side,
+                    usd,
+                    price_usd,
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_regression_reads_the_depth_through_the_fee_bounce() {
+        for (depth, seed) in [(80_000.0, 7), (2_500_000.0, 11), (40e6, 13)] {
+            let tape = traded(depth, 300, seed);
+            let fit = regressed_depth(&tape).unwrap();
+            assert!(close(fit.depth, depth, 0.1), "{depth}: {fit:?}");
+            assert_eq!(fit.changes, 299);
+            // The bounce it separates out is the fee.
+            assert!(close(fit.bounce, 0.0025, 0.1), "{fit:?}");
+            assert!(fit.t > 10.0, "{fit:?}");
+            // Pairs of sells see the same depth, the bounce cancelling.
+            let (pairs, _) = paired_depth(&tape).unwrap();
+            assert!(close(pairs, depth, 0.15), "{depth}: pairs {pairs}");
+            // Round 1's median takes a sell after a buy as a whole fee of
+            // movement, and a sell after a sell as its own: it always reads
+            // the pool too shallow...
+            let (median, _) = measured_depth(&sells_from_trades(&tape)).unwrap();
+            assert!(median < depth, "{depth}: median {median}");
+        }
+        // ...and many times too shallow where trades are small next to the
+        // pool, as they are in the deep pools of a live sector: here the
+        // largest is 0.05% of the reserve, a tenth of the bounce.
+        let tape = traded_sized(4e6, 300, 17, 0.0005);
+        let fit = regressed_depth(&tape).unwrap();
+        assert!(close(fit.depth, 4e6, 0.1), "{fit:?}");
+        let (median, _) = measured_depth(&sells_from_trades(&tape)).unwrap();
+        assert!(median < 4e6 / 5.0, "median {median}");
+    }
+
+    #[test]
+    fn the_regression_does_not_guess() {
+        let tape = traded(1e6, 300, 5);
+        // Too few changes.
+        assert!(regressed_depth(&tape[..MIN_TAPE]).is_none());
+        assert!(regressed_depth(&tape[..MIN_TAPE + 1]).is_some());
+        assert!(regressed_depth(&[]).is_none());
+        // Prices that move with nothing the trades did: no impact to see.
+        let mut state = 99u64;
+        let noise: Vec<Trade> = tape
+            .iter()
+            .map(|t| {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1);
+                let wobble = (state >> 33) as f64 / (1u64 << 31) as f64 - 0.5;
+                Trade {
+                    price_usd: 0.5 * (1.0 + 0.01 * wobble),
+                    ..*t
+                }
+            })
+            .collect();
+        assert!(regressed_depth(&noise).is_none());
+        // Prices that rise on sells: not a pool at all.
+        let backwards: Vec<Trade> = tape
+            .iter()
+            .map(|t| Trade {
+                side: if t.side == Side::Buy {
+                    Side::Sell
+                } else {
+                    Side::Buy
+                },
+                ..*t
+            })
+            .collect();
+        assert!(regressed_depth(&backwards).is_none());
+        // A broken print is left out, not fitted.
+        let mut broken = tape.clone();
+        broken[150].price_usd *= 3.0;
+        let fit = regressed_depth(&broken).unwrap();
+        assert_eq!(fit.changes, 297);
+        assert!(close(fit.depth, 1e6, 0.15), "{fit:?}");
+        // Sells only: no bounce to separate, the slope alone.
+        let mut amm = Amm { x: 2e6, y: 1e6 };
+        let dumping: Vec<Trade> = (0..60)
+            .map(|i| {
+                let usd = 500.0 + 100.0 * ((i * 7) % 10) as f64;
+                Trade {
+                    time: i,
+                    side: Side::Sell,
+                    usd,
+                    price_usd: amm.sell(usd).price_executed * 0.9975,
+                }
+            })
+            .collect();
+        let fit = regressed_depth(&dumping).unwrap();
+        assert_eq!(fit.bounce, 0.0);
+        // The reserve falls by about 5% over the tape.
+        assert!(close(fit.depth, 0.975e6, 0.05), "{fit:?}");
+    }
+
+    #[test]
+    fn same_second_trades_keep_their_order() {
+        // Three trades a second: sorting by time must not reorder them.
+        let tape = traded(500_000.0, 300, 3);
+        let mut shuffled_within_seconds = tape.clone();
+        shuffled_within_seconds.reverse();
+        // Reversed whole, then sorted by time: within each second the order
+        // is wrong, and the fit is visibly off.
+        let good = regressed_depth(&tape).unwrap();
+        assert!(close(good.depth, 500_000.0, 0.1));
+        let bad = regressed_depth(&shuffled_within_seconds);
+        assert!(
+            bad.is_none_or(|fit| !close(fit.depth, 500_000.0, 0.1)),
+            "{bad:?}"
+        );
+    }
+
     #[test]
     fn a_plain_pool_is_worth_its_quote_side_times_the_fraction() {
         let value = sellable_value(&[pool(400_000.0)], 200);
@@ -631,48 +964,69 @@ mod tests {
         assert_eq!(value.pools[0].method, Method::Composition);
         // Deeper impact, more dollars.
         assert!(sellable_value(&[pool(400_000.0)], 500).usd > value.usd);
-        // Its own sells measure the same thing.
-        let traded = Pool {
-            sells: sells_into(400_000.0, 10),
+        // The formula is exact for it: whatever its trades say, and however
+        // they are read, its quote side is what it pays.
+        let traded_ = Pool {
+            tape: traded(4_000_000.0, 300, 1),
             ..pool(400_000.0)
         };
-        let measured = sellable_value(&[traded], 200);
-        assert!(close(measured.usd, value.usd, 1e-9));
-        assert_eq!(measured.pools[0].method, Method::Measured { sells: 10 });
+        for how in Measure::ALL {
+            let value_ = sellable_value_with(std::slice::from_ref(&traded_), 200, how);
+            assert!(close(value_.usd, value.usd, 1e-12), "{how:?}");
+            assert_eq!(value_.pools[0].method, Method::Composition);
+        }
     }
 
     #[test]
-    fn a_concentrated_pool_is_worth_what_its_sells_show() {
+    fn a_concentrated_pool_is_worth_what_its_trades_show() {
         // $200k on the quote side, concentrated so that it trades like a
         // constant-product pool of $1.6M: the composition formula would be
         // 8 times too low.
         let deep = Pool {
             concentrated: true,
-            sells: sells_into(1_600_000.0, 20),
+            tape: traded(1_600_000.0, 300, 21),
             ..pool(200_000.0)
         };
         let value = sellable_value(std::slice::from_ref(&deep), 200);
-        assert!(close(value.usd, 1_600_000.0 * impact_fraction(200), 1e-9));
-        assert_eq!(value.pools[0].method, Method::Measured { sells: 20 });
-        assert!(close(value.pools[0].depth_usd, 1_600_000.0, 1e-9));
+        assert!(
+            close(value.pools[0].depth_usd, 1_600_000.0, 0.1),
+            "{value:?}"
+        );
+        assert!(close(
+            value.usd,
+            value.pools[0].depth_usd * impact_fraction(200),
+            1e-12
+        ));
+        assert_eq!(value.pools[0].method, Method::Measured { trades: 299 });
 
         // A bin pool whose quote liquidity sits far below the price: $500k
-        // by composition, but a sell meets only $5k of it. The formula
-        // would be 100 times too high.
+        // by composition, but a trade meets only $20k of it. The formula
+        // would be 25 times too high.
         let hollow = Pool {
             concentrated: true,
-            sells: sells_into(5_000.0, 20),
+            tape: traded(20_000.0, 300, 23),
             ..pool(500_000.0)
         };
-        let value = sellable_value(&[hollow], 200);
-        assert!(close(value.usd, 5_000.0 * impact_fraction(200), 1e-9));
+        let value = sellable_value(&[hollow.clone()], 200);
+        assert!(close(value.pools[0].depth_usd, 20_000.0, 0.1), "{value:?}");
+        // Read as composition it would be the quote side, as round 1's
+        // median would read it far too shallow.
+        let as_composition =
+            sellable_value_with(std::slice::from_ref(&hollow), 200, Measure::Composition);
+        assert!(close(as_composition.pools[0].depth_usd, 500_000.0, 1e-12));
+        assert_eq!(as_composition.pools[0].method, Method::Composition);
+        let as_pairs = sellable_value_with(std::slice::from_ref(&deep), 200, Measure::Pairs);
+        assert!(
+            close(as_pairs.pools[0].depth_usd, 1_600_000.0, 0.15),
+            "{as_pairs:?}"
+        );
     }
 
     #[test]
     fn an_unmeasured_concentrated_pool_does_not_count() {
         let quiet = Pool {
             concentrated: true,
-            sells: sells_into(1_600_000.0, 4),
+            tape: traded(1_600_000.0, MIN_TAPE, 2),
             ..pool(200_000.0)
         };
         let value = sellable_value(std::slice::from_ref(&quiet), 200);
@@ -682,7 +1036,7 @@ mod tests {
             value.skipped,
             [("pool".to_string(), Ineligible::Unmeasured)]
         );
-        // The same pool as constant product falls back to its composition.
+        // The same pool as constant product is its composition.
         let plain = Pool {
             concentrated: false,
             ..quiet
@@ -696,51 +1050,28 @@ mod tests {
     #[test]
     fn composition_bounds_what_a_measurement_may_say() {
         // A concentrated pool is never taken to be more than 25 times its
-        // quote side deep, whatever a few sells suggest.
+        // quote side deep, whatever its trades suggest.
         let wild = Pool {
             concentrated: true,
-            sells: sells_into(9.0e9, 10),
+            tape: traded(9.0e9, 300, 31),
             ..pool(100_000.0)
         };
         let value = sellable_value(&[wild], 200);
         assert!(close(value.usd, 2_500_000.0 * impact_fraction(200), 1e-9));
         assert!(matches!(
             value.pools[0].method,
-            Method::Bounded { sells: 10, .. }
+            Method::Bounded { trades: 299, measured_usd } if measured_usd > 1e9
         ));
-        // At the bound itself it stands.
+        // Under the bound it stands.
         let edge = Pool {
             concentrated: true,
-            sells: sells_into(2_500_000.0, 10),
+            tape: traded(2_000_000.0, 300, 33),
             ..pool(100_000.0)
         };
         assert!(matches!(
             sellable_value(&[edge], 200).pools[0].method,
             Method::Measured { .. }
         ));
-
-        // The formula is exact for a constant-product pool: sells that
-        // disagree by more than 2 times either way are disbelieved.
-        for (measured, believed) in [
-            (100_000.0, true),
-            (199_000.0, true),
-            (201_000.0, false),
-            (50_500.0, true),
-            (49_000.0, false),
-        ] {
-            let traded = Pool {
-                sells: sells_into(measured, 10),
-                ..pool(100_000.0)
-            };
-            let value = sellable_value(&[traded], 200);
-            let depth = if believed { measured } else { 100_000.0 };
-            assert!(close(value.pools[0].depth_usd, depth, 1e-9), "{measured}");
-            assert_eq!(
-                matches!(value.pools[0].method, Method::Measured { .. }),
-                believed,
-                "{measured}"
-            );
-        }
     }
 
     #[test]
@@ -760,12 +1091,23 @@ mod tests {
         let deep = Pool {
             concentrated: true,
             recent_adds_usd: 150_000.0,
-            sells: sells_into(1_600_000.0, 20),
+            tape: traded(1_600_000.0, 300, 21),
             ..pool(200_000.0)
         };
+        let whole = sellable_value(
+            &[Pool {
+                recent_adds_usd: 0.0,
+                ..deep.clone()
+            }],
+            200,
+        );
         let value = sellable_value(&[deep], 200);
         assert!(close(value.pools[0].seasoned_usd, 50_000.0, 1e-12));
-        assert!(close(value.pools[0].depth_usd, 400_000.0, 1e-9));
+        assert!(close(
+            value.pools[0].depth_usd,
+            whole.pools[0].depth_usd / 4.0,
+            1e-9
+        ));
     }
 
     #[test]

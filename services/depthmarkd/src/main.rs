@@ -4,13 +4,15 @@
 //! depthmarkd snapshot --rule rule.json --fixtures services/depthmarkd/fixtures
 //! depthmarkd snapshot --rule rule.json             # live, needs COINGECKO_API_KEY
 //! depthmarkd audit    --rule a.json [--rule b.json ...] (--quotes quotes.json | --jupiter)
-//!                     [--fixtures dir] [--universe N] [--audit-tokens N] [--pools]
+//!                     [--fixtures dir] [--universe N] [--audit-tokens N] [--pools] [--control]
 //! depthmarkd run                                   # the service; see .env.example
 //! ```
 //! `snapshot` runs one pass of the method and prints the index it gives;
 //! `audit` runs a pass for each rule, says how much of it the trades could
 //! measure, and compares the estimates with an aggregator's quotes: from a
 //! file, or Jupiter's public API at the matching impact (`--jupiter`).
+//! `--control` also reads the trades of constant-product pools, whose depth
+//! is known, to show how right each way of reading a tape is.
 //! `--json` prints the whole result instead of the tables.
 mod cg;
 mod chain;
@@ -121,8 +123,12 @@ async fn main() -> Result<()> {
             let json = args.flag("--json");
             let mut all = vec![];
             for path in rules {
+                let extra = snapshot::Extra {
+                    control_tapes: args.flag("--control"),
+                };
                 let snapshot =
-                    snapshot::build_with(&source, &read_rule(path)?, &[], now, universe).await?;
+                    snapshot::build_with(&source, &read_rule(path)?, &[], now, universe, extra)
+                        .await?;
                 let rows = match (&jupiter, &quotes) {
                     (Some(jupiter), _) => jupiter::audit(jupiter, &snapshot, per_rule).await,
                     (None, Some(quotes)) => snapshot::audit(&snapshot, quotes),
@@ -156,7 +162,7 @@ async fn main() -> Result<()> {
             let token = std::env::var("SERVICE_TOKEN").ok();
             run::run(run::Config::from_env()?, http::App::new(source, token), &budget).await?;
         }
-        _ => bail!("usage: depthmarkd run | snapshot --rule <file> [--fixtures <dir>] [--json] | audit --rule <file>... (--quotes <file> | --jupiter) [--fixtures <dir>] [--universe N] [--audit-tokens N] [--pools] [--json]"),
+        _ => bail!("usage: depthmarkd run | snapshot --rule <file> [--fixtures <dir>] [--json] | audit --rule <file>... (--quotes <file> | --jupiter) [--fixtures <dir>] [--universe N] [--audit-tokens N] [--pools] [--control] [--json]"),
     }
     Ok(())
 }

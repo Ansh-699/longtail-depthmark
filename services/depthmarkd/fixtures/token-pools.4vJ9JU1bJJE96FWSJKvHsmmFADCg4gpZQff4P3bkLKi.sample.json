@@ -1,0 +1,74 @@
+{
+ "data": [
+  {
+   "id": "solana_82ZjtKS4W1tZWR1nN4vZG3GLPWsw3cQH7SKF4XfJheYX",
+   "type": "pool",
+   "attributes": {
+    "address": "82ZjtKS4W1tZWR1nN4vZG3GLPWsw3cQH7SKF4XfJheYX",
+    "name": "AAA / USD",
+    "base_token_price_usd": "0.82",
+    "quote_token_price_usd": "1.0",
+    "pool_created_at": "2026-05-23T12:00:00Z",
+    "reserve_in_usd": "4000000",
+    "volume_usd": {
+     "h24": "800000"
+    }
+   },
+   "relationships": {
+    "base_token": {
+     "data": {
+      "id": "solana_4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi",
+      "type": "token"
+     }
+    },
+    "quote_token": {
+     "data": {
+      "id": "solana_EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+      "type": "token"
+     }
+    },
+    "dex": {
+     "data": {
+      "id": "raydium",
+      "type": "dex"
+     }
+    }
+   }
+  },
+  {
+   "id": "solana_86V32cu56KBneWGHoNFUYv36dg68ig66fqyu7uhuSysE",
+   "type": "pool",
+   "attributes": {
+    "address": "86V32cu56KBneWGHoNFUYv36dg68ig66fqyu7uhuSysE",
+    "name": "AAA / USD",
+    "base_token_price_usd": "0.82",
+    "quote_token_price_usd": "1.0",
+    "pool_created_at": "2026-05-23T12:00:00Z",
+    "reserve_in_usd": "600000",
+    "volume_usd": {
+     "h24": "500000"
+    }
+   },
+   "relationships": {
+    "base_token": {
+     "data": {
+      "id": "solana_4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi",
+      "type": "token"
+     }
+    },
+    "quote_token": {
+     "data": {
+      "id": "solana_EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+      "type": "token"
+     }
+    },
+    "dex": {
+     "data": {
+      "id": "orca",
+      "type": "dex"
+     }
+    }
+   }
+  }
+ ]
+}

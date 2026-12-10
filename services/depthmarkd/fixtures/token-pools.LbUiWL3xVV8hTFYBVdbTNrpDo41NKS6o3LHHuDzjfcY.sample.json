@@ -1,0 +1,39 @@
+{
+ "data": [
+  {
+   "id": "solana_97GUB8tDxneBjs1uLr9Fv3cYJ4F9pdPQ3xyjzcNteyhq",
+   "type": "pool",
+   "attributes": {
+    "address": "97GUB8tDxneBjs1uLr9Fv3cYJ4F9pdPQ3xyjzcNteyhq",
+    "name": "EEE / USD",
+    "base_token_price_usd": "1.47",
+    "quote_token_price_usd": "1.0",
+    "pool_created_at": "2026-05-23T12:00:00Z",
+    "reserve_in_usd": "1200000",
+    "volume_usd": {
+     "h24": "40000"
+    }
+   },
+   "relationships": {
+    "base_token": {
+     "data": {
+      "id": "solana_LbUiWL3xVV8hTFYBVdbTNrpDo41NKS6o3LHHuDzjfcY",
+      "type": "token"
+     }
+    },
+    "quote_token": {
+     "data": {
+      "id": "solana_EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+      "type": "token"
+     }
+    },
+    "dex": {
+     "data": {
+      "id": "raydium",
+      "type": "dex"
+     }
+    }
+   }
+  }
+ ]
+}

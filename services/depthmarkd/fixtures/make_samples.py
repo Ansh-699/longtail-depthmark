@@ -81,8 +81,13 @@ TOKENS = [
 ]
 
 
+FEE = 0.0025
+
+
 def tape(token: str, quote: str, price: float, depth: float, sells: int):
-    """Buys restore the pool, then a sell: `sells` times."""
+    """Buys restore the pool, then a sell: `sells` times. Each trade executes
+    at the pool's average price with a 0.25% fee against the trader, as a
+    trade feed shows it."""
     x, y = depth / price, depth
     rows, time = [], NOW - 20 * 3_600
 
@@ -109,10 +114,10 @@ def tape(token: str, quote: str, price: float, depth: float, sells: int):
         for usd in (size * 0.98, size * 0.02):
             dx = x * usd / (y + usd)
             x, y = x - dx, y + usd
-            row("buy", usd, usd / dx)
+            row("buy", usd, usd / dx * (1 + FEE))
         dx = x * size / (y - size)
         x, y = x + dx, y - size
-        row("sell", size, size / dx)
+        row("sell", size, size / dx * (1 - FEE))
     rows.reverse()  # newest first, as the API answers
     return {"data": rows}
 
@@ -123,6 +128,7 @@ def write(name: str, value):
 
 def main():
     markets, coins, tokens, pools = [], [], [], []
+    by_token = {}
     for i, (symbol, name, cap, fdv, price, token_pools) in enumerate(TOKENS, start=1):
         coin_id = name.lower().replace(" ", "-")
         markets.append({
@@ -160,6 +166,12 @@ def main():
                     "dex": {"data": {"id": dex, "type": "dex"}},
                 },
             })
+            # The token's own list of pools carries no composition: that
+            # comes from pools/multi.
+            listed = json.loads(json.dumps(pools[-1]))
+            for key in ("base_token_liquidity_usd", "quote_token_liquidity_usd"):
+                del listed["attributes"][key]
+            by_token.setdefault(mint(i), []).append(listed)
             if depth is not None:
                 write(f"trades.{address}.sample.json", tape(mint(i), quote, price, depth, sells))
         # Thirty daily closes of each pool: a slow drift that differs by
@@ -180,6 +192,8 @@ def main():
     write("coins-list.sample.json", coins)
     write("tokens-multi.sample.json", {"data": tokens})
     write("pools-multi.sample.json", {"data": pools})
+    for token, listed in by_token.items():
+        write(f"token-pools.{token}.sample.json", {"data": listed})
 
     # Aggregator quotes in Jupiter's quote shape, for `depthmarkd audit`:
     # selling into the depth each token really trades like, at four sizes.

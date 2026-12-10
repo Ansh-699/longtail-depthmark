@@ -1,0 +1,74 @@
+{
+ "data": [
+  {
+   "id": "solana_9NwekLkGKyq6JE1w63Sw5YhbGh5xWt8gHbeNE8ZHeJzf",
+   "type": "pool",
+   "attributes": {
+    "address": "9NwekLkGKyq6JE1w63Sw5YhbGh5xWt8gHbeNE8ZHeJzf",
+    "name": "FFF / SOL",
+    "base_token_price_usd": "0.0003",
+    "quote_token_price_usd": "61.64",
+    "pool_created_at": "2026-05-23T12:00:00Z",
+    "reserve_in_usd": "1100000",
+    "volume_usd": {
+     "h24": "70000"
+    }
+   },
+   "relationships": {
+    "base_token": {
+     "data": {
+      "id": "solana_QWmroo4YnnMqYW3cnxWkFdaTxGD3P7vMSzwMHGbUzwF",
+      "type": "token"
+     }
+    },
+    "quote_token": {
+     "data": {
+      "id": "solana_So11111111111111111111111111111111111111112",
+      "type": "token"
+     }
+    },
+    "dex": {
+     "data": {
+      "id": "pumpswap",
+      "type": "dex"
+     }
+    }
+   }
+  },
+  {
+   "id": "solana_9SrwteDGvH8KSKGSXLmrNRUMWrJABwpVr1K2HWbtPeKN",
+   "type": "pool",
+   "attributes": {
+    "address": "9SrwteDGvH8KSKGSXLmrNRUMWrJABwpVr1K2HWbtPeKN",
+    "name": "FFF / USD",
+    "base_token_price_usd": "0.0003",
+    "quote_token_price_usd": "1.0",
+    "pool_created_at": "2026-12-09T02:00:00Z",
+    "reserve_in_usd": "800000",
+    "volume_usd": {
+     "h24": "150000"
+    }
+   },
+   "relationships": {
+    "base_token": {
+     "data": {
+      "id": "solana_QWmroo4YnnMqYW3cnxWkFdaTxGD3P7vMSzwMHGbUzwF",
+      "type": "token"
+     }
+    },
+    "quote_token": {
+     "data": {
+      "id": "solana_EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+      "type": "token"
+     }
+    },
+    "dex": {
+     "data": {
+      "id": "raydium",
+      "type": "dex"
+     }
+    }
+   }
+  }
+ ]
+}
