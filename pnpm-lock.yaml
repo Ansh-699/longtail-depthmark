@@ -10,19 +10,19 @@ importers:
     dependencies:
       '@privy-io/react-auth':
         specifier: 3.42.0
-        version: 3.42.0(@solana-program/memo@0.10.0(@solana/kit@5.5.1(bufferutil@4.2.0)(typescript@5.8.3)(utf-8-validate@5.0.10)))(@solana-program/system@0.10.0(@solana/kit@5.5.1(bufferutil@4.2.0)(typescript@5.8.3)(utf-8-validate@5.0.10)))(@solana-program/token@0.9.0(@solana/kit@5.5.1(bufferutil@4.2.0)(typescript@5.8.3)(utf-8-validate@5.0.10)))(@solana/kit@5.5.1(bufferutil@4.2.0)(typescript@5.8.3)(utf-8-validate@5.0.10))(@solana/sysvars@8.6.0(typescript@5.8.3))(@stripe/stripe-js@1.54.2)(@tanstack/query-core@5.108.7)(@tanstack/react-query@5.108.7(@types/react@19.2.7)(react@19.3.0))(@types/react@19.2.7)(bufferutil@4.2.0)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(typescript@5.8.3)(use-sync-external-store@1.4.0(react@19.3.0))(utf-8-validate@5.0.10)(zod@4.6.7)
+        version: 3.42.0(@solana-program/memo@0.16.0(@solana/kit@8.6.0(bufferutil@4.2.0)(typescript@5.8.3)(utf-8-validate@5.0.10)))(@solana-program/system@0.16.0(@solana/kit@8.6.0(bufferutil@4.2.0)(typescript@5.8.3)(utf-8-validate@5.0.10)))(@solana-program/token@0.18.0(@solana/kit@8.6.0(bufferutil@4.2.0)(typescript@5.8.3)(utf-8-validate@5.0.10)))(@solana/kit@8.6.0(bufferutil@4.2.0)(typescript@5.8.3)(utf-8-validate@5.0.10))(@solana/sysvars@8.6.0(typescript@5.8.3))(@stripe/stripe-js@1.54.2)(@tanstack/query-core@5.108.7)(@tanstack/react-query@5.108.7(@types/react@19.2.7)(react@19.3.0))(@types/react@19.2.7)(bufferutil@4.2.0)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(typescript@5.8.3)(use-sync-external-store@1.4.0(react@19.3.0))(utf-8-validate@5.0.10)(zod@4.6.7)
       '@solana-program/memo':
-        specifier: 0.10.0
-        version: 0.10.0(@solana/kit@5.5.1(bufferutil@4.2.0)(typescript@5.8.3)(utf-8-validate@5.0.10))
+        specifier: 0.16.0
+        version: 0.16.0(@solana/kit@8.6.0(bufferutil@4.2.0)(typescript@5.8.3)(utf-8-validate@5.0.10))
       '@solana-program/system':
-        specifier: 0.10.0
-        version: 0.10.0(@solana/kit@5.5.1(bufferutil@4.2.0)(typescript@5.8.3)(utf-8-validate@5.0.10))
+        specifier: 0.16.0
+        version: 0.16.0(@solana/kit@8.6.0(bufferutil@4.2.0)(typescript@5.8.3)(utf-8-validate@5.0.10))
       '@solana-program/token':
-        specifier: 0.9.0
-        version: 0.9.0(@solana/kit@5.5.1(bufferutil@4.2.0)(typescript@5.8.3)(utf-8-validate@5.0.10))
+        specifier: 0.18.0
+        version: 0.18.0(@solana/kit@8.6.0(bufferutil@4.2.0)(typescript@5.8.3)(utf-8-validate@5.0.10))
       '@solana/kit':
-        specifier: 5.5.1
-        version: 5.5.1(bufferutil@4.2.0)(typescript@5.8.3)(utf-8-validate@5.0.10)
+        specifier: 8.6.0
+        version: 8.6.0(bufferutil@4.2.0)(typescript@5.8.3)(utf-8-validate@5.0.10)
       next:
         specifier: 16.3.5
         version: 16.3.5(@types/node@24.10.1)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)
@@ -34,7 +34,7 @@ importers:
         version: 19.3.0(react@19.3.0)
       rollup-kit-web:
         specifier: file:../rollup-kit
-        version: file:../rollup-kit(@solana/kit@5.5.1(bufferutil@4.2.0)(typescript@5.8.3)(utf-8-validate@5.0.10))
+        version: file:../rollup-kit(@solana/kit@8.6.0(bufferutil@4.2.0)(typescript@5.8.3)(utf-8-validate@5.0.10))
     devDependencies:
       '@types/node':
         specifier: 24.10.1
@@ -908,15 +908,10 @@ packages:
     peerDependencies:
       '@solana/kit': ^5.0
 
-  '@solana-program/memo@0.10.0':
-    resolution: {integrity: sha512-1FvQFenL3lzl5SpxhWV4QJCOLU/nvAOXGXjKjS7dprvG+0u971xoanApN7bM/a4NFZolp6S+lP2xVl6vTVIxbg==}
+  '@solana-program/memo@0.16.0':
+    resolution: {integrity: sha512-6lFy3qfJ/kWfvnc3rI5goHDLdQdWp1BSdK3Dyi00RnEqvkGGtxr2fHYqU70wwdU6EhMjViFwh5YNqHIFmKD/3w==}
     peerDependencies:
-      '@solana/kit': ^5.0
-
-  '@solana-program/system@0.10.0':
-    resolution: {integrity: sha512-Go+LOEZmqmNlfr+Gjy5ZWAdY5HbYzk2RBewD9QinEU/bBSzpFfzqDRT55JjFRBGJUvMgf3C2vfXEGT4i8DSI4g==}
-    peerDependencies:
-      '@solana/kit': ^5.0
+      '@solana/kit': ^8.5.0
 
   '@solana-program/system@0.14.1':
     resolution: {integrity: sha512-K6ZiIrAKoJAfcwfUdsoFvfSAxeRJaRrV7BPFTJvUVRS4m3zszN+nLcdaNMMe2F1/zTriZqC+xh+Kgw6ziGUqpQ==}
@@ -938,6 +933,11 @@ packages:
     resolution: {integrity: sha512-X9dsvbh+VDq4SuCfvxn95P1DCvtBYHJOBiVmgBJMfW8l/lp8uSwEhy9IurpcdltnGi5kNIkCm4sk4YOXKAMiCw==}
     peerDependencies:
       '@solana/kit': ^8.0.0
+
+  '@solana-program/token@0.18.0':
+    resolution: {integrity: sha512-YNN13I4BxBnGPGk0NzP/LLQMCmJVdunbtgqjl7/Gfp1fDXQrKXh9df8xu+2ayNdvjGJYC4c9D5vZpVetHdyJaQ==}
+    peerDependencies:
+      '@solana/kit': ^8.5.0
 
   '@solana-program/token@0.9.0':
     resolution: {integrity: sha512-vnZxndd4ED4Fc56sw93cWZ2djEeeOFxtaPS8SPf5+a+JZjKA/EnKqzbE1y04FuMhIVrLERQ8uR8H2h72eZzlsA==}
@@ -3050,7 +3050,7 @@ packages:
     resolution: {directory: ../rollup-kit, type: directory}
     engines: {node: '>=24.10.0'}
     peerDependencies:
-      '@solana/kit': ^5.5.1
+      '@solana/kit': ^5.5.1 || ^8.6.0
 
   safe-buffer@5.1.2:
     resolution: {integrity: sha512-Gd2UZBJDkXlY7GbJxfsE8/nvKkUEU1G38c1siN6QP6a9PT9MmHB8GnpscSmMJSoF8LOIrt8ud/wPtojys4G6+g==}
@@ -4404,7 +4404,7 @@ snapshots:
 
   '@privy-io/popup@0.0.5': {}
 
-  '@privy-io/react-auth@3.42.0(@solana-program/memo@0.10.0(@solana/kit@5.5.1(bufferutil@4.2.0)(typescript@5.8.3)(utf-8-validate@5.0.10)))(@solana-program/system@0.10.0(@solana/kit@5.5.1(bufferutil@4.2.0)(typescript@5.8.3)(utf-8-validate@5.0.10)))(@solana-program/token@0.9.0(@solana/kit@5.5.1(bufferutil@4.2.0)(typescript@5.8.3)(utf-8-validate@5.0.10)))(@solana/kit@5.5.1(bufferutil@4.2.0)(typescript@5.8.3)(utf-8-validate@5.0.10))(@solana/sysvars@8.6.0(typescript@5.8.3))(@stripe/stripe-js@1.54.2)(@tanstack/query-core@5.108.7)(@tanstack/react-query@5.108.7(@types/react@19.2.7)(react@19.3.0))(@types/react@19.2.7)(bufferutil@4.2.0)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(typescript@5.8.3)(use-sync-external-store@1.4.0(react@19.3.0))(utf-8-validate@5.0.10)(zod@4.6.7)':
+  '@privy-io/react-auth@3.42.0(@solana-program/memo@0.16.0(@solana/kit@8.6.0(bufferutil@4.2.0)(typescript@5.8.3)(utf-8-validate@5.0.10)))(@solana-program/system@0.16.0(@solana/kit@8.6.0(bufferutil@4.2.0)(typescript@5.8.3)(utf-8-validate@5.0.10)))(@solana-program/token@0.18.0(@solana/kit@8.6.0(bufferutil@4.2.0)(typescript@5.8.3)(utf-8-validate@5.0.10)))(@solana/kit@8.6.0(bufferutil@4.2.0)(typescript@5.8.3)(utf-8-validate@5.0.10))(@solana/sysvars@8.6.0(typescript@5.8.3))(@stripe/stripe-js@1.54.2)(@tanstack/query-core@5.108.7)(@tanstack/react-query@5.108.7(@types/react@19.2.7)(react@19.3.0))(@types/react@19.2.7)(bufferutil@4.2.0)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(typescript@5.8.3)(use-sync-external-store@1.4.0(react@19.3.0))(utf-8-validate@5.0.10)(zod@4.6.7)':
     dependencies:
       '@base-org/account': 1.1.1(@types/react@19.2.7)(bufferutil@4.2.0)(react@19.3.0)(typescript@5.8.3)(use-sync-external-store@1.4.0(react@19.3.0))(utf-8-validate@5.0.10)(zod@4.6.7)
       '@base-ui/react': 1.9.0(@types/react@19.2.7)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)
@@ -4451,10 +4451,10 @@ snapshots:
       x402: 0.7.3(@solana/sysvars@8.6.0(typescript@5.8.3))(@tanstack/query-core@5.108.7)(@tanstack/react-query@5.108.7(@types/react@19.2.7)(react@19.3.0))(@types/react@19.2.7)(bufferutil@4.2.0)(react@19.3.0)(typescript@5.8.3)(utf-8-validate@5.0.10)
       zustand: 5.1.0(@types/react@19.2.7)(react@19.3.0)(use-sync-external-store@1.4.0(react@19.3.0))
     optionalDependencies:
-      '@solana-program/memo': 0.10.0(@solana/kit@5.5.1(bufferutil@4.2.0)(typescript@5.8.3)(utf-8-validate@5.0.10))
-      '@solana-program/system': 0.10.0(@solana/kit@5.5.1(bufferutil@4.2.0)(typescript@5.8.3)(utf-8-validate@5.0.10))
-      '@solana-program/token': 0.9.0(@solana/kit@5.5.1(bufferutil@4.2.0)(typescript@5.8.3)(utf-8-validate@5.0.10))
-      '@solana/kit': 5.5.1(bufferutil@4.2.0)(typescript@5.8.3)(utf-8-validate@5.0.10)
+      '@solana-program/memo': 0.16.0(@solana/kit@8.6.0(bufferutil@4.2.0)(typescript@5.8.3)(utf-8-validate@5.0.10))
+      '@solana-program/system': 0.16.0(@solana/kit@8.6.0(bufferutil@4.2.0)(typescript@5.8.3)(utf-8-validate@5.0.10))
+      '@solana-program/token': 0.18.0(@solana/kit@8.6.0(bufferutil@4.2.0)(typescript@5.8.3)(utf-8-validate@5.0.10))
+      '@solana/kit': 8.6.0(bufferutil@4.2.0)(typescript@5.8.3)(utf-8-validate@5.0.10)
     transitivePeerDependencies:
       - '@azure/app-configuration'
       - '@azure/cosmos'
@@ -5179,13 +5179,9 @@ snapshots:
     dependencies:
       '@solana/kit': 5.5.1(bufferutil@4.2.0)(typescript@5.8.3)(utf-8-validate@5.0.10)
 
-  '@solana-program/memo@0.10.0(@solana/kit@5.5.1(bufferutil@4.2.0)(typescript@5.8.3)(utf-8-validate@5.0.10))':
+  '@solana-program/memo@0.16.0(@solana/kit@8.6.0(bufferutil@4.2.0)(typescript@5.8.3)(utf-8-validate@5.0.10))':
     dependencies:
-      '@solana/kit': 5.5.1(bufferutil@4.2.0)(typescript@5.8.3)(utf-8-validate@5.0.10)
-
-  '@solana-program/system@0.10.0(@solana/kit@5.5.1(bufferutil@4.2.0)(typescript@5.8.3)(utf-8-validate@5.0.10))':
-    dependencies:
-      '@solana/kit': 5.5.1(bufferutil@4.2.0)(typescript@5.8.3)(utf-8-validate@5.0.10)
+      '@solana/kit': 8.6.0(bufferutil@4.2.0)(typescript@5.8.3)(utf-8-validate@5.0.10)
 
   '@solana-program/system@0.14.1(@solana/kit@8.6.0(bufferutil@4.2.0)(typescript@5.8.3)(utf-8-validate@5.0.10))':
     dependencies:
@@ -5203,6 +5199,11 @@ snapshots:
   '@solana-program/token@0.16.1(@solana/kit@8.6.0(bufferutil@4.2.0)(typescript@5.8.3)(utf-8-validate@5.0.10))':
     dependencies:
       '@solana-program/system': 0.14.1(@solana/kit@8.6.0(bufferutil@4.2.0)(typescript@5.8.3)(utf-8-validate@5.0.10))
+      '@solana/kit': 8.6.0(bufferutil@4.2.0)(typescript@5.8.3)(utf-8-validate@5.0.10)
+
+  '@solana-program/token@0.18.0(@solana/kit@8.6.0(bufferutil@4.2.0)(typescript@5.8.3)(utf-8-validate@5.0.10))':
+    dependencies:
+      '@solana-program/system': 0.16.0(@solana/kit@8.6.0(bufferutil@4.2.0)(typescript@5.8.3)(utf-8-validate@5.0.10))
       '@solana/kit': 8.6.0(bufferutil@4.2.0)(typescript@5.8.3)(utf-8-validate@5.0.10)
 
   '@solana-program/token@0.9.0(@solana/kit@5.5.1(bufferutil@4.2.0)(typescript@5.8.3)(utf-8-validate@5.0.10))':
@@ -8382,9 +8383,9 @@ snapshots:
       '@rolldown/binding-win32-arm64-msvc': 1.4.0
       '@rolldown/binding-win32-x64-msvc': 1.4.0
 
-  rollup-kit-web@file:../rollup-kit(@solana/kit@5.5.1(bufferutil@4.2.0)(typescript@5.8.3)(utf-8-validate@5.0.10)):
+  rollup-kit-web@file:../rollup-kit(@solana/kit@8.6.0(bufferutil@4.2.0)(typescript@5.8.3)(utf-8-validate@5.0.10)):
     dependencies:
-      '@solana/kit': 5.5.1(bufferutil@4.2.0)(typescript@5.8.3)(utf-8-validate@5.0.10)
+      '@solana/kit': 8.6.0(bufferutil@4.2.0)(typescript@5.8.3)(utf-8-validate@5.0.10)
 
   safe-buffer@5.1.2: {}
 
