@@ -25,11 +25,11 @@
 //!    cannot be measured is not counted.
 //!
 //! **Version 4** (11 Dec 2026): a concentrated pool whose liquidity can be
-//! read from chain (Orca Whirlpools and Raydium CLMM, in `depthmarkd`'s
-//! `onchain`) is worth what that liquidity pays a seller, walked tick by
-//! tick from the current price down to the impact ([`Pool::walked_depth_usd`],
-//! [`Measure::Chain`]). Its trades are needed only where the chain cannot be
-//! read; there the regression stands.
+//! read from chain (Orca Whirlpools and Raydium CLMM, walked tick by tick,
+//! and Meteora DLMM pairs, bin by bin, in `depthmarkd`'s `onchain`) is worth
+//! what that liquidity pays a seller from the current price down to the
+//! impact ([`Pool::walked_depth_usd`], [`Measure::Chain`]). Its trades are
+//! needed only where the chain cannot be read; there the regression stands.
 //!
 //! The first measurement ([`Measure::Median`], round 1) took each sell
 //! against the execution price of the trade before it. After a buy that

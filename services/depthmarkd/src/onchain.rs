@@ -1,6 +1,6 @@
 //! Concentrated pools read from chain: what a pool's own liquidity pays a
 //! seller before its spot price has fallen by the index's impact, walked
-//! tick by tick from the current price.
+//! tick by tick (or bin by bin) from the current price.
 //!
 //! Orca Whirlpools and Raydium CLMM both follow Uniswap v3. Between two
 //! initialized ticks a pool holds liquidity `L`; moving the square root of
@@ -35,6 +35,27 @@
 //! (Raydium). An array that does not exist holds no initialized tick.
 //! The dynamic Whirlpool array was not among the accounts checked; one is
 //! decoded only when its bitmap and its length agree with its tags.
+//!
+//! Meteora DLMM keeps its liquidity in bins of one price each,
+//! `(1 + bin_step / 10^4)^id` atoms of token Y per atom of token X. The
+//! active bin holds both tokens, the bins below it only Y and those above
+//! only X. A sale of X takes the Y of the active bin, then of each bin below
+//! it at that bin's price; a sale of Y takes X from the active bin upwards.
+//! So what a sale pays before the token's price has fallen by `impact` is
+//! all of the other token in the active bin and in every bin whose price is
+//! within the impact of it. Layouts, read off two mainnet SOL/USDC pairs (bin
+//! steps 4 and 10) and their active bin arrays on 11 Dec 2026: the mints
+//! agreed, each array named its pair and index, and every bin's stored
+//! price was `(1 + bin_step / 10^4)^id` to 1e-12:
+//!
+//! | Account | Bytes | Fields used (offset) |
+//! | --- | --- | --- |
+//! | LbPair | 904 | active_id i32 (76), bin_step u16 (80), token_x_mint (88), token_y_mint (120) |
+//! | BinArray | 10,136 | index i64 (8), lb_pair (24), 70 bins of 144 bytes from 56: amount_x u64, amount_y u64, price Q64.64 u128 |
+//!
+//! Bin arrays are PDAs of `["bin_array", pair, index]` (little-endian
+//! `i64`) under the DLMM program, array `i` holding bins `70 i` to
+//! `70 i + 69`. An array that does not exist holds no liquidity.
 
 use std::{collections::HashMap, time::Duration};
 
@@ -50,6 +71,7 @@ use crate::source::Source;
 
 pub const WHIRLPOOL_PROGRAM: &str = "whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc";
 pub const RAYDIUM_CLMM_PROGRAM: &str = "CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK";
+pub const DLMM_PROGRAM: &str = "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo";
 
 // Anchor's account discriminators: sha256("account:<Name>")[..8].
 const WHIRLPOOL: [u8; 8] = [0x3f, 0x95, 0xd1, 0x0c, 0xe1, 0x80, 0x63, 0x09];
@@ -57,6 +79,10 @@ const TICK_ARRAY: [u8; 8] = [0x45, 0x61, 0xbd, 0xbe, 0x6e, 0x07, 0x42, 0xbb];
 const DYNAMIC_TICK_ARRAY: [u8; 8] = [0x11, 0xd8, 0xf6, 0x8e, 0xe1, 0xc7, 0xda, 0x38];
 const POOL_STATE: [u8; 8] = [0xf7, 0xed, 0xe3, 0xf5, 0xd7, 0xc3, 0xde, 0x46];
 const TICK_ARRAY_STATE: [u8; 8] = [0xc0, 0x9b, 0x55, 0xcd, 0x31, 0xf9, 0x81, 0x2a];
+const LB_PAIR: [u8; 8] = [0x21, 0x0b, 0x31, 0x62, 0xb5, 0x65, 0xb1, 0x0d];
+const BIN_ARRAY: [u8; 8] = [0x5c, 0x8e, 0x5c, 0xdc, 0x05, 0x94, 0x46, 0xb5];
+/// Bins in a Meteora bin array.
+const BINS_PER_ARRAY: i32 = 70;
 
 /// An account as the chain returns it.
 #[derive(Clone, Debug, PartialEq)]
@@ -152,8 +178,14 @@ fn i32_at(data: &[u8], at: usize) -> i32 {
 fn u16_at(data: &[u8], at: usize) -> u16 {
     u16::from_le_bytes(data[at..at + 2].try_into().expect("2 bytes"))
 }
+fn u64_at(data: &[u8], at: usize) -> u64 {
+    u64::from_le_bytes(data[at..at + 8].try_into().expect("8 bytes"))
+}
 fn u128_at(data: &[u8], at: usize) -> u128 {
     u128::from_le_bytes(data[at..at + 16].try_into().expect("16 bytes"))
+}
+fn i64_at(data: &[u8], at: usize) -> i64 {
+    i64::from_le_bytes(data[at..at + 8].try_into().expect("8 bytes"))
 }
 fn i128_at(data: &[u8], at: usize) -> i128 {
     i128::from_le_bytes(data[at..at + 16].try_into().expect("16 bytes"))
@@ -369,6 +401,108 @@ pub fn walk(pool: &Clmm, ticks: &[(i32, i128)], token_is_0: bool, impact_bps: u1
     Some(Walk { atoms, crossed })
 }
 
+/// A Meteora DLMM pair: what the bin walk needs from its account.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Dlmm {
+    pub mint_x: Pubkey,
+    pub mint_y: Pubkey,
+    pub bin_step: u16,
+    pub active_id: i32,
+}
+
+/// A Meteora DLMM pair; `None` for any other account.
+pub fn decode_pair(account: &Account) -> Option<Dlmm> {
+    let d = &account.data;
+    if b58(&account.owner) != DLMM_PROGRAM || d.len() != 904 || d[..8] != LB_PAIR {
+        return None;
+    }
+    let pair = Dlmm {
+        active_id: i32_at(d, 76),
+        bin_step: u16_at(d, 80),
+        mint_x: key_at(d, 88),
+        mint_y: key_at(d, 120),
+    };
+    (pair.bin_step > 0).then_some(pair)
+}
+
+/// The bins a sale of token X (`sells_x`) or token Y empties before the
+/// token's price has fallen by `impact_bps`: the active bin and every bin
+/// whose price is within the impact of it, below it for X, above for Y.
+pub fn bin_range(pair: &Dlmm, sells_x: bool, impact_bps: u16) -> (i32, i32) {
+    let keep = 1.0 - f64::from(impact_bps.min(9_999)) / 10_000.0;
+    let step = 1.0 + f64::from(pair.bin_step) / 10_000.0;
+    let n = (-keep.ln() / step.ln()).floor() as i32;
+    if sells_x {
+        (pair.active_id.saturating_sub(n), pair.active_id)
+    } else {
+        (pair.active_id, pair.active_id.saturating_add(n))
+    }
+}
+
+/// The indices of the bin arrays that hold bins `lo..=hi`.
+pub fn bin_arrays(lo: i32, hi: i32) -> Vec<i64> {
+    (i64::from(lo.div_euclid(BINS_PER_ARRAY))..=i64::from(hi.div_euclid(BINS_PER_ARRAY))).collect()
+}
+
+/// The bin array of the pair at `address` with index `index`.
+pub fn bin_array_address(address: &Pubkey, index: i64) -> Pubkey {
+    let program = pubkey(DLMM_PROGRAM).expect("the DLMM program id");
+    find_program_address(&[b"bin_array", address, &index.to_le_bytes()], &program)
+}
+
+/// The bins of the array of `pair` (at `address`) with index `index`, as
+/// `(id, amount_x, amount_y)`. `None` when `account` is not that array, or
+/// a bin's stored price is not `(1 + bin_step / 10^4)^id` (a misread). A
+/// bin never used stores no price.
+pub fn decode_bins(
+    address: &Pubkey,
+    pair: &Dlmm,
+    index: i64,
+    account: &Account,
+) -> Option<Vec<(i32, u64, u64)>> {
+    let d = &account.data;
+    if b58(&account.owner) != DLMM_PROGRAM
+        || d.len() != 10_136
+        || d[..8] != BIN_ARRAY
+        || i64_at(d, 8) != index
+        || key_at(d, 24) != *address
+    {
+        return None;
+    }
+    let step = 1.0 + f64::from(pair.bin_step) / 10_000.0;
+    let mut bins = vec![];
+    for k in 0..BINS_PER_ARRAY {
+        let at = 56 + k as usize * 144;
+        let id = i32::try_from(index * i64::from(BINS_PER_ARRAY) + i64::from(k)).ok()?;
+        let price = u128_at(d, at + 16) as f64 / 2f64.powi(64);
+        let expected = step.powi(id);
+        // The program's fixed point agrees to about 1e-12; the slack is
+        // for prices too small for Q64.64 to hold to that.
+        if price > 0.0 && (price - expected).abs() > expected * 1e-6 + 1e-15 {
+            return None;
+        }
+        bins.push((id, u64_at(d, at), u64_at(d, at + 8)));
+    }
+    Some(bins)
+}
+
+/// What selling token X (`sells_x`) or token Y pays out of `bins` before
+/// its price has fallen by `impact_bps`: all of the other token in the bins
+/// of [`bin_range`]. `crossed` counts the bins past the active one that
+/// paid.
+pub fn walk_bins(pair: &Dlmm, bins: &[(i32, u64, u64)], sells_x: bool, impact_bps: u16) -> Walk {
+    let (lo, hi) = bin_range(pair, sells_x, impact_bps);
+    let (mut atoms, mut crossed) = (0.0, 0);
+    for &(id, x, y) in bins {
+        let paid = if sells_x { y } else { x };
+        if (lo..=hi).contains(&id) && paid > 0 {
+            atoms += paid as f64;
+            crossed += usize::from(id != pair.active_id);
+        }
+    }
+    Walk { atoms, crossed }
+}
+
 /// Decimals of the quote tokens a pool may be priced in.
 pub fn quote_decimals(mint: &str) -> Option<i32> {
     use indexmath::depth::{USDC, USDT, WSOL};
@@ -390,15 +524,21 @@ pub struct Want {
 /// A pool's walk, in whole quote tokens.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Walked {
-    pub kind: Kind,
     pub quote: f64,
     pub crossed: usize,
 }
 
+/// A pool [`read`] can walk: the ticks of a Whirlpool or a Raydium CLMM
+/// pool, or the bins of a Meteora DLMM pair.
+enum Book {
+    Ticks(Clmm),
+    Bins(Dlmm),
+}
+
 /// Every pool of `wants` the chain answers for, walked to `impact_bps`:
-/// two batched reads, the pools and then the tick arrays their walks can
-/// touch. A pool of another program, of other mints or with an array that
-/// does not decode is left out (its depth is read some other way).
+/// two batched reads, the pools and then the tick or bin arrays their walks
+/// can touch. A pool of another program, of other mints or with an array
+/// that does not decode is left out (its depth is read some other way).
 pub async fn read(
     source: &Source,
     wants: &[Want],
@@ -412,41 +552,82 @@ pub async fn read(
     let mut plans = vec![];
     let mut arrays: Vec<Pubkey> = vec![];
     for ((want, key), account) in wants.iter().zip(&keys).zip(accounts) {
-        let Some(pool) = account.as_ref().and_then(decode_pool) else {
+        let Some(account) = account else {
             continue;
         };
+        let book = match (decode_pool(&account), decode_pair(&account)) {
+            (Some(pool), _) => Book::Ticks(pool),
+            (None, Some(pair)) => Book::Bins(pair),
+            (None, None) => continue,
+        };
+        let (first_mint, second_mint) = match &book {
+            Book::Ticks(pool) => (pool.mint0, pool.mint1),
+            Book::Bins(pair) => (pair.mint_x, pair.mint_y),
+        };
         let (mint, quote) = (pubkey(&want.mint)?, pubkey(&want.quote_mint)?);
-        let token_is_0 = match (pool.mint0 == mint, pool.mint1 == mint) {
-            (true, false) if pool.mint1 == quote => true,
-            (false, true) if pool.mint0 == quote => false,
+        let sells_first = match (first_mint == mint, second_mint == mint) {
+            (true, false) if second_mint == quote => true,
+            (false, true) if first_mint == quote => false,
             _ => continue,
         };
         let Some(decimals) = quote_decimals(&want.quote_mint) else {
             continue;
         };
-        let (lo, hi) = tick_range(&pool, token_is_0, impact_bps);
-        let starts = array_starts(&pool, lo, hi);
+        // The arrays the sale can reach: tick arrays by their first tick,
+        // bin arrays by their index.
+        let starts: Vec<i64> = match &book {
+            Book::Ticks(pool) => {
+                let (lo, hi) = tick_range(pool, sells_first, impact_bps);
+                array_starts(pool, lo, hi)
+                    .into_iter()
+                    .map(i64::from)
+                    .collect()
+            }
+            Book::Bins(pair) => {
+                let (lo, hi) = bin_range(pair, sells_first, impact_bps);
+                bin_arrays(lo, hi)
+            }
+        };
         let first = arrays.len();
-        arrays.extend(starts.iter().map(|start| array_address(key, &pool, *start)));
-        plans.push((want, *key, pool, token_is_0, decimals, starts, first));
+        arrays.extend(starts.iter().map(|start| match &book {
+            Book::Ticks(pool) => array_address(key, pool, *start as i32),
+            Book::Bins(_) => bin_array_address(key, *start),
+        }));
+        plans.push((want, *key, book, sells_first, decimals, starts, first));
     }
     let found = source.accounts(&arrays).await?;
     let mut out = HashMap::new();
-    'pools: for (want, key, pool, token_is_0, decimals, starts, first) in plans {
-        let mut ticks = vec![];
-        for (i, start) in starts.iter().enumerate() {
-            if let Some(account) = &found[first + i] {
-                match decode_ticks(&key, &pool, *start, account) {
-                    Some(more) => ticks.extend(more),
-                    None => continue 'pools,
+    'pools: for (want, key, book, sells_first, decimals, starts, first) in plans {
+        let present = starts
+            .iter()
+            .zip(&found[first..first + starts.len()])
+            .filter_map(|(start, account)| Some((*start, account.as_ref()?)));
+        let walked = match &book {
+            Book::Ticks(pool) => {
+                let mut ticks = vec![];
+                for (start, account) in present {
+                    match decode_ticks(&key, pool, start as i32, account) {
+                        Some(more) => ticks.extend(more),
+                        None => continue 'pools,
+                    }
                 }
+                walk(pool, &ticks, sells_first, impact_bps)
             }
-        }
-        if let Some(walk) = walk(&pool, &ticks, token_is_0, impact_bps) {
+            Book::Bins(pair) => {
+                let mut bins = vec![];
+                for (index, account) in present {
+                    match decode_bins(&key, pair, index, account) {
+                        Some(more) => bins.extend(more),
+                        None => continue 'pools,
+                    }
+                }
+                Some(walk_bins(pair, &bins, sells_first, impact_bps))
+            }
+        };
+        if let Some(walk) = walked {
             out.insert(
                 want.pool.clone(),
                 Walked {
-                    kind: pool.kind,
                     quote: walk.atoms / 10f64.powi(decimals),
                     crossed: walk.crossed,
                 },
@@ -551,6 +732,57 @@ pub mod tests {
             owner: key(RAYDIUM_CLMM_PROGRAM),
             data: d,
         }
+    }
+
+    /// A Meteora DLMM pair with these fields at their real offsets; every
+    /// other byte invented.
+    pub fn lb_pair(bin_step: u16, active_id: i32, x: &str, y: &str) -> Account {
+        let mut d = vec![0x5a; 904];
+        d[..8].copy_from_slice(&LB_PAIR);
+        d[76..80].copy_from_slice(&active_id.to_le_bytes());
+        d[80..82].copy_from_slice(&bin_step.to_le_bytes());
+        d[88..120].copy_from_slice(&key(x));
+        d[120..152].copy_from_slice(&key(y));
+        Account {
+            owner: key(DLMM_PROGRAM),
+            data: d,
+        }
+    }
+
+    /// The bin array of `pair` with index `index`, with `(id, amount_x,
+    /// amount_y)` set and each of those bins' price stored as the program
+    /// stores it; the other fields of a bin invented.
+    pub fn bin_array(pair: &str, bin_step: u16, index: i64, set: &[(i32, u64, u64)]) -> Account {
+        let mut d = vec![0; 10_136];
+        d[..8].copy_from_slice(&BIN_ARRAY);
+        d[8..16].copy_from_slice(&index.to_le_bytes());
+        d[16] = 2;
+        d[24..56].copy_from_slice(&key(pair));
+        for &(id, x, y) in set {
+            let k = usize::try_from(i64::from(id) - index * 70).unwrap();
+            assert!(k < 70, "bin {id} is not in array {index}");
+            let at = 56 + k * 144;
+            d[at..at + 8].copy_from_slice(&x.to_le_bytes());
+            d[at + 8..at + 16].copy_from_slice(&y.to_le_bytes());
+            let price = (1.0 + f64::from(bin_step) / 1e4).powi(id) * Q64;
+            d[at + 16..at + 32].copy_from_slice(&(price as u128).to_le_bytes());
+            d[at + 32..at + 144].fill(0x33);
+        }
+        Account {
+            owner: key(DLMM_PROGRAM),
+            data: d,
+        }
+    }
+
+    /// Writes `account` at `address` into a fixture directory.
+    fn write_account(dir: &std::path::Path, address: &str, account: &Account) {
+        let json =
+            serde_json::json!({"owner": b58(&account.owner), "data": B64.encode(&account.data)});
+        std::fs::write(
+            dir.join(format!("account.{address}.json")),
+            json.to_string(),
+        )
+        .unwrap();
     }
 
     const POOL: &str = "Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE";
@@ -804,10 +1036,7 @@ pub mod tests {
         let walked = read(&source, &[want(TOKEN, WSOL)], 200).await.unwrap();
         let sol = 1e12 * impact_fraction(200) / 1e9;
         assert!(close(walked[POOL].quote, sol, 1e-9));
-        assert_eq!(
-            (walked[POOL].kind, walked[POOL].crossed),
-            (Kind::RaydiumClmm, 0)
-        );
+        assert_eq!(walked[POOL].crossed, 0);
         // Priced in USDC by the caller, or for another token: not this pool.
         for wrong in [want(TOKEN, USDC), want(USDC, WSOL), want(WSOL, TOKEN)] {
             assert!(
@@ -860,6 +1089,216 @@ pub mod tests {
                 "{:?}: {} initialized ticks in range, {} crossed",
                 pool.kind,
                 ticks.len(),
+                sold.crossed
+            );
+            assert!(sold.atoms > 0.0);
+        }
+    }
+
+    #[test]
+    fn the_real_dlmm_layouts_decode() {
+        let pair = decode_pair(&lb_pair(25, -7_145, WSOL, USDC)).unwrap();
+        assert_eq!(
+            pair,
+            Dlmm {
+                mint_x: key(WSOL),
+                mint_y: key(USDC),
+                bin_step: 25,
+                active_id: -7_145
+            }
+        );
+        // Another program, a short account, another type, no bin step: not
+        // a pair. Nor is a pool of the tick programs, nor a pair a pool.
+        let mut other = lb_pair(25, 0, WSOL, USDC);
+        other.owner = key(WHIRLPOOL_PROGRAM);
+        assert_eq!(decode_pair(&other), None);
+        let mut other = lb_pair(25, 0, WSOL, USDC);
+        other.data.pop();
+        assert_eq!(decode_pair(&other), None);
+        let mut other = lb_pair(25, 0, WSOL, USDC);
+        other.data.push(0);
+        assert_eq!(decode_pair(&other), None);
+        let mut other = lb_pair(25, 0, WSOL, USDC);
+        other.data[..8].copy_from_slice(&BIN_ARRAY);
+        assert_eq!(decode_pair(&other), None);
+        assert_eq!(decode_pair(&lb_pair(0, 0, WSOL, USDC)), None);
+        assert_eq!(decode_pair(&whirlpool(4, 1, ONE_X64, 0, WSOL, USDC)), None);
+        assert_eq!(decode_pool(&lb_pair(25, 0, WSOL, USDC)), None);
+    }
+
+    #[test]
+    fn bin_arrays_are_found_where_the_program_puts_them() {
+        // Two real arrays (11 Dec 2026): the active bins of Meteora's
+        // SOL/USDC pairs at bin steps 4 (bin -7,145) and 10 (bin -2,858).
+        assert_eq!(
+            b58(&bin_array_address(
+                &key("5rCf1DM8LjKTw4YqhnoLcngyZYeNnQqztScTogYHAS6"),
+                -103
+            )),
+            "DNjZq2BSciHvkHNY7WSijwpYSLKBcKRNFz5G1Gjm3aY7"
+        );
+        assert_eq!(
+            b58(&bin_array_address(
+                &key("BGm1tav58oGcsQJehL9WXBFXF7D27vZsKefj4xJKD5Y"),
+                -41
+            )),
+            "2QCcp5NpkXzUk8Ch9GTtWEUorviJDnDPG9FFPkQY8S4n"
+        );
+        // Seventy bins an array, counted from zero by floor.
+        assert_eq!(bin_arrays(-7_145, -7_145), [-103]);
+        assert_eq!(bin_arrays(-2_858, -2_858), [-41]);
+        assert_eq!(bin_arrays(-71, -70), [-2, -1]);
+        assert_eq!(bin_arrays(-70, 69), [-1, 0]);
+        assert_eq!(bin_arrays(0, 70), [0, 1]);
+        // At bin step 4 a 2% fall is 50 bins: 1.0004^-50 = 0.98020, but
+        // 1.0004^-51 = 0.97981.
+        let pair = decode_pair(&lb_pair(4, -7_145, WSOL, USDC)).unwrap();
+        assert_eq!(bin_range(&pair, true, 200), (-7_195, -7_145));
+        assert_eq!(bin_range(&pair, false, 200), (-7_145, -7_095));
+        assert_eq!(bin_arrays(-7_195, -7_145), [-103]);
+        assert_eq!(bin_arrays(-7_145, -7_095), [-103, -102]);
+    }
+
+    #[test]
+    fn bin_arrays_decode_only_for_their_pair_and_index() {
+        let pair = decode_pair(&lb_pair(100, 0, TOKEN, USDC)).unwrap();
+        let array = bin_array(POOL, 100, -1, &[(-1, 0, 2_000), (-70, 0, 7)]);
+        let bins = decode_bins(&key(POOL), &pair, -1, &array).unwrap();
+        assert_eq!(bins.len(), 70);
+        assert_eq!((bins[0], bins[69]), ((-70, 0, 7), (-1, 0, 2_000)));
+        assert_eq!(decode_bins(&key(POOL), &pair, 0, &array), None);
+        assert_eq!(decode_bins(&key(TOKEN), &pair, -1, &array), None);
+        // An array of unused bins (no prices) is still that index's only.
+        let unused = bin_array(POOL, 100, -1, &[]);
+        assert!(decode_bins(&key(POOL), &pair, -1, &unused).is_some());
+        assert_eq!(decode_bins(&key(POOL), &pair, 0, &unused), None);
+        let mut moved = array.clone();
+        moved.owner = key(WHIRLPOOL_PROGRAM);
+        assert_eq!(decode_bins(&key(POOL), &pair, -1, &moved), None);
+        let mut short = array.clone();
+        short.data.pop();
+        assert_eq!(decode_bins(&key(POOL), &pair, -1, &short), None);
+        // A stored price that is not its bin's: the pair read with another
+        // bin step, as a misread would.
+        let other = decode_pair(&lb_pair(25, 0, TOKEN, USDC)).unwrap();
+        assert_eq!(decode_bins(&key(POOL), &other, -1, &array), None);
+    }
+
+    #[test]
+    fn a_bin_walk_matches_the_hand_calculation() {
+        // Bin step 100 (1%), active bin 0. Selling X, its price falls 2% by
+        // bin -2 (1.01^-2 = 0.98030) but not -3 (0.97059): by hand, the Y of
+        // bins 0, -1 and -2 is 1,000 + 2,000 + 3,000 = 6,000 atoms, and bin
+        // -3's 9,000 lies past the impact. Selling Y, the X of bins 0, 1 and
+        // 2: 500 + 700 + 900 = 2,100; bin 3's 5,000 lies past it.
+        let pair = decode_pair(&lb_pair(100, 0, TOKEN, USDC)).unwrap();
+        assert_eq!(bin_range(&pair, true, 200), (-2, 0));
+        assert_eq!(bin_range(&pair, false, 200), (0, 2));
+        let bins = [
+            (-3, 0, 9_000),
+            (-2, 0, 3_000),
+            (-1, 0, 2_000),
+            (0, 500, 1_000),
+            (1, 700, 0),
+            (2, 900, 0),
+            (3, 5_000, 0),
+        ];
+        let sold = walk_bins(&pair, &bins, true, 200);
+        assert_eq!((sold.atoms, sold.crossed), (6_000.0, 2));
+        let sold = walk_bins(&pair, &bins, false, 200);
+        assert_eq!((sold.atoms, sold.crossed), (2_100.0, 2));
+        // At 3% bin -3 is within reach (1.01^-3 = 0.97059 >= 0.97).
+        assert_eq!(walk_bins(&pair, &bins, true, 300).atoms, 15_000.0);
+        // An empty bin in the way is crossed for nothing.
+        let gap = [(0, 0, 1_000), (-1, 0, 0), (-2, 0, 3_000)];
+        let sold = walk_bins(&pair, &gap, true, 200);
+        assert_eq!((sold.atoms, sold.crossed), (4_000.0, 1));
+    }
+
+    #[tokio::test]
+    async fn read_walks_a_dlmm_pair_of_the_token_and_its_quote() {
+        // A fixture directory with one pair, TOKEN (X) against USDC (Y) at
+        // bin step 100 with bin 0 active, and its arrays -1 and 0.
+        let dir = std::path::PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../target/test-fixtures/onchain-dlmm"
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        write_account(&dir, POOL, &lb_pair(100, 0, TOKEN, USDC));
+        let below = bin_array(
+            POOL,
+            100,
+            -1,
+            &[(-3, 0, 9_000), (-2, 0, 3_000), (-1, 0, 2_000)],
+        );
+        let above = bin_array(POOL, 100, 0, &[(0, 500, 1_000), (1, 700, 0), (2, 900, 0)]);
+        let pool = key(POOL);
+        write_account(&dir, &b58(&bin_array_address(&pool, -1)), &below);
+        write_account(&dir, &b58(&bin_array_address(&pool, 0)), &above);
+        let source = Source::Dir(dir.clone());
+        let want = |mint: &str, quote: &str| Want {
+            pool: POOL.into(),
+            mint: mint.into(),
+            quote_mint: quote.into(),
+        };
+        // The hand calculation's 6,000 atoms of USDC.
+        let walked = read(&source, &[want(TOKEN, USDC)], 200).await.unwrap();
+        assert!(close(walked[POOL].quote, 6_000.0 / 1e6, 1e-12));
+        assert_eq!(walked[POOL].crossed, 2);
+        // Priced in SOL by the caller, or for another token: not this pair.
+        for wrong in [want(TOKEN, WSOL), want(WSOL, USDC)] {
+            assert!(
+                read(&source, std::slice::from_ref(&wrong), 200)
+                    .await
+                    .unwrap()
+                    .is_empty(),
+                "{wrong:?}"
+            );
+        }
+        // An array that is not the pair's leaves the pair unwalked.
+        let stranger = bin_array(TOKEN, 100, 0, &[(0, 500, 1_000)]);
+        write_account(&dir, &b58(&bin_array_address(&pool, 0)), &stranger);
+        assert!(read(&source, &[want(TOKEN, USDC)], 200)
+            .await
+            .unwrap()
+            .is_empty());
+    }
+
+    /// Meteora's SOL/USDC pairs at bin steps 4 and 10 as mainnet holds them
+    /// now: each decodes, its arrays are where the program put them and name
+    /// it, every stored price is its bin's, and a 2% sale of SOL pays a
+    /// positive number of USDC. Reads only.
+    #[tokio::test]
+    #[ignore = "reads Solana's public mainnet RPC"]
+    async fn the_sol_usdc_dlmm_pairs_read_from_mainnet() {
+        let rpc = Rpc::new(crate::source::PUBLIC_RPC).unwrap();
+        let keys = [
+            key("5rCf1DM8LjKTw4YqhnoLcngyZYeNnQqztScTogYHAS6"),
+            key("BGm1tav58oGcsQJehL9WXBFXF7D27vZsKefj4xJKD5Y"),
+        ];
+        let accounts = fetch(&rpc, &keys).await.unwrap();
+        for (address, account) in keys.iter().zip(accounts) {
+            let pair = decode_pair(&account.expect("the pair exists")).expect("a pair");
+            assert_eq!((pair.mint_x, pair.mint_y), (key(WSOL), key(USDC)));
+            let (lo, hi) = bin_range(&pair, true, 200);
+            let indexes = bin_arrays(lo, hi);
+            let arrays: Vec<Pubkey> = indexes
+                .iter()
+                .map(|index| bin_array_address(address, *index))
+                .collect();
+            let mut bins = vec![];
+            for (index, array) in indexes.iter().zip(fetch(&rpc, &arrays).await.unwrap()) {
+                if let Some(array) = array {
+                    bins.extend(
+                        decode_bins(address, &pair, *index, &array).expect("its own array"),
+                    );
+                }
+            }
+            let sold = walk_bins(&pair, &bins, true, 200);
+            println!(
+                "bin step {}: {} arrays, {} bins past the active one paid",
+                pair.bin_step,
+                indexes.len(),
                 sold.crossed
             );
             assert!(sold.atoms > 0.0);
