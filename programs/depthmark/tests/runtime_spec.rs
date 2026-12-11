@@ -398,6 +398,71 @@ fn index_ids_stop_where_the_level_pages_do() {
     assert_eq!(world.registry().index_count, MAX_INDEX_ID);
 }
 
+/// OPEN, not fixed (round 5 review). Since the level pages' nonces moved
+/// into the payer, index ids stop at 8,191 (8,388,607 before), each is
+/// handed out once, and `CreateIndex` is anyone's. A stranger who creates
+/// an index, retires it and closes it in the same transaction has the rent
+/// back before the transaction ends, and eight ids fit one transaction:
+/// 1,024 transactions, 5,120,000 lamports of fees, use up every id for
+/// good, and nobody can publish an index again until the program is
+/// upgraded.
+#[test]
+fn a_stranger_can_use_up_every_index_id_for_fees_alone() {
+    let mut world = World::local();
+    let stranger = Keypair::new();
+    let rent = world
+        .env
+        .svm
+        .minimum_balance_for_rent_exemption(size_of::<IndexSpec>());
+    const PER_TX: u32 = 8;
+    let transactions = u64::from(MAX_INDEX_ID.div_ceil(PER_TX));
+    world
+        .env
+        .svm
+        .airdrop(&stranger.pubkey(), rent + transactions * 5_000)
+        .unwrap();
+    let me = stranger.pubkey();
+    let params = IndexParams {
+        rule: b"x".to_vec(),
+        ..IndexParams::default()
+    };
+    let ids: Vec<u32> = (1..=MAX_INDEX_ID).collect();
+    for batch in ids.chunks(PER_TX as usize) {
+        let mut instructions = vec![];
+        for &id in batch {
+            instructions.push(world.create_index_ix(&me, &me, id, &params));
+            instructions.push(
+                world
+                    .env
+                    .ix(vec![RETIRE_INDEX], vec![rs(me), r(registry()), w(spec(id))]),
+            );
+            instructions.push(world.env.ix(
+                vec![CLOSE_INDEX],
+                vec![rs(me), r(registry()), w(spec(id)), w(me)],
+            ));
+        }
+        // Inside a packet, as the test above measures one.
+        let message = solana_message::Message::new(&instructions, Some(&me));
+        let tx = solana_transaction::Transaction::new(
+            &[&stranger],
+            message,
+            world.env.svm.latest_blockhash(),
+        );
+        assert!(1 + 64 + tx.message_data().len() <= 1_232);
+        world.env.send_all(&instructions, &[&stranger]).unwrap();
+    }
+    // A fee a transaction; the rent came back every time.
+    assert_eq!(world.env.lamports(&me), rent);
+    assert_eq!(world.registry().index_count, MAX_INDEX_ID);
+    assert!(!world.env.exists(&spec(MAX_INDEX_ID)));
+    // Nobody can publish now: not the relay, not anyone directly.
+    let creator = world.creator.insecure_clone();
+    assert_err(
+        world.create_index_as(&creator, &IndexParams::default()),
+        Error::BadParams,
+    );
+}
+
 #[test]
 fn set_weights_activates_an_index() {
     let mut world = World::local();
