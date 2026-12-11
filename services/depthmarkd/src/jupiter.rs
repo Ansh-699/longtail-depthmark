@@ -37,7 +37,8 @@ impl Jupiter {
         // its docs said; nothing here needs more.
         let budget = Arc::new(Budget::new(30, 5_000));
         Ok(Self {
-            client: Client::new(plan, budget)?,
+            // Failures read "Jupiter quote: ...", not "CoinGecko quote".
+            client: Client::new(plan, budget)?.named("Jupiter"),
         })
     }
 
@@ -56,7 +57,6 @@ impl Jupiter {
                 ],
             )
             .await
-            .map_err(|error| anyhow!("Jupiter: {error}"))
     }
 }
 

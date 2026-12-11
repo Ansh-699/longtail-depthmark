@@ -466,45 +466,26 @@ pub fn routes(app: Arc<App>) -> Router {
         .with_state(app)
 }
 
-/// The read API under `/v1`, `/status`, and `/healthz`, which answers 503
-/// once no price post has landed for `max_silence_s` (counted from the
-/// start before the first). feed-kit's `status::router` fixes that at 30 s,
-/// half of Depthmark's price interval, so it went 503 for about half of
-/// every minute: pass the price age the indices accept
-/// (`Config::price_max_age_s`), after which their prices are stale anyway.
+/// The read API under `/v1`, with feed-kit's `/status` and `/healthz`,
+/// which answers 503 once no price post has landed for `max_silence_s`
+/// (counted from the start before the first). Pass the price age the
+/// indices accept (`Config::price_max_age_s`, two price intervals): a
+/// fixed 30 s went 503 for about half of every minute.
 pub fn router(app: Arc<App>, max_silence_s: u64) -> Router {
-    let started = feed_kit::now_s();
     let (for_status, for_health) = (app.clone(), app.clone());
-    Router::new()
-        .nest("/v1", routes(app))
-        .route(
-            "/status",
-            get(move || async move {
-                let indices = for_status.indices.read().expect("index lock").len();
-                let payer = for_status.payer.read().expect("payer lock").clone();
-                Json(json!({
-                    "indices": indices,
-                    "lastLanded": for_status.last_landed.load(Ordering::Relaxed),
-                    "payer": payer.as_ref().map(PayerStatus::json),
-                }))
-            }),
-        )
-        .route(
-            "/healthz",
-            get(move || async move {
-                let last =
-                    Some(for_health.last_landed.load(Ordering::Relaxed)).filter(|at| *at > 0);
-                let silent = feed_kit::now_s().saturating_sub(last.unwrap_or(started));
-                if silent <= max_silence_s {
-                    (StatusCode::OK, "ok".to_string())
-                } else {
-                    (
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        format!("no price post landed for {silent} s"),
-                    )
-                }
-            }),
-        )
+    feed_kit::status::router(
+        move || {
+            let payer = for_status.payer.read().expect("payer lock").clone();
+            json!({
+                "indices": for_status.indices.read().expect("index lock").len(),
+                "lastLanded": for_status.last_landed.load(Ordering::Relaxed),
+                "payer": payer.as_ref().map(PayerStatus::json),
+            })
+        },
+        move || Some(for_health.last_landed.load(Ordering::Relaxed)).filter(|at| *at > 0),
+        max_silence_s,
+    )
+    .nest("/v1", routes(app))
 }
 
 #[cfg(test)]
