@@ -647,8 +647,10 @@ pub async fn reconcile(config: &Config, app: &App) -> Result<()> {
             // The next price tick prices them; then the reseed passes.
             continue;
         }
-        if index.level.is_none() {
-            let page = page_of(index.id);
+        // The payer, as this pass knows it, says whether the level page
+        // exists: another index on the same page may have made it already.
+        let page = page_of(index.id);
+        if payer.levels.get(page as usize) == Some(&[0; 8]) {
             let nonce = new_nonce();
             let make = program.init_page(&reporter, page_kind::LEVEL_BOARD, page, &nonce, &payer);
             match send(&config.er, &config.reporter, &[make]).await {
