@@ -658,3 +658,46 @@ fn close_state_closes_the_ephemeral_account() {
         );
     }
 }
+
+/// Every account the rollup creates for Depthmark, and both cranks, sits
+/// at an address anyone can work out before it exists: a page number, an
+/// index id, and for a crank the spec's epoch, which `depthmarkd` passes as
+/// the nonce. A stranger who sends lamports there on Solana first (about
+/// 0.001 SOL each) leaves a system account the Magic program and Hydra
+/// will not create over (spike 4 in rollup-kit's README), and the kit now
+/// refuses it with `AddressTaken` before calling them. The block lasts as
+/// long as the lamports stay: the reporter's retries fail the same way.
+#[test]
+fn a_stranger_blocks_every_rollup_account_and_crank_at_its_fixed_address() {
+    let mut world = in_rollup();
+    let id = world.create_index(&IndexParams::default());
+    let weights: Vec<Weight> = FIVE
+        .iter()
+        .enumerate()
+        .map(|(i, (sell, cap))| (mint(i as u8 + 1), *sell, *cap))
+        .collect();
+    world.set_weights(id, 1, 0, &weights).unwrap();
+    for target in [board(0), levels(0), state(id)] {
+        world.env.squat(target);
+    }
+    for _ in 0..2 {
+        assert_err(world.init_board(0), KitError::AddressTaken);
+        assert_err(world.init_levels(0), KitError::AddressTaken);
+        assert_err(world.init_state(id), KitError::AddressTaken);
+    }
+    for target in [board(0), levels(0), state(id)] {
+        assert_eq!(world.env.owner(&target), Some(SYSTEM), "nothing was made");
+    }
+
+    // The cranks of an index that is live in the rollup, at the nonce the
+    // service would use: its spec's epoch.
+    let (mut world, id, _) = index_in_rollup();
+    let epoch = world.spec(id).epoch;
+    for kind in [crank_kind::UPDATE_LEVEL, crank_kind::ROLL] {
+        world.env.squat(World::crank_address(kind, id, epoch));
+        assert_err(
+            world.schedule_crank(id, kind, 600, 0, epoch, &[0, 1]),
+            KitError::AddressTaken,
+        );
+    }
+}
