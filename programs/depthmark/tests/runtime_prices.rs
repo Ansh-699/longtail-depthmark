@@ -412,16 +412,23 @@ fn a_malformed_batch_is_refused_whole() {
     // A level page is not a token page.
     world.init_levels(0).unwrap();
     let mut wrong = ix.clone();
-    wrong.accounts[2] = w(levels(0));
+    wrong.accounts[3] = w(levels(0));
     assert_err(
         world.env.send(wrong, &[&reporter]),
         KitError::InvalidAccount,
     );
     // A read-only page.
     let mut read_only = ix.clone();
-    read_only.accounts[2] = r(board(0));
+    read_only.accounts[3] = r(board(0));
     assert_err(
         world.env.send(read_only, &[&reporter]),
+        KitError::InvalidAccount,
+    );
+    // Something else where the payer, which keeps the page's nonce, belongs.
+    let mut no_payer = ix.clone();
+    no_payer.accounts[2] = r(registry());
+    assert_err(
+        world.env.send(no_payer, &[&reporter]),
         KitError::InvalidAccount,
     );
     assert_eq!((world.token(0, 0).seq, world.token(0, 1).seq), (0, 0));

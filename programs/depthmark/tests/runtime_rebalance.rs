@@ -314,9 +314,16 @@ fn reseed_refuses_what_does_not_match_the_spec_or_the_board() {
     // The page must be there, and writable.
     assert_err(world.reseed(id, &good, &[]), Error::MissingPage);
     let mut read_only = world.reseed_ix(&reporter.pubkey(), id, (0, 0), 0, &good, &[0]);
-    read_only.accounts[5] = r(board(0));
+    read_only.accounts[6] = r(board(0));
     assert_err(
         world.env.send(read_only, &[&reporter]),
+        KitError::InvalidAccount,
+    );
+    // Something else where the payer, which keeps the pages' nonces, belongs.
+    let mut no_payer = world.reseed_ix(&reporter.pubkey(), id, (0, 0), 0, &good, &[0]);
+    no_payer.accounts[5] = r(registry());
+    assert_err(
+        world.env.send(no_payer, &[&reporter]),
         KitError::InvalidAccount,
     );
     // Data shorter or longer than it says.
