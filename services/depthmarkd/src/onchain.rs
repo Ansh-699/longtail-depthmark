@@ -130,6 +130,14 @@ pub async fn fetch(rpc: &Rpc, keys: &[Pubkey]) -> Result<Vec<Option<Account>>> {
         let values = result["value"]
             .as_array()
             .ok_or_else(|| anyhow!("getMultipleAccounts: no value"))?;
+        // One per key, in order, or the accounts land on the wrong keys.
+        if values.len() != chunk.len() {
+            return Err(anyhow!(
+                "getMultipleAccounts: {} accounts for {} keys",
+                values.len(),
+                chunk.len()
+            ));
+        }
         for value in values {
             out.push(account(value)?);
         }
@@ -1303,6 +1311,55 @@ pub mod tests {
             );
             assert!(sold.atoms > 0.0);
         }
+    }
+
+    /// The pools RPC is someone else's server. An answer with fewer
+    /// accounts than were asked for must be an error, which a pass notes
+    /// before it falls back to the tapes: a panic in a depth pass ends the
+    /// whole service (`run` returns on the depth task's end).
+    #[tokio::test]
+    async fn an_rpc_answer_short_of_the_keys_asked_is_an_error() {
+        use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+        use feed_kit::{budget::Budget, client::Client, plan::Plan};
+        // The pool comes back; of the two tick arrays its sale reaches
+        // (tick 0 down, spacing 4), one is left out.
+        let pool = whirlpool(4, 1_000_000_000_000, ONE_X64, 0, TOKEN, USDC);
+        let clmm = decode_pool(&pool).unwrap();
+        let (lo, hi) = tick_range(&clmm, true, 200);
+        assert_eq!(array_starts(&clmm, lo, hi).len(), 2);
+        let found = json!({"data": [B64.encode(&pool.data), "base64"], "owner": WHIRLPOOL_PROGRAM, "lamports": 1, "executable": false, "rentEpoch": 0});
+        let app = axum::Router::new().route(
+            "/",
+            axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
+                let found = found.clone();
+                async move {
+                    let asked = body["params"][0].as_array().unwrap().len();
+                    let value = if asked == 1 {
+                        vec![found]
+                    } else {
+                        vec![Value::Null; asked - 1]
+                    };
+                    axum::Json(json!({"jsonrpc": "2.0", "id": body["id"], "result": {"context": {"slot": 1}, "value": value}}))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = Client::new(
+            Plan::from_vars(None, None).unwrap(),
+            std::sync::Arc::new(Budget::new(30, 10_000)),
+        )
+        .unwrap();
+        let source = Source::live(client, Duration::from_secs(1))
+            .with_chain(&url)
+            .unwrap();
+        let want = Want {
+            pool: POOL.into(),
+            mint: TOKEN.into(),
+            quote_mint: USDC.into(),
+        };
+        assert!(read(&source, &[want], 200).await.is_err());
     }
 
     #[test]
