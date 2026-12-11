@@ -378,7 +378,8 @@ fn create_index_needs_both_signatures_and_the_next_address() {
 
 #[test]
 fn index_ids_stop_where_the_level_pages_do() {
-    // A level page number is 16 bits and a page holds 128 levels.
+    // The payer keeps nonces for 64 level pages, and a page holds 128
+    // levels.
     let mut world = World::local();
     let creator = world.creator.insecure_clone();
     let mut bytes = world.env.data(&registry());
@@ -388,8 +389,8 @@ fn index_ids_stop_where_the_level_pages_do() {
     world
         .create_index_as(&creator, &IndexParams::default())
         .unwrap();
-    assert_eq!(world.spec(MAX_INDEX_ID).id, 8_388_607);
-    assert_eq!(page_of(MAX_INDEX_ID), 65_535);
+    assert_eq!(world.spec(MAX_INDEX_ID).id, 8_191);
+    assert_eq!(page_of(MAX_INDEX_ID), 63);
     assert_err(
         world.create_index_as(&creator, &IndexParams::default()),
         Error::BadParams,

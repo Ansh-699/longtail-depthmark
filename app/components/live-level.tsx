@@ -2,14 +2,15 @@
 /**
  * The level, read straight from the rollup every two seconds: the level
  * page is a public account and `readLevel` applies the same checks the
- * reader crate gives a program. Falls back to what the server rendered
- * when no rollup endpoint is configured.
+ * reader crate gives a program. Its address ends with the nonce the
+ * program's payer keeps for it, read once. Falls back to what the server
+ * rendered when no rollup endpoint is configured.
  */
-import { address, createSolanaRpc } from "@solana/kit";
+import { address, createSolanaRpc, type Address } from "@solana/kit";
 import { useEffect, useState } from "react";
 import { fetchAccounts } from "rollup-kit-web";
 
-import { decodeLevelBoard, levelBadge, levelPagePda, readLevel, LEVEL_SCALE } from "../../clients/depthmark/src/index.js";
+import { decodeLevelBoard, decodePayer, levelBadge, levelPagePda, pageOf, payerPda, readLevel, LEVEL_SCALE } from "../../clients/depthmark/src/index.js";
 import type { LevelView } from "../lib/api";
 import { ago, level as printLevel, signedPct } from "../lib/format";
 
@@ -24,9 +25,17 @@ export function LiveLevel({ id, initial }: { id: number; initial: LevelView | nu
     if (!url || !program) return;
     const rpc = createSolanaRpc(url);
     let stopped = false;
+    // The page's address, once the payer names it.
+    let levels: Address | null = null;
     const tick = async () => {
       try {
-        const [page] = await fetchAccounts(rpc, [await levelPagePda(address(program), id)]);
+        if (!levels) {
+          const [payer] = await fetchAccounts(rpc, [await payerPda(address(program))]);
+          const nonce = payer && decodePayer(payer.data).levels[pageOf(id)];
+          if (stopped || !nonce) return;
+          levels = await levelPagePda(address(program), id, nonce);
+        }
+        const [page] = await fetchAccounts(rpc, [levels]);
         if (stopped || !page) return;
         // The age and confidence limits are the page's to show, not to hide: read with wide ones.
         const read = readLevel(decodeLevelBoard(page.data), id, Date.now() / 1000, 86_400, 10_000);

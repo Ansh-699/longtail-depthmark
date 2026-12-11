@@ -22,8 +22,8 @@ use depthmark::{
     level::{DEFAULT_MAX_AGE_S, MAX_MAX_AGE_S, ROLL_INTERVAL},
     spec::REBALANCE_INTERVAL,
     state::{
-        crank_kind, page_kind, slot_of, status, IndexSpec, IndexState, LevelBoard, LevelSlot,
-        Registry, TokenBoard, TOKEN_RETIRED,
+        crank_kind, page_kind, page_of, slot_of, status, IndexSpec, IndexState, LevelBoard,
+        LevelSlot, Nonce, Payer, Registry, TokenBoard, TOKEN_RETIRED,
     },
 };
 use feed_kit::{
@@ -44,8 +44,6 @@ use crate::{
     snapshot::{self, MULTI},
 };
 
-/// Board pages the service looks for.
-const MAX_BOARD_PAGES: u8 = 8;
 /// A rollup slot, for turning seconds into crank intervals: the rollup's
 /// configured block time, and 50.0 ms on average on the local rollup
 /// (10 Dec 2026).
@@ -201,7 +199,28 @@ pub struct OnChain {
     pub id: u32,
     pub spec: IndexSpec,
     pub state: Option<IndexState>,
+    /// Its slot on its level page, which keeps the state's nonce.
     pub level: Option<LevelSlot>,
+}
+
+impl OnChain {
+    /// The nonce its state was made at; zeros before it has one.
+    pub fn state_nonce(&self) -> Nonce {
+        self.level.map(|slot| slot.state_nonce).unwrap_or_default()
+    }
+}
+
+/// A fresh nonce for an account or crank the rollup is to make: 8 random
+/// bytes, never all zeros. Each try gets a new one, so an address someone
+/// funded (refused with rollup-kit's `AddressTaken`) is left behind on the
+/// next pass.
+pub fn new_nonce() -> Nonce {
+    loop {
+        let nonce: Nonce = rand::random();
+        if nonce != [0; 8] {
+            return nonce;
+        }
+    }
 }
 
 /// Constituents whose board price has not been fresh for
@@ -266,9 +285,24 @@ async fn send(rpc: &Rpc, signer: &Keypair, instructions: &[Instruction]) -> Resu
     }
 }
 
-async fn boards(config: &Config) -> Result<Vec<TokenBoard>> {
-    let keys: Vec<Pubkey> = (0..MAX_BOARD_PAGES)
-        .map(|page| config.program.board(page))
+/// The payer as the rollup holds it: the nonces of the pages it sponsored.
+async fn payer_state(config: &Config) -> Result<Payer> {
+    config
+        .er
+        .account(&config.program.payer())
+        .await?
+        .and_then(|bytes| read::<Payer>(&bytes))
+        .ok_or_else(|| anyhow!("no payer in the rollup: is the program initialised?"))
+}
+
+/// Every token board page the payer keeps a nonce for.
+async fn boards(config: &Config, payer: &Payer) -> Result<Vec<TokenBoard>> {
+    let keys: Vec<Pubkey> = payer
+        .boards
+        .iter()
+        .enumerate()
+        .filter(|(_, nonce)| **nonce != [0; 8])
+        .map(|(page, nonce)| config.program.board(page as u8, nonce))
         .collect();
     Ok(config
         .er
@@ -280,9 +314,10 @@ async fn boards(config: &Config) -> Result<Vec<TokenBoard>> {
         .collect())
 }
 
-/// Reads every index from Solana and its state and level from the rollup,
+/// Reads every index from Solana and its level slot and state from the
+/// rollup (the level page at the payer's nonce, the state at its slot's),
 /// and refreshes what the API shows of them.
-pub async fn refresh_chain(config: &Config, app: &App) -> Result<Vec<OnChain>> {
+pub async fn refresh_chain(config: &Config, app: &App, payer: &Payer) -> Result<Vec<OnChain>> {
     let program = &config.program;
     let registry: Registry = config
         .l1
@@ -297,21 +332,35 @@ pub async fn refresh_chain(config: &Config, app: &App) -> Result<Vec<OnChain>> {
             .l1
             .multiple_accounts(&chunk.iter().map(|id| program.spec(*id)).collect::<Vec<_>>())
             .await?;
-        let states = config
-            .er
-            .multiple_accounts(
-                &chunk
-                    .iter()
-                    .map(|id| program.state(*id))
-                    .collect::<Vec<_>>(),
-            )
-            .await?;
         let pages = config
             .er
             .multiple_accounts(
                 &chunk
                     .iter()
-                    .map(|id| program.level_page(*id))
+                    .map(|id| program.level_page(payer, *id))
+                    .collect::<Vec<_>>(),
+            )
+            .await?;
+        let levels: Vec<Option<LevelSlot>> = chunk
+            .iter()
+            .zip(&pages)
+            .map(|(id, page)| {
+                page.as_deref()
+                    .and_then(read::<LevelBoard>)
+                    .map(|page| page.slots[slot_of(*id)])
+            })
+            .collect();
+        // A slot with no state nonce names no account: its address is the
+        // nonce of zeros, where nothing is ever made.
+        let states = config
+            .er
+            .multiple_accounts(
+                &chunk
+                    .iter()
+                    .zip(&levels)
+                    .map(|(id, level)| {
+                        program.state(*id, &level.map(|l| l.state_nonce).unwrap_or_default())
+                    })
                     .collect::<Vec<_>>(),
             )
             .await?;
@@ -324,10 +373,7 @@ pub async fn refresh_chain(config: &Config, app: &App) -> Result<Vec<OnChain>> {
                 id: *id,
                 spec,
                 state: states[i].as_deref().and_then(read::<IndexState>),
-                level: pages[i]
-                    .as_deref()
-                    .and_then(read::<LevelBoard>)
-                    .map(|page| page.slots[slot_of(*id)]),
+                level: levels[i],
             });
         }
     }
@@ -372,8 +418,9 @@ fn members(spec: &IndexSpec) -> Vec<Pubkey> {
 /// dead token.
 pub async fn depth_pass(config: &Config, app: &App) -> Result<()> {
     let now = feed_kit::now_s();
-    let boards = boards(config).await?;
-    for index in refresh_chain(config, app).await? {
+    let payer = payer_state(config).await?;
+    let boards = boards(config, &payer).await?;
+    for index in refresh_chain(config, app, &payer).await? {
         let spec = &index.spec;
         if spec.status == status::RETIRED {
             continue;
@@ -438,7 +485,8 @@ pub async fn depth_pass(config: &Config, app: &App) -> Result<()> {
 /// Posts every price that is due.
 pub async fn price_tick(config: &Config, app: &App) -> Result<()> {
     let now = feed_kit::now_s();
-    let boards = boards(config).await?;
+    let payer = payer_state(config).await?;
+    let boards = boards(config, &payer).await?;
     let mints: Vec<String> = boards
         .iter()
         .flat_map(|board| board.slots.iter())
@@ -507,7 +555,7 @@ pub async fn price_tick(config: &Config, app: &App) -> Result<()> {
             let instruction =
                 config
                     .program
-                    .post_prices(&config.reporter.pubkey(), board.page, &batch);
+                    .post_prices(&config.reporter.pubkey(), &payer, board.page, &batch);
             match send(&config.er, &config.reporter, &[instruction]).await {
                 Ok(()) => app.last_landed.store(now, Ordering::Relaxed),
                 Err(error) => tracing::warn!(page = board.page, %error, "PostPrices failed"),
@@ -520,26 +568,41 @@ pub async fn price_tick(config: &Config, app: &App) -> Result<()> {
 /// Brings the rollup in line with Solana: a slot for every constituent, a
 /// state for every active index, the spec's weights loaded once prices are
 /// fresh, cranks scheduled, and a nudge for a level that fell behind.
+///
+/// Whatever it makes in the rollup gets a fresh nonce, which the program
+/// writes into the account's parent; this reads them back from there on
+/// the next pass (and keeps the ones it just sent for the rest of this
+/// one). A make that fails is simply tried again next pass, at a new nonce.
 pub async fn reconcile(config: &Config, app: &App) -> Result<()> {
     let now = feed_kit::now_s() as i64;
     let program = &config.program;
     let reporter = config.reporter.pubkey();
-    let boards = boards(config).await?;
-    for index in refresh_chain(config, app).await? {
+    let mut payer = payer_state(config).await?;
+    let boards = boards(config, &payer).await?;
+    for index in refresh_chain(config, app, &payer).await? {
         let spec = &index.spec;
+        let mut state_nonce = index.state_nonce();
         if spec.status != status::ACTIVE {
             // A retired or suspended index's cranks can only fail now.
             if let Some(state) = index.state.as_ref().filter(|state| state.n > 0) {
                 for kind in [crank_kind::UPDATE_LEVEL, crank_kind::ROLL] {
-                    cancel_crank(config, kind, index.id, state.epoch).await;
+                    cancel_crank(config, kind, index.id, &state.cranks[usize::from(kind)]).await;
                 }
             }
             continue;
         }
         let held = index.state.as_ref().filter(|state| state.n > 0);
         if held.is_some_and(|state| state.epoch == spec.epoch) {
-            // In step. Help the crank if the level is behind.
+            // In step. Schedule a crank that is missing (its make failed),
+            // and help the crank if the level is behind.
             let state = held.expect("checked");
+            let pages = pages_of(state);
+            for (kind, every) in CRANKS {
+                if state.cranks[usize::from(kind)] == [0; 8] {
+                    schedule_crank(config, &payer, index.id, &state_nonce, kind, every, &pages)
+                        .await;
+                }
+            }
             if index
                 .level
                 .as_ref()
@@ -548,7 +611,7 @@ pub async fn reconcile(config: &Config, app: &App) -> Result<()> {
                 let _ = send(
                     &config.er,
                     &config.reporter,
-                    &[program.update_level(index.id, &pages_of(state))],
+                    &[program.update_level(&payer, index.id, &state_nonce, &pages)],
                 )
                 .await;
             }
@@ -557,13 +620,19 @@ pub async fn reconcile(config: &Config, app: &App) -> Result<()> {
         // The state is behind the spec (or new, or the rollup was reset).
         let mints = members(spec);
         let Some((places, new)) = assign_slots(&boards, &mints) else {
-            let page = boards.len() as u32;
-            let _ = send(
-                &config.er,
-                &config.reporter,
-                &[program.init_page(&reporter, page_kind::TOKEN_BOARD, page)],
-            )
-            .await;
+            // Another token page: the first the payer has no nonce for.
+            if let Some(page) = payer.boards.iter().position(|nonce| *nonce == [0; 8]) {
+                let make = program.init_page(
+                    &reporter,
+                    page_kind::TOKEN_BOARD,
+                    page as u32,
+                    &new_nonce(),
+                    &payer,
+                );
+                if let Err(error) = send(&config.er, &config.reporter, &[make]).await {
+                    tracing::warn!(page, %error, "InitPage (token page) failed; the next pass tries again");
+                }
+            }
             continue;
         };
         if !new.is_empty() {
@@ -571,7 +640,7 @@ pub async fn reconcile(config: &Config, app: &App) -> Result<()> {
                 let _ = send(
                     &config.er,
                     &config.reporter,
-                    &[program.set_token(&reporter, page, slot, &mint)],
+                    &[program.set_token(&reporter, &payer, page, slot, &mint)],
                 )
                 .await;
             }
@@ -579,24 +648,30 @@ pub async fn reconcile(config: &Config, app: &App) -> Result<()> {
             continue;
         }
         if index.level.is_none() {
-            let _ = send(
-                &config.er,
-                &config.reporter,
-                &[program.init_page(
-                    &reporter,
-                    page_kind::LEVEL_BOARD,
-                    depthmark::state::page_of(index.id),
-                )],
-            )
-            .await;
+            let page = page_of(index.id);
+            let nonce = new_nonce();
+            let make = program.init_page(&reporter, page_kind::LEVEL_BOARD, page, &nonce, &payer);
+            match send(&config.er, &config.reporter, &[make]).await {
+                // The program wrote the same nonce into the payer.
+                Ok(()) => payer.levels[page as usize] = nonce,
+                Err(error) => {
+                    tracing::warn!(index = index.id, %error, "InitPage (level page) failed; the next pass tries again");
+                    continue;
+                }
+            }
         }
         if index.state.is_none() {
-            let _ = send(
-                &config.er,
-                &config.reporter,
-                &[program.init_page(&reporter, page_kind::INDEX_STATE, index.id)],
-            )
-            .await;
+            let nonce = new_nonce();
+            let make =
+                program.init_page(&reporter, page_kind::INDEX_STATE, index.id, &nonce, &payer);
+            match send(&config.er, &config.reporter, &[make]).await {
+                // The program wrote the same nonce into the level slot.
+                Ok(()) => state_nonce = nonce,
+                Err(error) => {
+                    tracing::warn!(index = index.id, %error, "InitPage (state) failed; the next pass tries again");
+                    continue;
+                }
+            }
         }
         if !reseed_ready(
             &boards,
@@ -628,7 +703,9 @@ pub async fn reconcile(config: &Config, app: &App) -> Result<()> {
             &config.reporter,
             &[program.reseed(
                 &reporter,
+                &payer,
                 index.id,
+                &state_nonce,
                 resume,
                 config.price_max_age_s(),
                 &places,
@@ -649,22 +726,16 @@ pub async fn reconcile(config: &Config, app: &App) -> Result<()> {
                             pages
                         });
                 // A fresh crank each epoch: the pages may have changed.
-                for (kind, every) in [
-                    (crank_kind::UPDATE_LEVEL, UPDATE_EVERY_SLOTS),
-                    (crank_kind::ROLL, ROLL_EVERY_SLOTS),
-                ] {
-                    let schedule = program
-                        .schedule_crank(&reporter, index.id, kind, every, 0, spec.epoch, &own);
-                    match send(&config.er, &config.reporter, &[schedule]).await {
-                        Err(error) => {
-                            tracing::warn!(index = index.id, kind, %error, "ScheduleCrank failed; the service updates the level itself")
-                        }
-                        // The crank this one replaces: on other pages it
-                        // only fails, on the same pages it runs twice.
-                        Ok(()) => {
-                            if let Some(old) = held {
-                                cancel_crank(config, kind, index.id, old.epoch).await;
-                            }
+                for (kind, every) in CRANKS {
+                    if schedule_crank(config, &payer, index.id, &state_nonce, kind, every, &own)
+                        .await
+                    {
+                        // The crank this one replaces, whose nonce the
+                        // state kept until now: on other pages it only
+                        // fails, on the same pages it runs twice.
+                        if let Some(old) = held {
+                            cancel_crank(config, kind, index.id, &old.cranks[usize::from(kind)])
+                                .await;
                         }
                     }
                 }
@@ -677,20 +748,59 @@ pub async fn reconcile(config: &Config, app: &App) -> Result<()> {
     Ok(())
 }
 
-/// Cancels the index's crank of `kind` scheduled at epoch `nonce`, if it
-/// is still there. Left alone it would hold its rent and keep running or
-/// failing: a wallet cannot cancel it in the rollup, only the program can.
-async fn cancel_crank(config: &Config, kind: u8, id: u32, nonce: u32) {
+/// The cranks an index gets: `UpdateLevel` and `Roll`, with their periods.
+const CRANKS: [(u8, u64); 2] = [
+    (crank_kind::UPDATE_LEVEL, UPDATE_EVERY_SLOTS),
+    (crank_kind::ROLL, ROLL_EVERY_SLOTS),
+];
+
+/// Schedules the index's crank of `kind` at a fresh nonce, which the state
+/// keeps; true if it landed.
+async fn schedule_crank(
+    config: &Config,
+    payer: &Payer,
+    id: u32,
+    state_nonce: &Nonce,
+    kind: u8,
+    every: u64,
+    pages: &[u8],
+) -> bool {
+    let schedule = config.program.schedule_crank(
+        &config.reporter.pubkey(),
+        payer,
+        id,
+        state_nonce,
+        kind,
+        every,
+        0,
+        &new_nonce(),
+        pages,
+    );
+    match send(&config.er, &config.reporter, &[schedule]).await {
+        Ok(()) => true,
+        Err(error) => {
+            tracing::warn!(index = id, kind, %error, "ScheduleCrank failed; the next pass tries again and the service updates the level itself");
+            false
+        }
+    }
+}
+
+/// Cancels the index's crank of `kind` made at `nonce`, if it is still
+/// there. Left alone it would hold its rent and keep running or failing: a
+/// wallet cannot cancel it in the rollup, only the program can.
+async fn cancel_crank(config: &Config, kind: u8, id: u32, nonce: &Nonce) {
     let program = &config.program;
-    if !matches!(
-        config.er.account(&program.crank(kind, id, nonce)).await,
-        Ok(Some(_))
-    ) {
+    if *nonce == [0; 8]
+        || !matches!(
+            config.er.account(&program.crank(kind, id, nonce)).await,
+            Ok(Some(_))
+        )
+    {
         return;
     }
     let cancel = program.cancel_crank(&config.reporter.pubkey(), kind, id, nonce);
     if let Err(error) = send(&config.er, &config.reporter, &[cancel]).await {
-        tracing::warn!(index = id, kind, nonce, %error, "CancelCrank failed; the next pass tries again");
+        tracing::warn!(index = id, kind, %error, "CancelCrank failed; the next pass tries again");
     }
 }
 
@@ -844,7 +954,17 @@ mod tests {
             id: 1,
             max_age_s: 30,
             _pad2: [0; 2],
+            cranks: [[0; 8]; 2],
             c,
+        }
+    }
+
+    #[test]
+    fn a_nonce_is_never_all_zeros_and_never_the_last_one() {
+        let nonces: Vec<Nonce> = (0..64).map(|_| new_nonce()).collect();
+        assert!(nonces.iter().all(|nonce| *nonce != [0; 8]));
+        for (i, nonce) in nonces.iter().enumerate() {
+            assert!(!nonces[..i].contains(nonce), "a nonce came twice");
         }
     }
 

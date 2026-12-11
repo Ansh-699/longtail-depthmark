@@ -2,8 +2,9 @@
 //! imports `depthmark-reader`. It returns the level it read as return data
 //! and fails with the reader's error when the reader refuses.
 //!
-//! `[level_page]`, data `depthmark_program [32], index_id u32, max_age_s
-//! u32, max_conf_bps u16`. Returns `level u64, ema u64, conf_bps u16,
+//! `[level_page, payer]` (Depthmark's payer, which keeps the page's nonce),
+//! data `depthmark_program [32], index_id u32, max_age_s u32, max_conf_bps
+//! u16`. Returns `level u64, ema u64, conf_bps u16,
 //! publish_time i64` (26 bytes, little-endian).
 #![no_std]
 
@@ -21,7 +22,7 @@ pub fn process_instruction(
     accounts: &mut [AccountView],
     data: &[u8],
 ) -> ProgramResult {
-    let [board, ..] = accounts else {
+    let [board, payer, ..] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
     let Ok(data) = <&[u8; 42]>::try_from(data) else {
@@ -32,6 +33,7 @@ pub fn process_instruction(
     program.copy_from_slice(&data[..32]);
     let level = depthmark_reader::read(
         board,
+        payer,
         &Address::new_from_array(program),
         word(32),
         Clock::get()?.unix_timestamp,

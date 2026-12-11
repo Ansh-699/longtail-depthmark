@@ -4,6 +4,7 @@
 //! In rollup mode these are MagicBlock ephemeral accounts sponsored by the
 //! payer: they exist only in the rollup and can never be committed. In
 //! local mode they are ordinary program accounts paid by the reporter.
+//! Each one's address ends with the nonce its parent keeps (`state.rs`).
 
 use pinocchio::{cpi::Signer, error::ProgramError, AccountView, Address, ProgramResult};
 use rollup_kit::{
@@ -17,7 +18,8 @@ use rollup_kit::{
 
 use crate::{
     error::Error,
-    registry::{load_registry, payer_bump, require_reporter},
+    level::level_slot,
+    registry::{load_payer, load_payer_mut, load_registry, require_reporter},
     state::*,
 };
 
@@ -43,10 +45,12 @@ pub struct Pages<'a> {
 }
 
 impl<'a> Pages<'a> {
-    /// Every account in `accounts` must be a token board page, each a
-    /// different one; `writable` also requires that they can be written.
+    /// Every account in `accounts` must be a token board page at the nonce
+    /// `payer` keeps for it, each a different one; `writable` also requires
+    /// that they can be written.
     pub fn load(
         accounts: &'a [AccountView],
+        payer: &Payer,
         program_id: &Address,
         writable: bool,
     ) -> Result<Self, ProgramError> {
@@ -56,11 +60,11 @@ impl<'a> Pages<'a> {
         let mut numbers = [0u8; MAX_PAGE_ACCOUNTS];
         for (i, view) in accounts.iter().enumerate() {
             let page = cast::<TokenBoard>(bytes(view))?.page;
-            let seeds: [&[u8]; 2] = [BOARD_SEED, &[page]];
+            let seeds = board_seeds(payer, &page)?;
             if writable {
-                load_mut::<TokenBoard, 2>(view, &seeds, program_id)?;
+                load_mut::<TokenBoard, 3>(view, &seeds, program_id)?;
             } else {
-                load::<TokenBoard, 2>(view, &seeds, program_id, false)?;
+                load::<TokenBoard, 3>(view, &seeds, program_id, false)?;
             }
             if numbers[..i].contains(&page) {
                 return Err(Error::BadParams.into());
@@ -117,46 +121,86 @@ impl<'a> Pages<'a> {
     }
 }
 
+/// The seeds of token board page `page`: `["board", page, nonce]`, the
+/// nonce the payer keeps for it.
+fn board_seeds<'a>(payer: &'a Payer, page: &'a u8) -> Result<[&'a [u8]; 3], ProgramError> {
+    let nonce = payer
+        .boards
+        .get(usize::from(*page))
+        .ok_or(Error::BadParams)?;
+    Ok([BOARD_SEED, core::slice::from_ref(page), nonce])
+}
+
 /// 8 `InitPage` (rollup; a reporter): `[reporter (s,w), registry, payer
-/// (w), target (w), system_program, magic_vault (w), magic_program]`. Data
-/// `kind u8, index u32`: kind 0 a token board page (`index` its number, up
-/// to 255), 1 a level board page (up to 65,535), 2 the state of index
-/// `index`.
+/// (w), target (w), system_program, magic_vault (w), magic_program]`, and
+/// for an index state the index's `level_page (w)`. Data `kind u8, index
+/// u32, nonce [8]`: kind 0 a token board page (`index` its number, below
+/// 32), 1 a level board page (below 64), 2 the state of index `index`.
+///
+/// The account is made at `[seed, index, nonce]`, and the nonce, which the
+/// reporter picks at random, goes into its parent in the same transaction:
+/// the payer for a page, the index's level slot for a state. A parent that
+/// already holds one refuses another (`AlreadyInitialized`), so there is
+/// one page of each number and one state an index. An address someone
+/// funded is refused (`AddressTaken`): send again with a fresh nonce.
 pub fn init_page(
     program_id: &Address,
     accounts: &[AccountView],
     data: &mut Reader,
 ) -> ProgramResult {
-    let [reporter, registry, payer, target, _system, magic_vault, magic_program, ..] = accounts
+    let [reporter, registry, payer, target, _system, magic_vault, magic_program, rest @ ..] =
+        accounts
     else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
     let kind = data.u8()?;
     let index = data.u32()?;
+    let nonce = magicblock::read_nonce(data)?;
     data.end()?;
     let registry = load_registry(registry, program_id)?;
     require_reporter(registry, reporter)?;
-    let payer_bump = payer_bump(payer, program_id)?;
+    let payer_state = load_payer_mut(payer, program_id)?;
+    let payer_bump = payer_state.bump;
 
     let index_bytes = index.to_le_bytes();
-    let (seed, index_seed, len): (&[u8], &[u8], usize) = match kind {
-        page_kind::TOKEN_BOARD if index <= u32::from(u8::MAX) => {
-            (BOARD_SEED, &index_bytes[..1], TokenBoard::LEN)
-        }
-        page_kind::LEVEL_BOARD if index <= u32::from(u16::MAX) => {
-            (LEVELS_SEED, &index_bytes[..2], LevelBoard::LEN)
-        }
+    let number = usize::try_from(index).map_err(|_| Error::BadParams)?;
+    let (seed, index_seed, len, parent): (&[u8], &[u8], usize, &mut Nonce) = match kind {
+        page_kind::TOKEN_BOARD if number < BOARD_PAGES => (
+            BOARD_SEED,
+            &index_bytes[..1],
+            TokenBoard::LEN,
+            &mut payer_state.boards[number],
+        ),
+        page_kind::LEVEL_BOARD if number < LEVEL_PAGES => (
+            LEVELS_SEED,
+            &index_bytes[..2],
+            LevelBoard::LEN,
+            &mut payer_state.levels[number],
+        ),
         page_kind::INDEX_STATE if (1..=MAX_INDEX_ID).contains(&index) => {
-            (STATE_SEED, &index_bytes[..], IndexState::LEN)
+            let [level_page, ..] = rest else {
+                return Err(ProgramError::NotEnoughAccountKeys);
+            };
+            let slot = level_slot(level_page, payer_state, index, program_id)?;
+            slot.index_id = index;
+            (
+                STATE_SEED,
+                &index_bytes[..],
+                IndexState::LEN,
+                &mut slot.state_nonce,
+            )
         }
         _ => return Err(Error::BadParams.into()),
     };
-    let (address, bump) = Address::find_program_address(&[seed, index_seed], program_id);
+    if *parent != [0; 8] {
+        return Err(KitError::AlreadyInitialized.into());
+    }
+    let (address, bump) = Address::find_program_address(&[seed, index_seed, &nonce], program_id);
     if *target.address() != address {
         return Err(KitError::InvalidAccount.into());
     }
     let b = [bump];
-    let target_seeds = seeds!(seed, index_seed, &b);
+    let target_seeds = seeds!(seed, index_seed, &nonce, &b);
     let target_signer = Signer::from(&target_seeds);
     if registry.rollup() {
         let pb = [payer_bump];
@@ -178,19 +222,24 @@ pub fn init_page(
         page_kind::LEVEL_BOARD => init_header::<LevelBoard>(data, bump)?.page = index as u16,
         _ => init_header::<IndexState>(data, bump)?.id = index,
     }
+    *parent = nonce;
     Ok(())
 }
 
+/// A token board page, at the nonce `payer` (the program's payer account)
+/// keeps for its number.
 fn load_board_mut<'a>(
     view: &'a AccountView,
+    payer: &AccountView,
     program_id: &Address,
 ) -> Result<&'a mut TokenBoard, ProgramError> {
+    let payer = load_payer(payer, program_id)?;
     let page = cast::<TokenBoard>(bytes(view))?.page;
-    load_mut::<TokenBoard, 2>(view, &[BOARD_SEED, &[page]], program_id)
+    load_mut::<TokenBoard, 3>(view, &board_seeds(payer, &page)?, program_id)
 }
 
-/// 9 `SetToken` (rollup; a reporter): `[reporter (s), registry, page (w)]`.
-/// Data `slot u8, mint [32]`.
+/// 9 `SetToken` (rollup; a reporter): `[reporter (s), registry, payer,
+/// page (w)]`. Data `slot u8, mint [32]`.
 ///
 /// A mint goes into an empty slot, or into a retired one that no index
 /// state holds any more. The zero mint retires the slot instead: it keeps
@@ -201,14 +250,14 @@ pub fn set_token(
     accounts: &[AccountView],
     data: &mut Reader,
 ) -> ProgramResult {
-    let [reporter, registry, page, ..] = accounts else {
+    let [reporter, registry, payer, page, ..] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
     let slot = data.u8()?;
     let mint = data.key()?;
     data.end()?;
     require_reporter(load_registry(registry, program_id)?, reporter)?;
-    let board = load_board_mut(page, program_id)?;
+    let board = load_board_mut(page, payer, program_id)?;
     let slot = board
         .slots
         .get_mut(usize::from(slot))
@@ -259,8 +308,8 @@ fn check_price(
     })
 }
 
-/// 10 `PostPrices` (rollup; a reporter): `[reporter (s), registry, page
-/// (w)]`. Data `count u8` (1 to 40), then `count` times `slot u8, price
+/// 10 `PostPrices` (rollup; a reporter): `[reporter (s), registry, payer,
+/// page (w)]`. Data `count u8` (1 to 40), then `count` times `slot u8, price
 /// u64, conf_bps u16, publish_time i64`.
 ///
 /// Each post is checked on its own with the kit's `check_post`: a positive
@@ -273,7 +322,7 @@ pub fn post_prices(
     accounts: &[AccountView],
     data: &mut Reader,
 ) -> ProgramResult {
-    let [reporter, registry, page, ..] = accounts else {
+    let [reporter, registry, payer, page, ..] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
     let count = usize::from(data.u8()?);
@@ -281,7 +330,7 @@ pub fn post_prices(
         return Err(Error::BadParams.into());
     }
     require_reporter(load_registry(registry, program_id)?, reporter)?;
-    let board = load_board_mut(page, program_id)?;
+    let board = load_board_mut(page, payer, program_id)?;
     let now = now()?;
     for _ in 0..count {
         let index = data.u8()?;

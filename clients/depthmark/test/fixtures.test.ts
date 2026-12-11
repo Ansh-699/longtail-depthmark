@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { AccountRole, address, type AccountMeta, type Address, type Instruction } from "@solana/kit";
 import { describe, expect, it } from "vitest";
-import { addressBytes, delegationPdas, MAGIC_PROGRAM_ID, MAGIC_VAULT_ID, programError } from "rollup-kit-web";
+import { addressBytes, delegationPdas, HYDRA_EPHEMERAL_PROGRAM_ID, MAGIC_PROGRAM_ID, MAGIC_VAULT_ID, programError } from "rollup-kit-web";
 
 import * as dm from "../src/index.js";
 
@@ -28,7 +28,11 @@ const recorded = (name: string) => {
   if (!found) throw new Error(`no recorded instruction ${name}`);
   return { data: found.data, accounts: found.accounts };
 };
-const strings = (value: unknown): unknown => JSON.parse(JSON.stringify(value, (_, v) => (typeof v === "bigint" ? v.toString() : v)));
+const strings = (value: unknown): unknown => JSON.parse(JSON.stringify(value, (_, v) => (typeof v === "bigint" ? v.toString() : v instanceof Uint8Array ? hex(v) : v)));
+// The nonces the recorded run made each account at.
+const nonce = (name: string) => bytes(input.nonces[name]);
+const nonces: dm.IndexNonces = { state: nonce("state"), levels: nonce("levels0") };
+const page = (n: 0 | 1): dm.Page => [n, nonce(`board${n}`)];
 
 describe("the client against the Rust fixtures", () => {
   it("knows every program and reader error by its code", () => {
@@ -41,6 +45,7 @@ describe("the client against the Rust fixtures", () => {
     }
     // The kit's errors are in the same table and nothing else is.
     expect(dm.explain({ InstructionError: [0, { Custom: 0x6b04 }] })?.name).toBe("Unauthorized");
+    expect(dm.explain({ InstructionError: [0, { Custom: 0x6b0a }] })?.name).toBe("AddressTaken");
     expect(dm.explain({ InstructionError: [0, { Custom: 1 }] })).toBeNull();
     expect(programError("no error here", dm.ALL_ERRORS)).toBeNull();
   });
@@ -48,7 +53,7 @@ describe("the client against the Rust fixtures", () => {
   it("uses the program's opcodes and constants", () => {
     expect(dm.PLACEHOLDER_PROGRAM_ID).toBe(fixture.programId);
     expect(dm.OPCODE).toEqual(fixture.opcodes);
-    expect(dm.HYDRA_PROGRAM_ID).toBe(pdas.hydraProgram);
+    expect(HYDRA_EPHEMERAL_PROGRAM_ID).toBe(pdas.hydraProgram);
     expect(MAGIC_VAULT_ID).toBe(pdas.magicVault);
     expect(MAGIC_PROGRAM_ID).toBe(pdas.magicProgram);
     const ours = {
@@ -60,6 +65,8 @@ describe("the client against the Rust fixtures", () => {
       maxPages: dm.MAX_PAGES,
       maxPosts: dm.MAX_POSTS,
       maxIndexId: dm.MAX_INDEX_ID,
+      boardPages: dm.BOARD_PAGES,
+      levelPages: dm.LEVEL_PAGES,
       bps: dm.BPS,
       weightOne: dm.WEIGHT_ONE,
       levelScale: dm.LEVEL_SCALE.toString(),
@@ -98,31 +105,38 @@ describe("the client against the Rust fixtures", () => {
   it("derives every address the program derives", async () => {
     const payer = await dm.payerPda(program);
     const delegation = await delegationPdas(payer, program);
+    const crankNonce = bytes(input.crank.nonce);
     const ours = {
       registry: await dm.registryPda(program),
       payer,
       spec: await dm.specPda(program, id),
-      board0: await dm.boardPda(program, 0),
-      board1: await dm.boardPda(program, 1),
-      board255: await dm.boardPda(program, 255),
-      state: await dm.statePda(program, id),
-      levels0: await dm.levelsPda(program, 0),
-      levels300: await dm.levelsPda(program, 300),
-      levelPageOf40000: await dm.levelPagePda(program, 40_000),
-      crank: await dm.crankPda(program, input.crank.kind, id, input.crank.nonce),
-      crankSeed: hex(dm.crankSeed(input.crank.kind, id, input.crank.nonce)),
+      board0: await dm.boardPda(program, 0, nonce("board0")),
+      board1: await dm.boardPda(program, 1, nonce("board1")),
+      board31: await dm.boardPda(program, 31, nonce("board31")),
+      state: await dm.statePda(program, id, nonce("state")),
+      levels0: await dm.levelsPda(program, 0, nonce("levels0")),
+      levels63: await dm.levelsPda(program, 63, nonce("levels63")),
+      levelPageOf8000: await dm.levelPagePda(program, 8_000, nonce("levels62")),
+      crank: await dm.crankAddress(program, input.crank.kind, id, crankNonce),
+      crankSeed: hex(dm.crankSeedOf(input.crank.kind, id, crankNonce)),
       delegationBuffer: delegation.buffer,
       delegationRecord: delegation.record,
       delegationMetadata: delegation.metadata,
     };
     for (const [name, value] of Object.entries(ours)) expect(value, name).toBe(pdas[name]);
-    expect([dm.pageOf(40_000), dm.slotOf(40_000)]).toEqual([312, 64]);
+    expect([dm.pageOf(8_000), dm.slotOf(8_000)]).toEqual([62, 64]);
     // Out-of-range numbers are refused, not wrapped into another address.
-    expect(() => dm.boardPda(program, 256)).toThrow(RangeError);
-    expect(() => dm.levelsPda(program, 65_536)).toThrow(RangeError);
+    expect(() => dm.boardPda(program, dm.BOARD_PAGES, nonce("board0"))).toThrow(RangeError);
+    expect(() => dm.levelsPda(program, dm.LEVEL_PAGES, nonce("levels0"))).toThrow(RangeError);
     expect(() => dm.specPda(program, -1)).toThrow(RangeError);
-    expect(() => dm.levelPagePda(program, 0)).toThrow(RangeError);
-    expect(() => dm.levelPagePda(program, dm.MAX_INDEX_ID + 1)).toThrow(RangeError);
+    expect(() => dm.levelPagePda(program, 0, nonce("levels0"))).toThrow(RangeError);
+    expect(() => dm.levelPagePda(program, dm.MAX_INDEX_ID + 1, nonce("levels0"))).toThrow(RangeError);
+    // An account the parent has no nonce for has no address yet.
+    for (const missing of [null, new Uint8Array(8), new Uint8Array(7).fill(1)]) {
+      expect(() => dm.boardPda(program, 0, missing)).toThrow(/nonce/);
+      expect(() => dm.statePda(program, id, missing)).toThrow(/nonce/);
+      expect(() => dm.crankSeedOf(0, id, missing)).toThrow(/nonce/);
+    }
   });
 
   it("decodes live accounts to the values Rust read from them", () => {
@@ -145,8 +159,15 @@ describe("the client against the Rust fixtures", () => {
     expect(strings(board.slots.slice(0, 4).map(({ empty: _, ...slot }) => slot))).toEqual(s.board.values.slots);
     expect(board.slots.slice(0, 4).map((slot) => slot.empty)).toEqual([false, false, false, true]);
 
+    // The payer keeps the nonce of each page the run made, and nothing else.
+    const payerState = dm.decodePayer(bytes(s.payer.hex));
+    expect(strings(payerState)).toEqual(s.payer.values);
+    expect(payerState.boards[0]).toEqual(nonce("board0"));
+    expect(payerState.levels.filter(Boolean)).toHaveLength(1);
+
     const state = dm.decodeIndexState(bytes(s.state.hex));
     expect(strings(state)).toEqual(s.state.values);
+    expect(state.cranks[0]).toEqual(bytes(input.crank.nonce));
     // Both weight columns sum to exactly one, as the program guarantees.
     expect(state.constituents.reduce((sum, c) => sum + c.dwSell, 0)).toBe(dm.WEIGHT_ONE);
     expect(state.constituents.reduce((sum, c) => sum + c.dwCap, 0)).toBe(dm.WEIGHT_ONE);
@@ -156,6 +177,8 @@ describe("the client against the Rust fixtures", () => {
     expect(levels.slots).toHaveLength(dm.SLOTS_PER_PAGE);
     expect(dm.slotOf(id)).toBe(s.levels.values.slot);
     expect(strings(levels.slots[dm.slotOf(id)])).toEqual(s.levels.values.level);
+    expect(levels.slots[dm.slotOf(id)].stateNonce).toEqual(nonce("state"));
+    expect(levels.slots[dm.slotOf(id) + 1].stateNonce).toBeNull();
   });
 
   it("refuses bytes that are not the account asked for", () => {
@@ -166,6 +189,7 @@ describe("the client against the Rust fixtures", () => {
     // A level page is shorter than a token page, and a state is not one either.
     expect(() => dm.decodeTokenBoard(bytes(s.levels.hex))).toThrow(/too short/);
     expect(() => dm.decodeLevelBoard(new Uint8Array(dm.LAYOUT.LevelBoard.size))).toThrow(/DMLEVELS/);
+    expect(() => dm.decodePayer(bytes(s.registry.hex))).toThrow();
     expect(() => dm.decodeIndexState(bytes(s.state.hex).subarray(0, 1_000))).toThrow(/too short/);
   });
 
@@ -190,7 +214,8 @@ describe("the client against the Rust fixtures", () => {
     const roles = { guardian, reporters: [reporter, secondReporter] as const, maxPerCreator: input.maxPerCreator };
     const weights: dm.Weight[] = input.weights.map(([mint, sell, cap]: [string, number, number]) => [address(mint), sell, cap]);
     const posts: dm.Post[] = input.posts;
-    const { refs, pages, maxAgeS } = input.reseed;
+    const { refs, maxAgeS } = input.reseed;
+    const pages = [page(0), page(1)];
     const crank = input.crank;
     const built: Record<string, Instruction> = {
       // The fixture's registry was initialised with the zero address in the second reporter slot.
@@ -200,18 +225,18 @@ describe("the client against the Rust fixtures", () => {
       initPayer: await dm.initPayer(program, { admin, lamports: input.payerLamports, rollup: true }),
       createIndex: await dm.createIndex(program, { payer: admin, creator, id, ...input.index }),
       setWeights: await dm.setWeights(program, { reporter, id, epoch: 1, weights }),
-      initPageBoard: await dm.initPage(program, { reporter, kind: "tokenBoard", page: 0 }),
-      initPageLevels: await dm.initPage(program, { reporter, kind: "levelBoard", page: 0 }),
-      initPageState: await dm.initPage(program, { reporter, kind: "indexState", id }),
-      setToken: await dm.setToken(program, { reporter, ...input.setToken, mint: address(input.setToken.mint) }),
-      postPrices: await dm.postPrices(program, { reporter, page: 0, posts }),
-      reseed: await dm.reseed(program, { reporter, id, refs, pages, maxAgeS }),
-      updateLevel: await dm.updateLevel(program, { id, pages }),
-      scheduleCrank: await dm.scheduleCrank(program, { reporter, id, kind: "updateLevel", intervalSlots: crank.intervalSlots, remaining: crank.remaining, nonce: crank.nonce, pages }),
-      cancelCrank: await dm.cancelCrank(program, { reporter, id, kind: "updateLevel", nonce: crank.nonce }),
-      roll: await dm.roll(program, { id, pages }),
+      initPageBoard: await dm.initPage(program, { reporter, kind: "tokenBoard", page: 0, nonce: nonce("board0") }),
+      initPageLevels: await dm.initPage(program, { reporter, kind: "levelBoard", page: 0, nonce: nonce("levels0") }),
+      initPageState: await dm.initPage(program, { reporter, kind: "indexState", id, nonce: nonce("state"), levels: nonce("levels0") }),
+      setToken: await dm.setToken(program, { reporter, page: page(input.setToken.page), slot: input.setToken.slot, mint: address(input.setToken.mint) }),
+      postPrices: await dm.postPrices(program, { reporter, page: page(0), posts }),
+      reseed: await dm.reseed(program, { reporter, id, nonces, refs, pages, maxAgeS }),
+      updateLevel: await dm.updateLevel(program, { id, nonces, pages }),
+      scheduleCrank: await dm.scheduleCrank(program, { reporter, id, nonces, kind: "updateLevel", intervalSlots: crank.intervalSlots, remaining: crank.remaining, nonce: bytes(crank.nonce), pages }),
+      cancelCrank: await dm.cancelCrank(program, { reporter, id, kind: "updateLevel", nonce: bytes(crank.nonce) }),
+      roll: await dm.roll(program, { id, nonces, pages }),
       retireIndex: await dm.retireIndex(program, { signer: creator, id }),
-      closeState: await dm.closeState(program, { reporter, id, pages }),
+      closeState: await dm.closeState(program, { reporter, id, nonces, pages }),
       closeIndex: await dm.closeIndex(program, { signer: creator, id, rentTo: admin }),
     };
     expect(Object.keys(built)).toEqual(fixture.instructions.map((i: { name: string }) => i.name));
@@ -226,16 +251,21 @@ describe("the client against the Rust fixtures", () => {
     const local = await dm.initPayer(program, { admin, lamports: 0, rollup: false });
     expect(local.accounts).toHaveLength(4);
     // Retiring a slot is SetToken with the zero address.
-    const retire = await dm.setToken(program, { reporter, page: 0, slot: 3 });
+    const retire = await dm.setToken(program, { reporter, page: page(0), slot: 3 });
     expect(hex(retire.data ?? [])).toBe("0903" + "00".repeat(32));
+    // A page's nonce from a decoded payer.
+    const payerState = dm.decodePayer(bytes(fixture.samples.payer.hex));
+    expect(dm.pagesOf(payerState, [1, 0])).toEqual([page(1), page(0)]);
     // An emergency set of weights and a resume level.
     const emergency = await dm.setWeights(program, { reporter, id, epoch: 2, emergency: true, weights: [] });
     expect(hex(emergency.data ?? [])).toBe("05" + "02000000" + "01" + "00");
-    const resume = await dm.reseed(program, { reporter, id, refs: [[2, 9]], pages: [2], resumeLevel: 1_234_567_890n, resumeCapLevel: 7n });
-    expect(hex(resume.data ?? [])).toBe("0b" + "d202964900000000" + "0700000000000000" + "0000" + "01" + "0209");
-    const rollCrank = await dm.scheduleCrank(program, { reporter, id, kind: "roll", intervalSlots: 1_728_000, remaining: 30, nonce: 8, pages: [0] });
+    const resume = await dm.reseed(program, { reporter, id, nonces, refs: [[1, 9]], pages: [page(1)], resumeLevel: 1_234_567_890n, resumeCapLevel: 7n });
+    expect(hex(resume.data ?? [])).toBe("0b" + "d202964900000000" + "0700000000000000" + "0000" + "01" + "0109");
+    const eight = Uint8Array.from([8, 0, 0, 0, 0, 0, 0, 1]);
+    const rollCrank = await dm.scheduleCrank(program, { reporter, id, nonces, kind: "roll", intervalSlots: 1_728_000, remaining: 30, nonce: eight, pages: [page(0)] });
     expect(hex(rollCrank.data ?? []).slice(0, 4)).toBe("0e01");
-    expect(rollCrank.accounts?.[6].address).toBe(await dm.crankPda(program, dm.CRANK_KIND.roll, id, 8));
+    expect(hex(rollCrank.data ?? []).slice(-16)).toBe(hex(eight));
+    expect(rollCrank.accounts?.[6].address).toBe(await dm.crankAddress(program, dm.CRANK_KIND.roll, id, eight));
     expect(hex(addressBytes(creator))).toHaveLength(64);
   });
 
@@ -245,9 +275,12 @@ describe("the client against the Rust fixtures", () => {
     await expect(dm.createIndex(program, { ...index, name: "x".repeat(33) })).rejects.toThrow(RangeError);
     await expect(dm.createIndex(program, { ...index, rule: "x".repeat(511) })).rejects.toThrow(RangeError);
     await expect(dm.createIndex(program, { ...index, capBps: 70_000 })).rejects.toThrow(RangeError);
-    await expect(dm.postPrices(program, { reporter, page: 0, posts: [] })).rejects.toThrow(RangeError);
-    await expect(dm.postPrices(program, { reporter, page: 0, posts: Array.from({ length: 41 }, () => [0, 1, 0, 0] as const) })).rejects.toThrow(RangeError);
-    await expect(dm.postPrices(program, { reporter, page: 0, posts: [[0, -1, 0, 0]] })).rejects.toThrow(RangeError);
+    await expect(dm.postPrices(program, { reporter, page: page(0), posts: [] })).rejects.toThrow(RangeError);
+    await expect(dm.postPrices(program, { reporter, page: page(0), posts: Array.from({ length: 41 }, () => [0, 1, 0, 0] as const) })).rejects.toThrow(RangeError);
+    await expect(dm.postPrices(program, { reporter, page: page(0), posts: [[0, -1, 0, 0]] })).rejects.toThrow(RangeError);
+    // No account is made, nor a crank scheduled, at a nonce of zeros.
+    await expect(dm.initPage(program, { reporter, kind: "tokenBoard", page: 2, nonce: new Uint8Array(8) })).rejects.toThrow(/nonce/);
+    await expect(dm.scheduleCrank(program, { reporter, id, nonces, kind: "roll", intervalSlots: 1, nonce: new Uint8Array(8), pages: [page(0)] })).rejects.toThrow(/nonce/);
     const many: dm.Weight[] = Array.from({ length: 26 }, () => [creator, 1, 1]);
     await expect(dm.setWeights(program, { reporter, id, epoch: 1, weights: many })).rejects.toThrow(RangeError);
   });

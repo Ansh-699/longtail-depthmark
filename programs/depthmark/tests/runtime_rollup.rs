@@ -85,10 +85,19 @@ fn creation_delegates(dlp: Dlp) {
         !world.env.exists(&buffer),
         "the buffer's lamports went back"
     );
-    // Delegation keeps the account's bytes and what it was funded with.
+    // Delegation keeps the account's bytes and what it was funded with. It
+    // holds no page nonce yet.
     let state = world.env.get::<Payer>(&payer());
     assert_eq!((state.disc, state.version), (*b"DMPAYER_", 1));
-    let rent = world.env.svm.minimum_balance_for_rent_exemption(16);
+    assert!(state
+        .boards
+        .iter()
+        .chain(&state.levels)
+        .all(|n| *n == [0; 8]));
+    let rent = world
+        .env
+        .svm
+        .minimum_balance_for_rent_exemption(size_of::<Payer>());
     assert_eq!(world.env.lamports(&payer()), rent + PAYER_LAMPORTS);
     // The admin paid that, a fee and the delegation records, nothing more.
     let spent = before - world.env.lamports(&admin);
@@ -199,10 +208,11 @@ fn pages_and_states_are_ephemeral_accounts_sponsored_by_the_payer() {
         (page_kind::TOKEN_BOARD, 2, board(2), size_of::<TokenBoard>()),
         (
             page_kind::LEVEL_BOARD,
-            7,
-            levels(7),
+            0,
+            levels(0),
             size_of::<LevelBoard>(),
         ),
+        // Index 9 lives on level page 0.
         (page_kind::INDEX_STATE, 9, state(9), size_of::<IndexState>()),
     ];
     for (kind, index, target, len) in cases {
@@ -232,14 +242,21 @@ fn pages_and_states_are_ephemeral_accounts_sponsored_by_the_payer() {
         assert_eq!(world.env.data(&target).len(), len);
         // The reporter paid the transaction fee and no rent.
         assert_eq!(world.env.lamports(&reporter.pubkey()), lamports - 5_000);
+        // The parent keeps the nonce, so there is no second one.
         assert_err(
             world.init_page_as(&reporter, kind, index, target),
-            ProgramError::AccountAlreadyInitialized,
+            KitError::AlreadyInitialized,
         );
     }
     assert_eq!(world.env.get::<TokenBoard>(&board(2)).page, 2);
-    assert_eq!(world.env.get::<LevelBoard>(&levels(7)).page, 7);
+    assert_eq!(world.env.get::<LevelBoard>(&levels(0)).page, 0);
     assert_eq!(world.state(9).id, 9);
+    let payer_state = world.payer();
+    assert_eq!(
+        (payer_state.boards[2], payer_state.levels[0]),
+        (board_nonce(2), levels_nonce(0))
+    );
+    assert_eq!(world.level(9).state_nonce, state_nonce(9));
 }
 
 #[test]
@@ -249,6 +266,7 @@ fn ephemeral_calls_need_the_real_vault_and_the_magic_program() {
     world.env.stage_ephemeral(board(0), size_of::<TokenBoard>());
     let mut data = vec![INIT_PAGE, page_kind::TOKEN_BOARD];
     data.extend_from_slice(&0u32.to_le_bytes());
+    data.extend_from_slice(&board_nonce(0));
     let create = |world: &mut World, vault: AccountMeta, magic: AccountMeta| {
         let accounts = vec![
             ws(reporter.pubkey()),
@@ -451,7 +469,7 @@ fn schedule_crank_creates_a_hydra_crank_for_the_instruction_a_client_sends() {
         } else {
             world.update_level_ix(id, &[0, 1])
         };
-        let seed = crank_seed(kind, id, nonce);
+        let seed = crank_seed(kind, id, &crank_nonce(nonce));
         assert_eq!(
             calls[0].data,
             hydra_create(
@@ -659,16 +677,18 @@ fn close_state_closes_the_ephemeral_account() {
     }
 }
 
-/// Every account the rollup creates for Depthmark, and both cranks, sits
-/// at an address anyone can work out before it exists: a page number, an
-/// index id, and for a crank the spec's epoch, which `depthmarkd` passes as
-/// the nonce. A stranger who sends lamports there on Solana first (about
-/// 0.001 SOL each) leaves a system account the Magic program and Hydra
-/// will not create over (spike 4 in rollup-kit's README), and the kit now
-/// refuses it with `AddressTaken` before calling them. The block lasts as
-/// long as the lamports stay: the reporter's retries fail the same way.
+/// Every account the rollup creates for Depthmark, and both cranks, ends
+/// with a nonce the reporter picks for the transaction that makes it, and
+/// that transaction writes it into the account's parent (rollup-kit's
+/// "Addresses nobody can block"). Until acfb2a0 each sat at an address
+/// anyone could work out: `["board", page]`, `["levels", page]`,
+/// `["state", id]`, and the cranks at the spec's epoch as their nonce, and
+/// a stranger's lamports there blocked them for as long as they stayed.
+/// Funding those addresses now blocks nothing. A stranger who funded the
+/// address of the very nonce sent is refused with `AddressTaken` before
+/// anything is made, and the next nonce works.
 #[test]
-fn a_stranger_blocks_every_rollup_account_and_crank_at_its_fixed_address() {
+fn a_stranger_cannot_block_the_rollup_accounts_or_the_cranks() {
     let mut world = in_rollup();
     let id = world.create_index(&IndexParams::default());
     let weights: Vec<Weight> = FIVE
@@ -677,27 +697,62 @@ fn a_stranger_blocks_every_rollup_account_and_crank_at_its_fixed_address() {
         .map(|(i, (sell, cap))| (mint(i as u8 + 1), *sell, *cap))
         .collect();
     world.set_weights(id, 1, 0, &weights).unwrap();
-    for target in [board(0), levels(0), state(id)] {
+    // The addresses anyone could work out before.
+    for target in [
+        pda(&[BOARD_SEED, &[0]]),
+        pda(&[LEVELS_SEED, &0u16.to_le_bytes()]),
+        pda(&[STATE_SEED, &id.to_le_bytes()]),
+    ] {
         world.env.squat(target);
     }
-    for _ in 0..2 {
-        assert_err(world.init_board(0), KitError::AddressTaken);
-        assert_err(world.init_levels(0), KitError::AddressTaken);
-        assert_err(world.init_state(id), KitError::AddressTaken);
+    let reporter = world.reporter_key();
+    let guessed = [0x66; 8];
+    let cases = [
+        (page_kind::TOKEN_BOARD, 0, board_at(0, &guessed)),
+        (page_kind::LEVEL_BOARD, 0, levels_at(0, &guessed)),
+        (page_kind::INDEX_STATE, id, state_at(id, &guessed)),
+    ];
+    for (kind, index, at_guess) in cases {
+        world.env.squat(at_guess);
+        assert_err(
+            world.init_page_with(&reporter, kind, index, guessed, at_guess),
+            KitError::AddressTaken,
+        );
+        assert_eq!(world.env.owner(&at_guess), Some(SYSTEM), "nothing made");
+        // Another nonce.
+        match kind {
+            page_kind::TOKEN_BOARD => world.init_board(0),
+            page_kind::LEVEL_BOARD => world.init_levels(0),
+            _ => world.init_state(id),
+        }
+        .expect("made at a fresh nonce");
     }
-    for target in [board(0), levels(0), state(id)] {
-        assert_eq!(world.env.owner(&target), Some(SYSTEM), "nothing was made");
-    }
+    assert_eq!(
+        (world.payer().boards[0], world.payer().levels[0]),
+        (board_nonce(0), levels_nonce(0))
+    );
+    assert_eq!(world.level(id).state_nonce, state_nonce(id));
 
-    // The cranks of an index that is live in the rollup, at the nonce the
-    // service would use: its spec's epoch.
+    // The cranks of an index live in the rollup.
     let (mut world, id, _) = index_in_rollup();
     let epoch = world.spec(id).epoch;
     for kind in [crank_kind::UPDATE_LEVEL, crank_kind::ROLL] {
-        world.env.squat(World::crank_address(kind, id, epoch));
+        // The old seed, with the epoch where the nonce now goes.
+        let mut old_seed = [0u8; 32];
+        old_seed[..9].copy_from_slice(b"depthmark");
+        old_seed[9] = kind;
+        old_seed[10..14].copy_from_slice(&id.to_le_bytes());
+        old_seed[14..18].copy_from_slice(&epoch.to_le_bytes());
+        world.env.squat(crank::crank_address(&payer(), &old_seed));
+        world.env.squat(World::crank_address(kind, id, 99));
         assert_err(
-            world.schedule_crank(id, kind, 600, 0, epoch, &[0, 1]),
+            world.schedule_crank(id, kind, 600, 0, 99, &[0, 1]),
             KitError::AddressTaken,
         );
+        assert_eq!(world.state(id).cranks[usize::from(kind)], [0; 8]);
+        world
+            .schedule_crank(id, kind, 600, 0, 1, &[0, 1])
+            .expect("scheduled at a fresh nonce");
+        assert_eq!(world.state(id).cranks[usize::from(kind)], crank_nonce(1));
     }
 }

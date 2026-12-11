@@ -22,6 +22,8 @@ tracing = "0.1"
 # Already built for feed-kit: account data from the RPC, and in tests the
 # transaction a mock RPC receives.
 base64 = "0.22"
+# Already built for feed-kit too: the nonces of what the rollup makes.
+rand = "0.8"
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

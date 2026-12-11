@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Initialises a deployed program: the registry and the payer on Solana,
 // the payer's first top-up, then the first token board page and level page
-// in the rollup.
+// in the rollup, each at a fresh nonce the payer keeps (an address someone
+// funded is refused with AddressTaken and the next nonce is tried).
 //
 //   node scripts/init.mjs --validator <validator> --reporter <address> [--guardian <address>] [--send]
 //
@@ -19,11 +20,11 @@
 // waits for the lamports to arrive in the rollup. depthmarkd keeps it
 // funded after that (PAYER_MIN_SOL, PAYER_TOPUP_SOL).
 import { address } from "@solana/kit";
-import { fetchAccounts, topUp, topUpRentPoolPda, transferInstruction, ZERO_ADDRESS } from "rollup-kit-web";
+import { fetchAccounts, topUp, topUpRentPoolPda, transferInstruction, withFreshNonce, ZERO_ADDRESS } from "rollup-kit-web";
 
 import { dm, setup } from "./lib.mjs";
 
-const { o, program, signer, rollup, run, er } = await setup("init", { reporter: "", guardian: "", "payer-lamports": "100000000", "topup-lamports": "100000000" });
+const { o, program, signer, rollup, run, l1, er } = await setup("init", { reporter: "", guardian: "", "payer-lamports": "100000000", "topup-lamports": "100000000" });
 const admin = signer.address;
 const reporter = o.reporter ? address(o.reporter) : admin;
 const roles = { guardian: o.guardian ? address(o.guardian) : ZERO_ADDRESS, reporters: [reporter, ZERO_ADDRESS], maxPerCreator: 3 };
@@ -52,6 +53,8 @@ if (rollup) {
 }
 // The pages are created where levels live: the rollup, or Solana itself in local mode.
 const layer = rollup ? "er" : "l1";
-await run(layer, "InitPage board 0", await dm.initPage(program, { reporter: admin, kind: "tokenBoard", page: 0 }));
-await run(layer, "InitPage levels 0", await dm.initPage(program, { reporter: admin, kind: "levelBoard", page: 0 }));
-console.log(`\nregistry ${await dm.registryPda(program)}\npayer    ${payer}\nboard 0  ${await dm.boardPda(program, 0)}\nlevels 0 ${await dm.levelsPda(program, 0)}`);
+const board = await withFreshNonce(async (nonce) => (await run(layer, "InitPage board 0", await dm.initPage(program, { reporter: admin, kind: "tokenBoard", page: 0, nonce })), nonce));
+const levels = await withFreshNonce(async (nonce) => (await run(layer, "InitPage levels 0", await dm.initPage(program, { reporter: admin, kind: "levelBoard", page: 0, nonce })), nonce));
+// Every reader finds the pages through the payer's nonces; this reads them back.
+const kept = o.send ? dm.decodePayer((await fetchAccounts(rollup ? er() : l1(), [payer]))[0].data) : { boards: [board], levels: [levels] };
+console.log(`\nregistry ${await dm.registryPda(program)}\npayer    ${payer}\nboard 0  ${await dm.boardPda(program, 0, kept.boards[0])}\nlevels 0 ${await dm.levelsPda(program, 0, kept.levels[0])}`);

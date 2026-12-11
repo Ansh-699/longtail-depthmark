@@ -5,6 +5,11 @@
 //! instructions are checked byte for byte against
 //! `clients/depthmark/fixtures/depthmark.json`, the same LiteSVM recording
 //! the TypeScript client reproduces.
+//!
+//! The rollup-only accounts end with a nonce their parent keeps: the pages'
+//! in the [`Payer`], a state's in its index's level slot, a crank's in the
+//! state. Builders take the decoded payer and the state's nonce and derive
+//! every address from them.
 
 use depthmark::{level::crank_seed, opcode, state::*};
 use feed_kit::solana::{find_program_address, AccountMeta, Instruction, Pubkey};
@@ -66,21 +71,31 @@ impl Program {
     pub fn spec(&self, id: u32) -> Pubkey {
         self.pda(&[INDEX_SEED, &id.to_le_bytes()])
     }
-    pub fn board(&self, page: u8) -> Pubkey {
-        self.pda(&[BOARD_SEED, &[page]])
+    /// Token board page `page` at `nonce`, the payer's `boards[page]`.
+    pub fn board(&self, page: u8, nonce: &Nonce) -> Pubkey {
+        self.pda(&[BOARD_SEED, &[page], nonce])
     }
-    pub fn state(&self, id: u32) -> Pubkey {
-        self.pda(&[STATE_SEED, &id.to_le_bytes()])
+    /// The state of index `id` at `nonce`, its level slot's `state_nonce`.
+    pub fn state(&self, id: u32, nonce: &Nonce) -> Pubkey {
+        self.pda(&[STATE_SEED, &id.to_le_bytes(), nonce])
     }
-    pub fn levels(&self, page: u16) -> Pubkey {
-        self.pda(&[LEVELS_SEED, &page.to_le_bytes()])
+    /// Level board page `page` at `nonce`, the payer's `levels[page]`.
+    pub fn levels(&self, page: u16, nonce: &Nonce) -> Pubkey {
+        self.pda(&[LEVELS_SEED, &page.to_le_bytes(), nonce])
     }
-    /// The level page index `id` lives in.
-    pub fn level_page(&self, id: u32) -> Pubkey {
-        self.levels(page_of(id) as u16)
+    /// The level page index `id` lives in, at the nonce `payer` keeps.
+    pub fn level_page(&self, payer: &Payer, id: u32) -> Pubkey {
+        let page = page_of(id) as u16;
+        let nonce = payer
+            .levels
+            .get(usize::from(page))
+            .copied()
+            .unwrap_or_default();
+        self.levels(page, &nonce)
     }
-    /// The Hydra crank `ScheduleCrank` creates for `(kind, id, nonce)`.
-    pub fn crank(&self, kind: u8, id: u32, nonce: u32) -> Pubkey {
+    /// The Hydra crank `ScheduleCrank` made for `(kind, id)` at `nonce`, the
+    /// state's `cranks[kind]`.
+    pub fn crank(&self, kind: u8, id: u32, nonce: &Nonce) -> Pubkey {
         find_program_address(
             &[b"crank", &self.payer(), &crank_seed(kind, id, nonce)],
             &crank::HYDRA_EPHEMERAL_PROGRAM_ID.to_bytes(),
@@ -94,11 +109,36 @@ impl Program {
             data,
         }
     }
-    fn boards(&self, pages: &[u8], writable: bool) -> impl Iterator<Item = AccountMeta> + '_ {
+    fn boards<'a>(
+        &'a self,
+        payer: &'a Payer,
+        pages: &[u8],
+        writable: bool,
+    ) -> impl Iterator<Item = AccountMeta> + 'a {
         let pages = pages.to_vec();
-        pages
-            .into_iter()
-            .map(move |page| meta(self.board(page), false, writable))
+        pages.into_iter().map(move |page| {
+            let nonce = payer
+                .boards
+                .get(usize::from(page))
+                .copied()
+                .unwrap_or_default();
+            meta(self.board(page, &nonce), false, writable)
+        })
+    }
+    /// An index's state, level page and the payer, in the order every level
+    /// instruction takes them after the spec.
+    fn index_accounts(
+        &self,
+        payer: &Payer,
+        id: u32,
+        state_nonce: &Nonce,
+        state_writable: bool,
+    ) -> [AccountMeta; 3] {
+        [
+            meta(self.state(id, state_nonce), false, state_writable),
+            w(self.level_page(payer, id)),
+            r(self.payer()),
+        ]
     }
 
     /// 5 `SetWeights` (Solana). `weights` sorted by mint.
@@ -126,41 +166,63 @@ impl Program {
     }
 
     /// 8 `InitPage`: `kind` from `page_kind`, `index` the page number or
-    /// the index id.
-    pub fn init_page(&self, reporter: &Pubkey, kind: u8, index: u32) -> Instruction {
+    /// the index id, at a fresh `nonce`; a state also takes its index's
+    /// level page, at the nonce `payer` keeps for it.
+    pub fn init_page(
+        &self,
+        reporter: &Pubkey,
+        kind: u8,
+        index: u32,
+        nonce: &Nonce,
+        payer: &Payer,
+    ) -> Instruction {
         let target = match kind {
-            page_kind::TOKEN_BOARD => self.board(index as u8),
-            page_kind::LEVEL_BOARD => self.levels(index as u16),
-            _ => self.state(index),
+            page_kind::TOKEN_BOARD => self.board(index as u8, nonce),
+            page_kind::LEVEL_BOARD => self.levels(index as u16, nonce),
+            _ => self.state(index, nonce),
         };
         let mut data = vec![opcode::INIT_PAGE, kind];
         data.extend_from_slice(&index.to_le_bytes());
-        self.ix(
-            data,
-            vec![
-                ws(*reporter),
-                r(self.registry()),
-                w(self.payer()),
-                w(target),
-                r(SYSTEM),
-                w(magicblock::EPHEMERAL_VAULT_ID.to_bytes()),
-                r(magicblock::MAGIC_PROGRAM_ID.to_bytes()),
-            ],
-        )
+        data.extend_from_slice(nonce);
+        let mut accounts = vec![
+            ws(*reporter),
+            r(self.registry()),
+            w(self.payer()),
+            w(target),
+            r(SYSTEM),
+            w(magicblock::EPHEMERAL_VAULT_ID.to_bytes()),
+            r(magicblock::MAGIC_PROGRAM_ID.to_bytes()),
+        ];
+        if kind == page_kind::INDEX_STATE {
+            accounts.push(w(self.level_page(payer, index)));
+        }
+        self.ix(data, accounts)
     }
 
     /// 9 `SetToken`; the zero mint retires the slot.
-    pub fn set_token(&self, reporter: &Pubkey, page: u8, slot: u8, mint: &Pubkey) -> Instruction {
+    pub fn set_token(
+        &self,
+        reporter: &Pubkey,
+        payer: &Payer,
+        page: u8,
+        slot: u8,
+        mint: &Pubkey,
+    ) -> Instruction {
         let mut data = vec![opcode::SET_TOKEN, slot];
         data.extend_from_slice(mint);
-        self.ix(
-            data,
-            vec![rs(*reporter), r(self.registry()), w(self.board(page))],
-        )
+        let mut accounts = vec![rs(*reporter), r(self.registry()), r(self.payer())];
+        accounts.extend(self.boards(payer, &[page], true));
+        self.ix(data, accounts)
     }
 
     /// 10 `PostPrices`: 1 to 40 posts for one page.
-    pub fn post_prices(&self, reporter: &Pubkey, page: u8, posts: &[Post]) -> Instruction {
+    pub fn post_prices(
+        &self,
+        reporter: &Pubkey,
+        payer: &Payer,
+        page: u8,
+        posts: &[Post],
+    ) -> Instruction {
         let mut data = vec![opcode::POST_PRICES, posts.len() as u8];
         for (slot, price, conf_bps, publish_time) in posts {
             data.push(*slot);
@@ -168,19 +230,21 @@ impl Program {
             data.extend_from_slice(&conf_bps.to_le_bytes());
             data.extend_from_slice(&publish_time.to_le_bytes());
         }
-        self.ix(
-            data,
-            vec![rs(*reporter), r(self.registry()), w(self.board(page))],
-        )
+        let mut accounts = vec![rs(*reporter), r(self.registry()), r(self.payer())];
+        accounts.extend(self.boards(payer, &[page], true));
+        self.ix(data, accounts)
     }
 
     /// 11 `Reseed`: `refs[i]` is the board `(page, slot)` of the spec's
     /// i-th constituent; `pages` the board pages of the new constituents
     /// and, at a rebalance, of the old ones.
+    #[allow(clippy::too_many_arguments)]
     pub fn reseed(
         &self,
         reporter: &Pubkey,
+        payer: &Payer,
         id: u32,
+        state_nonce: &Nonce,
         resume: (u64, u64),
         max_age_s: u16,
         refs: &[(u8, u8)],
@@ -194,68 +258,73 @@ impl Program {
         for (page, slot) in refs {
             data.extend_from_slice(&[*page, *slot]);
         }
-        let mut accounts = vec![
-            rs(*reporter),
-            r(self.registry()),
-            r(self.spec(id)),
-            w(self.state(id)),
-            w(self.level_page(id)),
-        ];
-        accounts.extend(self.boards(pages, true));
+        let mut accounts = vec![rs(*reporter), r(self.registry()), r(self.spec(id))];
+        accounts.extend(self.index_accounts(payer, id, state_nonce, true));
+        accounts.extend(self.boards(payer, pages, true));
         self.ix(data, accounts)
     }
 
     /// 12 `UpdateLevel`: no signer but the fee payer.
-    pub fn update_level(&self, id: u32, pages: &[u8]) -> Instruction {
-        let mut accounts = vec![r(self.spec(id)), r(self.state(id)), w(self.level_page(id))];
-        accounts.extend(self.boards(pages, false));
+    pub fn update_level(
+        &self,
+        payer: &Payer,
+        id: u32,
+        state_nonce: &Nonce,
+        pages: &[u8],
+    ) -> Instruction {
+        let mut accounts = vec![r(self.spec(id))];
+        accounts.extend(self.index_accounts(payer, id, state_nonce, false));
+        accounts.extend(self.boards(payer, pages, false));
         self.ix(vec![opcode::UPDATE_LEVEL], accounts)
     }
 
     /// 13 `Roll`. A crank sends it; the service only builds it in tests.
     #[allow(dead_code)]
-    pub fn roll(&self, id: u32, pages: &[u8]) -> Instruction {
-        let mut accounts = vec![r(self.spec(id)), w(self.state(id)), w(self.level_page(id))];
-        accounts.extend(self.boards(pages, false));
+    pub fn roll(&self, payer: &Payer, id: u32, state_nonce: &Nonce, pages: &[u8]) -> Instruction {
+        let mut accounts = vec![r(self.spec(id))];
+        accounts.extend(self.index_accounts(payer, id, state_nonce, true));
+        accounts.extend(self.boards(payer, pages, false));
         self.ix(vec![opcode::ROLL], accounts)
     }
 
     /// 14 `ScheduleCrank`: `kind` from `crank_kind`; `remaining` 0 is
-    /// forever.
+    /// forever; a fresh `nonce`, which the state then keeps.
     #[allow(clippy::too_many_arguments)]
     pub fn schedule_crank(
         &self,
         reporter: &Pubkey,
+        payer: &Payer,
         id: u32,
+        state_nonce: &Nonce,
         kind: u8,
         interval_slots: u64,
         remaining: u64,
-        nonce: u32,
+        nonce: &Nonce,
         pages: &[u8],
     ) -> Instruction {
         let mut data = vec![opcode::SCHEDULE_CRANK, kind];
         data.extend_from_slice(&interval_slots.to_le_bytes());
         data.extend_from_slice(&remaining.to_le_bytes());
-        data.extend_from_slice(&nonce.to_le_bytes());
+        data.extend_from_slice(nonce);
         let mut accounts = vec![
             rs(*reporter),
             r(self.registry()),
             r(self.spec(id)),
-            r(self.state(id)),
-            r(self.level_page(id)),
+            w(self.state(id, state_nonce)),
+            r(self.level_page(payer, id)),
             w(self.payer()),
             w(self.crank(kind, id, nonce)),
             w(magicblock::EPHEMERAL_VAULT_ID.to_bytes()),
             r(magicblock::MAGIC_PROGRAM_ID.to_bytes()),
             r(crank::HYDRA_EPHEMERAL_PROGRAM_ID.to_bytes()),
         ];
-        accounts.extend(self.boards(pages, false));
+        accounts.extend(self.boards(payer, pages, false));
         self.ix(data, accounts)
     }
 
     /// 16 `CancelCrank`: ends the crank `schedule_crank` made for
-    /// `(kind, id, nonce)`; its rent goes back to the payer.
-    pub fn cancel_crank(&self, reporter: &Pubkey, kind: u8, id: u32, nonce: u32) -> Instruction {
+    /// `(kind, id)` at `nonce`; its rent goes back to the payer.
+    pub fn cancel_crank(&self, reporter: &Pubkey, kind: u8, id: u32, nonce: &Nonce) -> Instruction {
         let accounts = vec![
             rs(*reporter),
             r(self.registry()),
@@ -271,18 +340,25 @@ impl Program {
     /// 15 `CloseState`. Not sent by any loop yet: closing a retired
     /// index's state is an operator step.
     #[allow(dead_code)]
-    pub fn close_state(&self, reporter: &Pubkey, id: u32, pages: &[u8]) -> Instruction {
+    pub fn close_state(
+        &self,
+        reporter: &Pubkey,
+        payer: &Payer,
+        id: u32,
+        state_nonce: &Nonce,
+        pages: &[u8],
+    ) -> Instruction {
         let mut accounts = vec![
             ws(*reporter),
             r(self.registry()),
             r(self.spec(id)),
-            w(self.state(id)),
-            w(self.level_page(id)),
+            w(self.state(id, state_nonce)),
+            w(self.level_page(payer, id)),
             w(self.payer()),
             w(magicblock::EPHEMERAL_VAULT_ID.to_bytes()),
             r(magicblock::MAGIC_PROGRAM_ID.to_bytes()),
         ];
-        accounts.extend(self.boards(pages, true));
+        accounts.extend(self.boards(payer, pages, true));
         self.ix(vec![opcode::CLOSE_STATE], accounts)
     }
 }
@@ -323,6 +399,15 @@ pub(crate) mod tests {
 
     fn key(value: &Value) -> Pubkey {
         pubkey(value.as_str().unwrap()).unwrap()
+    }
+
+    fn nonce(value: &Value) -> Nonce {
+        unhex(value.as_str().unwrap()).try_into().unwrap()
+    }
+
+    /// The payer as the recorded run left it: the nonces of its pages.
+    fn payer(fixture: &Value) -> Payer {
+        read(&unhex(fixture["samples"]["payer"]["hex"].as_str().unwrap())).unwrap()
     }
 
     /// The instruction in the fixture's form.
@@ -367,18 +452,28 @@ pub(crate) mod tests {
         assert_eq!(program.id, depthmark::ID.to_bytes());
         let id = f["inputs"]["indexId"].as_u64().unwrap() as u32;
         let pdas = &f["pdas"];
+        let nonces = &f["inputs"]["nonces"];
+        let mut far = payer(&f);
+        far.levels[62] = nonce(&nonces["levels62"]);
         for (name, address) in [
             ("registry", program.registry()),
             ("payer", program.payer()),
             ("spec", program.spec(id)),
-            ("board0", program.board(0)),
-            ("board1", program.board(1)),
-            ("board255", program.board(255)),
-            ("state", program.state(id)),
-            ("levels0", program.levels(0)),
-            ("levels300", program.levels(300)),
-            ("levelPageOf40000", program.level_page(40_000)),
-            ("crank", program.crank(crank_kind::UPDATE_LEVEL, id, 7)),
+            ("board0", program.board(0, &nonce(&nonces["board0"]))),
+            ("board1", program.board(1, &nonce(&nonces["board1"]))),
+            ("board31", program.board(31, &nonce(&nonces["board31"]))),
+            ("state", program.state(id, &nonce(&nonces["state"]))),
+            ("levels0", program.levels(0, &nonce(&nonces["levels0"]))),
+            ("levels63", program.levels(63, &nonce(&nonces["levels63"]))),
+            ("levelPageOf8000", program.level_page(&far, 8_000)),
+            (
+                "crank",
+                program.crank(
+                    crank_kind::UPDATE_LEVEL,
+                    id,
+                    &nonce(&f["inputs"]["crank"]["nonce"]),
+                ),
+            ),
         ] {
             assert_eq!(b58(&address), pdas[name].as_str().unwrap(), "{name}");
         }
@@ -425,6 +520,10 @@ pub(crate) mod tests {
             .map(|r| (r[0].as_u64().unwrap() as u8, r[1].as_u64().unwrap() as u8))
             .collect();
         let pages = [0u8, 1];
+        let nonces = &input["nonces"];
+        let payer = payer(&f);
+        let state = nonce(&nonces["state"]);
+        let crank_nonce = nonce(&input["crank"]["nonce"]);
         let built = [
             (
                 "setWeights",
@@ -432,36 +531,67 @@ pub(crate) mod tests {
             ),
             (
                 "initPageBoard",
-                program.init_page(&reporter, page_kind::TOKEN_BOARD, 0),
+                program.init_page(
+                    &reporter,
+                    page_kind::TOKEN_BOARD,
+                    0,
+                    &nonce(&nonces["board0"]),
+                    &payer,
+                ),
             ),
             (
                 "initPageLevels",
-                program.init_page(&reporter, page_kind::LEVEL_BOARD, 0),
+                program.init_page(
+                    &reporter,
+                    page_kind::LEVEL_BOARD,
+                    0,
+                    &nonce(&nonces["levels0"]),
+                    &payer,
+                ),
             ),
             (
                 "initPageState",
-                program.init_page(&reporter, page_kind::INDEX_STATE, id),
+                program.init_page(&reporter, page_kind::INDEX_STATE, id, &state, &payer),
             ),
             (
                 "setToken",
-                program.set_token(&reporter, 0, 0, &key(&input["setToken"]["mint"])),
+                program.set_token(&reporter, &payer, 0, 0, &key(&input["setToken"]["mint"])),
             ),
-            ("postPrices", program.post_prices(&reporter, 0, &posts)),
+            (
+                "postPrices",
+                program.post_prices(&reporter, &payer, 0, &posts),
+            ),
             (
                 "reseed",
-                program.reseed(&reporter, id, (0, 0), 45, &refs, &pages),
+                program.reseed(&reporter, &payer, id, &state, (0, 0), 45, &refs, &pages),
             ),
-            ("updateLevel", program.update_level(id, &pages)),
+            (
+                "updateLevel",
+                program.update_level(&payer, id, &state, &pages),
+            ),
             (
                 "scheduleCrank",
-                program.schedule_crank(&reporter, id, crank_kind::UPDATE_LEVEL, 40, 0, 7, &pages),
+                program.schedule_crank(
+                    &reporter,
+                    &payer,
+                    id,
+                    &state,
+                    crank_kind::UPDATE_LEVEL,
+                    40,
+                    0,
+                    &crank_nonce,
+                    &pages,
+                ),
             ),
             (
                 "cancelCrank",
-                program.cancel_crank(&reporter, crank_kind::UPDATE_LEVEL, id, 7),
+                program.cancel_crank(&reporter, crank_kind::UPDATE_LEVEL, id, &crank_nonce),
             ),
-            ("roll", program.roll(id, &pages)),
-            ("closeState", program.close_state(&reporter, id, &pages)),
+            ("roll", program.roll(&payer, id, &state, &pages)),
+            (
+                "closeState",
+                program.close_state(&reporter, &payer, id, &state, &pages),
+            ),
         ];
         for (name, ix) in &built {
             assert_eq!(ix.program_id, program.id);
@@ -490,6 +620,14 @@ pub(crate) mod tests {
 
         let state: IndexState = read(&bytes("state")).unwrap();
         assert_eq!(pages_of(&state), [0, 1]);
+        assert_eq!(
+            state.cranks[0],
+            nonce(&f["inputs"]["crank"]["nonce"]),
+            "the state keeps its crank's nonce"
+        );
+        let payer: Payer = read(&bytes("payer")).unwrap();
+        assert_eq!(payer.boards[1], nonce(&f["inputs"]["nonces"]["board1"]));
+        assert_eq!(payer.levels[1], [0; 8], "no level page 1 was made");
         let board: TokenBoard = read(&bytes("board")).unwrap();
         assert_eq!(
             board.slots[0].price.to_string(),
@@ -499,6 +637,7 @@ pub(crate) mod tests {
         );
         let levels: LevelBoard = read(&bytes("levels")).unwrap();
         let level = &levels.slots[slot_of(state.id)];
+        assert_eq!(level.state_nonce, nonce(&f["inputs"]["nonces"]["state"]));
         assert_eq!(
             level.level.to_string(),
             samples["levels"]["values"]["level"]["level"]

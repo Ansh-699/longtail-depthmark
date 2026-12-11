@@ -97,7 +97,8 @@ fn a_new_index_starts_at_one_thousand() {
             live: 5,
             n: 5,
             flags: 0,
-            _pad: [0; 9],
+            state_nonce: state_nonce(id),
+            _pad: 0,
         }
     );
 }
@@ -363,7 +364,13 @@ fn update_level_refuses_wrong_accounts() {
             .env
             .send_payer(world.env.ix(vec![UPDATE_LEVEL], accounts))
     };
-    let good = vec![r(spec(id)), r(state(id)), w(level_page(id)), r(board(0))];
+    let good = vec![
+        r(spec(id)),
+        r(state(id)),
+        w(level_page(id)),
+        r(payer()),
+        r(board(0)),
+    ];
 
     let with = |index: usize, meta: AccountMeta| {
         let mut accounts = good.clone();
@@ -401,14 +408,19 @@ fn update_level_refuses_wrong_accounts() {
         send(&mut world, with(2, r(level_page(id)))),
         KitError::InvalidAccount,
     );
+    // Something else where the payer belongs: the pages' nonces are its.
+    assert_err(
+        send(&mut world, with(3, r(registry()))),
+        KitError::InvalidAccount,
+    );
     // The index's board page missing, replaced by another, or given twice.
-    assert_err(send(&mut world, good[..3].to_vec()), Error::MissingPage);
-    assert_err(send(&mut world, with(3, r(board(1)))), Error::MissingPage);
+    assert_err(send(&mut world, good[..4].to_vec()), Error::MissingPage);
+    assert_err(send(&mut world, with(4, r(board(1)))), Error::MissingPage);
     let mut twice = good.clone();
     twice.push(r(board(0)));
     assert_err(send(&mut world, twice), Error::BadParams);
     assert_err(
-        send(&mut world, with(3, r(level_page(id)))),
+        send(&mut world, with(4, r(level_page(id)))),
         KitError::InvalidAccount,
     );
     // More board pages than an instruction takes.
@@ -564,8 +576,22 @@ fn schedule_crank_checks_everything_in_local_mode() {
         .schedule_crank(id, crank_kind::UPDATE_LEVEL, 40, 0, 1, &[0])
         .unwrap();
     world
-        .schedule_crank(id, crank_kind::ROLL, 1_728_000, 30, 1, &[0])
+        .schedule_crank(id, crank_kind::ROLL, 1_728_000, 30, 2, &[0])
         .unwrap();
+    // The state keeps each kind's nonce, the tail of its crank's seed.
+    assert_eq!(world.state(id).cranks, [crank_nonce(1), crank_nonce(2)]);
+    // A nonce of zeros is refused: zeros mean "none scheduled".
+    let mut zero = world.schedule_crank_ix(&reporter.pubkey(), id, 0, 40, 0, 1, &[0]);
+    zero.data[18..26].fill(0);
+    assert_err(world.env.send(zero, &[&reporter]), KitError::InvalidValue);
+    // The state must be writable now: it keeps the nonce.
+    let mut read_only = world.schedule_crank_ix(&reporter.pubkey(), id, 0, 40, 0, 3, &[0]);
+    read_only.accounts[3] = r(state(id));
+    assert_err(
+        world.env.send(read_only, &[&reporter]),
+        KitError::InvalidAccount,
+    );
+    assert_eq!(world.state(id).cranks, [crank_nonce(1), crank_nonce(2)]);
 
     assert_err(
         world.schedule_crank(id, 2, 40, 0, 1, &[0]),
@@ -702,4 +728,46 @@ fn close_state_works_after_the_spec_is_gone() {
     assert_eq!(world.token(0, 0).refs, 1);
     world.update_level(other, &[0]).unwrap();
     assert_eq!(world.level(other).seq, 2);
+}
+
+/// Every instruction finds a page through the nonce the payer keeps for it
+/// and a state through the nonce its level slot keeps. The same bytes at
+/// the PDA of any other nonce, with that PDA's own bump (what a page or a
+/// state made at another nonce would look like), are refused everywhere.
+#[test]
+fn an_account_at_a_nonce_its_parent_does_not_keep_is_refused() {
+    let (mut world, id) = World::five();
+    let other = [9; 8];
+    // A copy of `address` at the PDA of `seeds` and the other nonce.
+    let stray = |world: &mut World, address: Address, seeds: &[&[u8]]| {
+        let seeds: Vec<&[u8]> = seeds.iter().copied().chain([&other[..]]).collect();
+        let (at, bump) = Address::find_program_address(&seeds, &ID);
+        let mut bytes = world.env.data(&address);
+        bytes[9] = bump;
+        world.env.install(at, bytes, ID);
+        at
+    };
+    let page = stray(&mut world, board(0), &[BOARD_SEED, &[0]]);
+    let levels_page = stray(
+        &mut world,
+        level_page(id),
+        &[LEVELS_SEED, &(page_of(id) as u16).to_le_bytes()],
+    );
+    let state_copy = stray(&mut world, state(id), &[STATE_SEED, &id.to_le_bytes()]);
+
+    world.tick(1);
+    let reporter = world.reporter_key();
+    let mut post = world.post_ix(&reporter.pubkey(), 0, &[(0, USD, 0, world.now())]);
+    post.accounts[3] = w(page);
+    assert_err(world.env.send(post, &[&reporter]), KitError::InvalidAccount);
+    let good = world.update_level_ix(id, &[0]);
+    for (index, wrong) in [(1, r(state_copy)), (2, w(levels_page)), (4, r(page))] {
+        let mut bad = good.clone();
+        bad.accounts[index] = wrong;
+        assert_err(world.env.send_payer(bad), KitError::InvalidAccount);
+    }
+    world
+        .env
+        .send_payer(good)
+        .expect("the accounts the parents name");
 }

@@ -6,26 +6,35 @@
 //! | --- | --- | --- | --- |
 //! | [`Registry`] | `"registry"` | Solana only, read in the rollup | 256 |
 //! | [`IndexSpec`] | `"index", id u32` | Solana only, read in the rollup | 1,560 |
-//! | [`Payer`] | `"payer"` | delegated | 16 |
-//! | [`TokenBoard`] | `"board", page u8` | rollup only (ephemeral) | 9,616 |
-//! | [`IndexState`] | `"state", id u32` | rollup only (ephemeral) | 1,448 |
-//! | `LevelBoard` | `"levels", page u16` | rollup only (ephemeral) | 9,232 |
+//! | [`Payer`] | `"payer"` | delegated | 784 |
+//! | [`TokenBoard`] | `"board", page u8, nonce` | rollup only (ephemeral) | 9,616 |
+//! | [`IndexState`] | `"state", id u32, nonce` | rollup only (ephemeral) | 1,464 |
+//! | `LevelBoard` | `"levels", page u16, nonce` | rollup only (ephemeral) | 9,232 |
 //!
 //! Prices, base prices, drifted weights and levels are derived from
 //! CoinGecko data and exist only in the rollup-only accounts, which cannot
 //! be committed to Solana. The Solana accounts hold what Depthmark itself
 //! decided: the rule and the weights.
+//!
+//! **Nonces.** Anyone who knows the address of an account the rollup is
+//! about to create can block it for good by sending it lamports on Solana
+//! first (rollup-kit's "Addresses nobody can block"). So each one ends with
+//! a nonce the reporter picks at random in the transaction that makes it,
+//! and that transaction writes the nonce into the account's parent: the
+//! payer for the pages ([`Payer::boards`], [`Payer::levels`]), the index's
+//! level slot for its state (`LevelSlot::state_nonce`), and the state for
+//! its cranks ([`IndexState::cranks`]). Every reader derives the address
+//! from the parent.
 
 use rollup_kit::account::Layout;
 
 pub use depthmark_reader::{
-    page_of, slot_of, LevelBoard, LevelSlot, FLAG_DEGRADED, FLAG_HALTED, LEVELS_SEED, LEVEL_SCALE,
-    SLOTS_PER_PAGE,
+    page_of, slot_of, LevelBoard, LevelSlot, Nonce, Payer, BOARD_PAGES, FLAG_DEGRADED, FLAG_HALTED,
+    LEVELS_SEED, LEVEL_PAGES, LEVEL_SCALE, PAYER_SEED, SLOTS_PER_PAGE,
 };
 
 pub const REGISTRY_SEED: &[u8] = b"registry";
 pub const INDEX_SEED: &[u8] = b"index";
-pub const PAYER_SEED: &[u8] = b"payer";
 pub const BOARD_SEED: &[u8] = b"board";
 pub const STATE_SEED: &[u8] = b"state";
 
@@ -40,8 +49,9 @@ pub const MAX_RULE_LEN: usize = 510;
 pub const TOKENS_PER_PAGE: usize = 150;
 /// Board pages one index may draw its constituents from.
 pub const MAX_PAGES: usize = 4;
-/// Index ids start at 1 and must leave the level page number in a `u16`.
-pub const MAX_INDEX_ID: u32 = (u16::MAX as u32 + 1) * SLOTS_PER_PAGE - 1;
+/// Index ids start at 1 and live on the level pages the payer keeps a
+/// nonce for.
+pub const MAX_INDEX_ID: u32 = LEVEL_PAGES as u32 * SLOTS_PER_PAGE - 1;
 
 /// Weights are in basis points on Solana...
 pub const BPS: u32 = 10_000;
@@ -164,17 +174,6 @@ pub struct IndexSpec {
     pub _tail: [u8; 4],
 }
 
-/// The program's fee payer in the rollup: sponsors the rollup-only accounts
-/// and the cranks.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct Payer {
-    pub disc: [u8; 8],
-    pub version: u8,
-    pub bump: u8,
-    pub _pad: [u8; 6],
-}
-
 /// One token's posted price.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -241,6 +240,9 @@ pub struct IndexState {
     /// A price older than this is stale for this index.
     pub max_age_s: u16,
     pub _pad2: [u8; 2],
+    /// The nonce of the index's last scheduled crank of each kind
+    /// (`crank_kind`), the tail of its seed; zeros: none scheduled.
+    pub cranks: [Nonce; 2],
     pub c: [StateConstituent; MAX_CONSTITUENTS],
 }
 
@@ -249,9 +251,6 @@ unsafe impl Layout for Registry {
 }
 unsafe impl Layout for IndexSpec {
     const DISC: [u8; 8] = *b"DMINDEXS";
-}
-unsafe impl Layout for Payer {
-    const DISC: [u8; 8] = *b"DMPAYER_";
 }
 unsafe impl Layout for TokenBoard {
     const DISC: [u8; 8] = *b"DMTOKENS";
@@ -264,11 +263,11 @@ const _: () = {
     assert!(size_of::<Registry>() == 256);
     assert!(size_of::<Constituent>() == 36);
     assert!(size_of::<IndexSpec>() == 1_560);
-    assert!(size_of::<Payer>() == 16);
+    assert!(size_of::<Payer>() == 784);
     assert!(size_of::<TokenSlot>() == 64);
     assert!(size_of::<TokenBoard>() == 9_616);
     assert!(size_of::<StateConstituent>() == 56);
-    assert!(size_of::<IndexState>() == 1_448);
+    assert!(size_of::<IndexState>() == 1_464);
     assert!(size_of::<LevelBoard>() == 9_232);
     // An account created by CPI and written in the same instruction.
     assert!(size_of::<TokenBoard>() <= 10_240);

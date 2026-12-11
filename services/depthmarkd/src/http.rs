@@ -523,7 +523,7 @@ mod tests {
             live: 7,
             n: 7,
             flags,
-            _pad: [0; 9],
+            ..LevelSlot::default()
         }
     }
 

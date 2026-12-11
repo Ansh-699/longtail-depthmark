@@ -2,7 +2,7 @@
  * Numbers the program fixes. `test/fixtures.test.ts` compares every one of
  * them with what the Rust side wrote into `fixtures/depthmark.json`.
  */
-import { address, type Address } from "@solana/kit";
+import { address } from "@solana/kit";
 
 /**
  * The address the program is built with when `DEPTHMARK_PROGRAM_ID` is not
@@ -10,8 +10,6 @@ import { address, type Address } from "@solana/kit";
  * builder here.
  */
 export const PLACEHOLDER_PROGRAM_ID = address("7kuV2SSUxHgBd1oHujCtsfhy3LLizchw6bYwESpYfzF1");
-/** Hydra's crank program in the rollup. */
-export const HYDRA_PROGRAM_ID: Address = address("eHyd5BU8QffvHi4GnXwxrK4WpS7pM2x9UGKHBWii7mf");
 
 export const OPCODE = {
   initRegistry: 0,
@@ -42,7 +40,11 @@ export const SLOTS_PER_PAGE = 128;
 export const MAX_PAGES = 4;
 /** Price posts in one `PostPrices`. */
 export const MAX_POSTS = 40;
-export const MAX_INDEX_ID = 8_388_607;
+/** Token board pages the payer keeps a nonce for. */
+export const BOARD_PAGES = 32;
+/** Level board pages the payer keeps a nonce for: 128 indices each. */
+export const LEVEL_PAGES = 64;
+export const MAX_INDEX_ID = 8_191;
 export const BPS = 10_000;
 /** Weights in the rollup are in billionths. */
 export const WEIGHT_ONE = 1_000_000_000;

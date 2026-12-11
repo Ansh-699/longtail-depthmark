@@ -33,10 +33,11 @@ fn price_all(world: &mut World, first_page: u8, price: u64) {
 #[test]
 fn the_largest_index_fits_a_crank() {
     let mut world = World::local();
-    for page in 0..8 {
+    let init_board = world.init_board(0).unwrap();
+    for page in 1..8 {
         world.init_board(page).unwrap();
     }
-    world.init_levels(0).unwrap();
+    let init_levels = world.init_levels(0).unwrap();
     // Mints 1 to 25 on pages 0 to 3, mints 101 to 125 on pages 4 to 7.
     for i in 0..25u8 {
         for (first_page, base) in [(0u8, 1u8), (4, 101)] {
@@ -58,7 +59,7 @@ fn the_largest_index_fits_a_crank() {
     let refs =
         |first_page: u8| -> Vec<(u8, u8)> { (0..25).map(|i| place(i, first_page)).collect() };
     let set_weights = world.set_weights(id, 1, 0, &weights(1)).unwrap();
-    world.init_state(id).unwrap();
+    let init_state = world.init_state(id).unwrap();
     let seed = world.reseed(id, &refs(0), &[0, 1, 2, 3]).unwrap();
 
     world.tick(100);
@@ -84,8 +85,16 @@ fn the_largest_index_fits_a_crank() {
     assert_eq!(world.level(id).level, 1_200_000_000);
     assert_eq!((world.token(0, 0).refs, world.token(4, 0).refs), (0, 1));
 
-    println!("compute units, 25 constituents on 4 pages:");
+    let schedule = world
+        .schedule_crank(id, crank_kind::UPDATE_LEVEL, 600, 0, 1, &[4, 5, 6, 7])
+        .unwrap();
+
+    println!("compute units, 25 constituents on 4 pages (local mode):");
     let rows = [
+        ("InitPage (token page)", &init_board),
+        ("InitPage (level page)", &init_levels),
+        ("InitPage (state)", &init_state),
+        ("ScheduleCrank (checks only)", &schedule),
         ("SetWeights", &set_weights),
         ("Reseed (new state)", &seed),
         ("UpdateLevel", &update),

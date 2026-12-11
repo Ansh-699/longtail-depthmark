@@ -148,7 +148,11 @@ fn layouts() -> Value {
             ("w_sell_bps", offset_of!(Constituent, w_sell_bps)),
             ("w_cap_bps", offset_of!(Constituent, w_cap_bps)),
         ]),
-        "Payer": layout(&Payer::DISC, size_of::<Payer>(), &[("bump", offset_of!(Payer, bump))]),
+        "Payer": layout(&Payer::DISC, size_of::<Payer>(), &[
+            ("bump", offset_of!(Payer, bump)),
+            ("boards", offset_of!(Payer, boards)),
+            ("levels", offset_of!(Payer, levels)),
+        ]),
         "TokenBoard": layout(&TokenBoard::DISC, size_of::<TokenBoard>(), &[
             ("bump", offset_of!(TokenBoard, bump)),
             ("page", offset_of!(TokenBoard, page)),
@@ -172,6 +176,7 @@ fn layouts() -> Value {
             ("base_time", offset_of!(IndexState, base_time)),
             ("id", offset_of!(IndexState, id)),
             ("max_age_s", offset_of!(IndexState, max_age_s)),
+            ("cranks", offset_of!(IndexState, cranks)),
             ("c", offset_of!(IndexState, c)),
         ]),
         "StateConstituent": layout(b"", size_of::<StateConstituent>(), &[
@@ -201,6 +206,7 @@ fn layouts() -> Value {
             ("live", offset_of!(LevelSlot, live)),
             ("n", offset_of!(LevelSlot, n)),
             ("flags", offset_of!(LevelSlot, flags)),
+            ("state_nonce", offset_of!(LevelSlot, state_nonce)),
         ]),
     })
 }
@@ -232,7 +238,17 @@ fn level_json(slot: &LevelSlot) -> Value {
         "live": slot.live,
         "n": slot.n,
         "flags": slot.flags,
+        "stateNonce": hex(&slot.state_nonce),
     })
+}
+
+/// A nonce as the client decodes it: hex, or null for "not made".
+fn nonce_json(nonce: &Nonce) -> Value {
+    if *nonce == [0; 8] {
+        Value::Null
+    } else {
+        json!(hex(nonce))
+    }
 }
 
 fn build() -> Value {
@@ -361,6 +377,8 @@ fn build() -> Value {
     let board_bytes = world.env.data(&board(0));
     let state_bytes = world.env.data(&state(id));
     let levels_bytes = world.env.data(&level_page(id));
+    let payer_bytes = world.env.data(&payer());
+    let payer_state = world.payer();
     let registry_state = world.registry();
     let spec_state = world.spec(id);
     let board_state: TokenBoard = world.env.get(&board(0));
@@ -407,7 +425,8 @@ fn build() -> Value {
             "maxConstituents": MAX_CONSTITUENTS, "minConstituents": MIN_CONSTITUENTS,
             "maxRuleLen": MAX_RULE_LEN, "tokensPerPage": TOKENS_PER_PAGE,
             "slotsPerPage": SLOTS_PER_PAGE, "maxPages": MAX_PAGES, "maxPosts": MAX_POSTS,
-            "maxIndexId": MAX_INDEX_ID, "bps": BPS, "weightOne": WEIGHT_ONE,
+            "maxIndexId": MAX_INDEX_ID, "boardPages": BOARD_PAGES, "levelPages": LEVEL_PAGES,
+            "bps": BPS, "weightOne": WEIGHT_ONE,
             "levelScale": LEVEL_SCALE.to_string(), "baseLevel": BASE_LEVEL.to_string(),
             "priceScale": USD.to_string(),
             "pauseCreate": PAUSE_CREATE, "pauseReporter": PAUSE_REPORTER,
@@ -443,7 +462,13 @@ fn build() -> Value {
             "setToken": {"page": 0, "slot": 0, "mint": mint(1).to_string()},
             "posts": first.iter().map(|(slot, price, conf, time)| json!([slot, price.to_string(), conf, time.to_string()])).collect::<Vec<_>>(),
             "reseed": {"maxAgeS": 45, "refs": places.iter().map(|(p, s)| json!([p, s])).collect::<Vec<_>>(), "pages": [0, 1]},
-            "crank": {"kind": crank_kind::UPDATE_LEVEL, "intervalSlots": "40", "remaining": "0", "nonce": 7},
+            "crank": {"kind": crank_kind::UPDATE_LEVEL, "intervalSlots": "40", "remaining": "0", "nonce": hex(&crank_nonce(7))},
+            "nonces": {
+                "board0": hex(&board_nonce(0)), "board1": hex(&board_nonce(1)),
+                "board31": hex(&board_nonce(31)), "levels0": hex(&levels_nonce(0)),
+                "levels62": hex(&levels_nonce(62)), "levels63": hex(&levels_nonce(63)),
+                "state": hex(&state_nonce(id)),
+            },
         },
         "pdas": {
             "registry": registry().to_string(),
@@ -451,13 +476,13 @@ fn build() -> Value {
             "spec": spec(id).to_string(),
             "board0": board(0).to_string(),
             "board1": board(1).to_string(),
-            "board255": board(255).to_string(),
+            "board31": board(31).to_string(),
             "state": state(id).to_string(),
             "levels0": levels(0).to_string(),
-            "levels300": levels(300).to_string(),
-            "levelPageOf40000": level_page(40_000).to_string(),
+            "levels63": levels(63).to_string(),
+            "levelPageOf8000": level_page(8_000).to_string(),
             "crank": World::crank_address(crank_kind::UPDATE_LEVEL, id, 7).to_string(),
-            "crankSeed": hex(&crank_seed(crank_kind::UPDATE_LEVEL, id, 7)),
+            "crankSeed": hex(&crank_seed(crank_kind::UPDATE_LEVEL, id, &crank_nonce(7))),
             "delegationBuffer": pda(&[b"buffer", payer().as_ref()]).to_string(),
             "delegationRecord": dlp(b"delegation", &payer()),
             "delegationMetadata": dlp(b"delegation-metadata", &payer()),
@@ -493,8 +518,13 @@ fn build() -> Value {
                 "page": board_state.page,
                 "slots": board_state.slots[..4].iter().map(token_json).collect::<Vec<_>>(),
             }},
+            "payer": {"hex": hex(&payer_bytes), "values": {
+                "boards": payer_state.boards.iter().map(nonce_json).collect::<Vec<_>>(),
+                "levels": payer_state.levels.iter().map(nonce_json).collect::<Vec<_>>(),
+            }},
             "state": {"hex": hex(&state_bytes), "values": {
                 "n": index_state.n, "epoch": index_state.epoch, "id": index_state.id,
+                "cranks": index_state.cranks.iter().map(nonce_json).collect::<Vec<_>>(),
                 "baseLevel": index_state.base_level.to_string(),
                 "baseCapLevel": index_state.base_cap_level.to_string(),
                 "baseTime": index_state.base_time.to_string(),

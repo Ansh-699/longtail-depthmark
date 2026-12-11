@@ -1,7 +1,8 @@
 #![cfg(feature = "runtime-tests")]
 //! `depthmark-reader` as another program uses it. `programs/consumer` is
 //! built for SBF and loaded next to Depthmark; it calls `read` on a level
-//! page and returns what it got, or fails with the reader's error.
+//! page and the payer that keeps the page's nonce, and returns what it got,
+//! or fails with the reader's error.
 
 mod common;
 use common::*;
@@ -20,6 +21,7 @@ fn with_consumer(mut world: World) -> World {
 #[derive(Clone, Copy)]
 struct Ask {
     page: Address,
+    payer: Address,
     program: Address,
     index_id: u32,
     max_age_s: u32,
@@ -30,6 +32,7 @@ impl Ask {
     fn of(id: u32) -> Self {
         Self {
             page: level_page(id),
+            payer: payer(),
             program: ID,
             index_id: id,
             max_age_s: 30,
@@ -45,7 +48,7 @@ fn ask(world: &mut World, ask: Ask) -> Result<Level, String> {
     data.extend_from_slice(&ask.max_conf_bps.to_le_bytes());
     let meta = world.env.send_payer(Instruction {
         program_id: CONSUMER,
-        accounts: vec![r(ask.page)],
+        accounts: vec![r(ask.page), r(ask.payer)],
         data,
     })?;
     let out = meta.return_data.data;
@@ -139,12 +142,52 @@ fn only_a_level_page_of_the_depthmark_program_is_read() {
         ReadError::NotALevelBoard,
     );
     let misplaced = Address::new_from_array([0xF1; 32]);
-    world.env.install(misplaced, bytes, ID);
+    world.env.install(misplaced, bytes.clone(), ID);
     refused(
         ask(
             &mut world,
             Ask {
                 page: misplaced,
+                ..good
+            },
+        ),
+        ReadError::NotALevelBoard,
+    );
+    // The page's bytes at the PDA of a nonce the payer does not keep, with
+    // that PDA's own bump: a page only the payer's nonce names is read.
+    let other = [9; 8];
+    let (stray, bump) = Address::find_program_address(
+        &[LEVELS_SEED, &(page_of(id) as u16).to_le_bytes(), &other],
+        &ID,
+    );
+    let mut stray_bytes = bytes.clone();
+    stray_bytes[9] = bump;
+    world.env.install(stray, stray_bytes, ID);
+    refused(
+        ask(
+            &mut world,
+            Ask {
+                page: stray,
+                ..good
+            },
+        ),
+        ReadError::NotALevelBoard,
+    );
+    // Something else where the payer belongs, or the payer's bytes where
+    // they are not the payer.
+    for payer in [registry(), level_page(id)] {
+        refused(
+            ask(&mut world, Ask { payer, ..good }),
+            ReadError::NotALevelBoard,
+        );
+    }
+    let fake_payer = Address::new_from_array([0xF2; 32]);
+    world.env.install(fake_payer, world.env.data(&payer()), ID);
+    refused(
+        ask(
+            &mut world,
+            Ask {
+                payer: fake_payer,
                 ..good
             },
         ),
@@ -184,6 +227,12 @@ fn a_page_the_program_no_longer_owns_is_not_read() {
     world.env.set_owner(level_page(id), DELEGATION_PROGRAM);
     refused(ask(&mut world, Ask::of(id)), ReadError::NotALevelBoard);
     world.env.set_owner(level_page(id), ID);
+    ask(&mut world, Ask::of(id)).unwrap();
+    // Nor through a payer another program holds: Solana's copy of the
+    // delegated payer belongs to the delegation program.
+    world.env.set_owner(payer(), DELEGATION_PROGRAM);
+    refused(ask(&mut world, Ask::of(id)), ReadError::NotALevelBoard);
+    world.env.set_owner(payer(), ID);
     ask(&mut world, Ask::of(id)).unwrap();
 }
 

@@ -484,10 +484,15 @@ fn a_suspended_index_comes_back_where_its_tokens_stand() {
     assert_eq!(world.state(id).base_level, 1_042_500_000);
 }
 
-/// A system-owned empty account at `address`: what is left of a rollup-only
-/// account after the rollup was reset.
+/// Nothing at `address`: what is left of a rollup-only account after the
+/// rollup was reset.
 fn wipe(world: &mut World, address: Address) {
-    world.env.install(address, vec![], SYSTEM);
+    world
+        .env
+        .svm
+        .set_account(address, Default::default())
+        .unwrap();
+    assert!(!world.env.exists(&address));
 }
 
 #[test]
@@ -497,10 +502,16 @@ fn after_a_reset_an_index_resumes_at_the_level_it_had() {
     let last = world.level(id);
     assert_eq!((last.level, last.cap_level), (1_015_000_000, 1_035_000_000));
 
-    // The rollup loses its accounts. The spec, on Solana, is untouched.
+    // The rollup loses its accounts. The spec, on Solana, is untouched, and
+    // the delegated payer is what Solana holds of it, which no commit ever
+    // changed: no page nonces. (Not seen on a real rollup: whether a
+    // restart keeps ephemeral accounts is unobserved.)
     for address in [board(0), state(id), level_page(id)] {
         wipe(&mut world, address);
     }
+    let mut payer_bytes = world.env.data(&payer());
+    payer_bytes[core::mem::offset_of!(Payer, boards)..].fill(0);
+    world.env.set_data(payer(), payer_bytes);
     world.tick(600);
     world.init_board(0).unwrap();
     world.init_levels(0).unwrap();

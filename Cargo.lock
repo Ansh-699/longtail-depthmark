@@ -970,6 +970,7 @@ dependencies = [
  "depthmark",
  "feed-kit",
  "indexmath",
+ "rand 0.8.8",
  "rollup-kit",
  "serde",
  "serde_json",

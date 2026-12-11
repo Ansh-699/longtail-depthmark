@@ -39,14 +39,44 @@ pub fn payer() -> Address {
 pub fn spec(id: u32) -> Address {
     pda(&[INDEX_SEED, &id.to_le_bytes()])
 }
+/// The nonces the tests make the rollup-only accounts and cranks at: fixed,
+/// so the client fixtures do not change from run to run. A client picks
+/// each at random (`newNonce`). Never all zeros.
+pub fn board_nonce(page: u8) -> Nonce {
+    [0xB0, page, 0, 0, 0, 0, 0, 1]
+}
+pub fn levels_nonce(page: u16) -> Nonce {
+    let p = page.to_le_bytes();
+    [0x1E, p[0], p[1], 0, 0, 0, 0, 1]
+}
+pub fn state_nonce(id: u32) -> Nonce {
+    let i = id.to_le_bytes();
+    [0x57, i[0], i[1], i[2], i[3], 0, 0, 1]
+}
+/// The tests number their cranks; this is the nonce of crank number `n`.
+pub fn crank_nonce(n: u32) -> Nonce {
+    let b = n.to_le_bytes();
+    [0xC4, b[0], b[1], b[2], b[3], 0, 0, 1]
+}
+
+pub fn board_at(page: u8, nonce: &Nonce) -> Address {
+    pda(&[BOARD_SEED, &[page], nonce])
+}
+pub fn levels_at(page: u16, nonce: &Nonce) -> Address {
+    pda(&[LEVELS_SEED, &page.to_le_bytes(), nonce])
+}
+pub fn state_at(id: u32, nonce: &Nonce) -> Address {
+    pda(&[STATE_SEED, &id.to_le_bytes(), nonce])
+}
+/// Token board page `page` as the tests make it.
 pub fn board(page: u8) -> Address {
-    pda(&[BOARD_SEED, &[page]])
+    board_at(page, &board_nonce(page))
 }
 pub fn state(id: u32) -> Address {
-    pda(&[STATE_SEED, &id.to_le_bytes()])
+    state_at(id, &state_nonce(id))
 }
 pub fn levels(page: u16) -> Address {
-    pda(&[LEVELS_SEED, &page.to_le_bytes()])
+    levels_at(page, &levels_nonce(page))
 }
 /// The level page index `id` lives in.
 pub fn level_page(id: u32) -> Address {
@@ -302,11 +332,29 @@ impl World {
 
     // ---- rollup-only accounts ----
 
+    /// `InitPage` at the nonce the tests use for `(kind, index)`.
     pub fn init_page_as(
         &mut self,
         reporter: &Keypair,
         kind: u8,
         index: u32,
+        target: Address,
+    ) -> Sent {
+        let nonce = match kind {
+            page_kind::TOKEN_BOARD => board_nonce(index as u8),
+            page_kind::LEVEL_BOARD => levels_nonce(index as u16),
+            _ => state_nonce(index),
+        };
+        self.init_page_with(reporter, kind, index, nonce, target)
+    }
+
+    /// `InitPage` at `nonce`. A state also takes its index's level page.
+    pub fn init_page_with(
+        &mut self,
+        reporter: &Keypair,
+        kind: u8,
+        index: u32,
+        nonce: Nonce,
         target: Address,
     ) -> Sent {
         // The mock Magic program hands over an account the test staged.
@@ -320,7 +368,8 @@ impl World {
         }
         let mut data = vec![INIT_PAGE, kind];
         data.extend_from_slice(&index.to_le_bytes());
-        let accounts = vec![
+        data.extend_from_slice(&nonce);
+        let mut accounts = vec![
             ws(reporter.pubkey()),
             r(registry()),
             w(payer()),
@@ -329,6 +378,9 @@ impl World {
             w(MAGIC_VAULT),
             r(MAGIC_PROGRAM),
         ];
+        if kind == page_kind::INDEX_STATE {
+            accounts.push(w(level_page(index)));
+        }
         self.env.send(self.env.ix(data, accounts), &[reporter])
     }
 
@@ -348,7 +400,12 @@ impl World {
     pub fn set_token_as(&mut self, reporter: &Keypair, page: u8, slot: u8, mint: Address) -> Sent {
         let mut data = vec![SET_TOKEN, slot];
         data.extend_from_slice(mint.as_ref());
-        let accounts = vec![rs(reporter.pubkey()), r(registry()), w(board(page))];
+        let accounts = vec![
+            rs(reporter.pubkey()),
+            r(registry()),
+            r(payer()),
+            w(board(page)),
+        ];
         self.env.send(self.env.ix(data, accounts), &[reporter])
     }
 
@@ -370,7 +427,7 @@ impl World {
             data.extend_from_slice(&conf_bps.to_le_bytes());
             data.extend_from_slice(&publish_time.to_le_bytes());
         }
-        let accounts = vec![rs(*reporter), r(registry()), w(board(page))];
+        let accounts = vec![rs(*reporter), r(registry()), r(payer()), w(board(page))];
         self.env.ix(data, accounts)
     }
 
@@ -430,6 +487,7 @@ impl World {
             r(spec(id)),
             w(state(id)),
             w(level_page(id)),
+            r(payer()),
         ];
         accounts.extend(Self::pages_mut(pages));
         self.env.ix(data, accounts)
@@ -455,7 +513,7 @@ impl World {
     }
 
     pub fn update_level_ix(&self, id: u32, pages: &[u8]) -> Instruction {
-        let mut accounts = vec![r(spec(id)), r(state(id)), w(level_page(id))];
+        let mut accounts = vec![r(spec(id)), r(state(id)), w(level_page(id)), r(payer())];
         accounts.extend(Self::pages(pages));
         self.env.ix(vec![UPDATE_LEVEL], accounts)
     }
@@ -465,7 +523,7 @@ impl World {
     }
 
     pub fn roll_ix(&self, id: u32, pages: &[u8]) -> Instruction {
-        let mut accounts = vec![r(spec(id)), w(state(id)), w(level_page(id))];
+        let mut accounts = vec![r(spec(id)), w(state(id)), w(level_page(id)), r(payer())];
         accounts.extend(Self::pages(pages));
         self.env.ix(vec![ROLL], accounts)
     }
@@ -474,9 +532,10 @@ impl World {
         self.env.send_payer(self.roll_ix(id, pages))
     }
 
-    /// The crank `ScheduleCrank` creates for `(kind, id, nonce)`.
+    /// The crank `ScheduleCrank` creates for `(kind, id)` at the tests'
+    /// crank number `nonce`.
     pub fn crank_address(kind: u8, id: u32, nonce: u32) -> Address {
-        crank::crank_address(&payer(), &crank_seed(kind, id, nonce))
+        crank::crank_address(&payer(), &crank_seed(kind, id, &crank_nonce(nonce)))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -493,12 +552,12 @@ impl World {
         let mut data = vec![SCHEDULE_CRANK, kind];
         data.extend_from_slice(&interval_slots.to_le_bytes());
         data.extend_from_slice(&remaining.to_le_bytes());
-        data.extend_from_slice(&nonce.to_le_bytes());
+        data.extend_from_slice(&crank_nonce(nonce));
         let mut accounts = vec![
             rs(*reporter),
             r(registry()),
             r(spec(id)),
-            r(state(id)),
+            w(state(id)),
             r(level_page(id)),
             w(payer()),
             w(Self::crank_address(kind, id, nonce)),
@@ -583,6 +642,10 @@ impl World {
     }
     pub fn level(&self, id: u32) -> LevelSlot {
         self.env.get::<LevelBoard>(&level_page(id)).slots[slot_of(id)]
+    }
+    /// The payer: the nonces of the pages it sponsored.
+    pub fn payer(&self) -> Payer {
+        self.env.get(&payer())
     }
     /// The constituents of a spec that are in use.
     pub fn constituents(&self, id: u32) -> Vec<Constituent> {

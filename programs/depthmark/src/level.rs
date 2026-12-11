@@ -31,7 +31,7 @@ use crate::{
     board::Pages,
     error::Error,
     opcode,
-    registry::{load_registry, payer_bump, require_reporter},
+    registry::{load_payer, load_payer_mut, load_registry, payer_bump, require_reporter},
     spec::load_spec,
     state::*,
 };
@@ -49,8 +49,9 @@ pub const HALTED_ABOVE: u64 = WEIGHT_ONE as u64 * 3 / 10;
 pub const ROLL_INTERVAL: i64 = 24 * 3_600;
 /// Time constant of the level's moving average.
 pub const EMA_SECONDS: i64 = 300;
-/// A crank instruction's accounts: spec, state, level page, board pages.
-pub const CRANK_ACCOUNTS: usize = 3 + MAX_PAGES;
+/// A crank instruction's accounts: spec, state, level page, payer, board
+/// pages.
+pub const CRANK_ACCOUNTS: usize = 4 + MAX_PAGES;
 
 fn overflow() -> ProgramError {
     KitError::ArithmeticOverflow.into()
@@ -191,38 +192,73 @@ impl Totals {
     }
 }
 
+/// The state of index `id`, at the nonce its level slot keeps.
 fn load_state<'a>(
     view: &'a AccountView,
+    nonce: &Nonce,
+    id: u32,
     program_id: &Address,
 ) -> Result<&'a IndexState, ProgramError> {
-    let id = cast::<IndexState>(bytes(view))?.id;
-    load::<IndexState, 2>(view, &[STATE_SEED, &id.to_le_bytes()], program_id, false)
+    load::<IndexState, 3>(
+        view,
+        &[STATE_SEED, &id.to_le_bytes(), nonce],
+        program_id,
+        false,
+    )
 }
 
 fn load_state_mut<'a>(
     view: &'a AccountView,
+    nonce: &Nonce,
+    id: u32,
     program_id: &Address,
 ) -> Result<&'a mut IndexState, ProgramError> {
-    let id = cast::<IndexState>(bytes(view))?.id;
-    load_mut::<IndexState, 2>(view, &[STATE_SEED, &id.to_le_bytes()], program_id)
+    load_mut::<IndexState, 3>(view, &[STATE_SEED, &id.to_le_bytes(), nonce], program_id)
 }
 
-/// The level slot of index `id`, if `view` is the page it lives in.
-fn level_slot<'a>(
+/// The level page index `id` lives in, at the nonce the payer keeps for
+/// it. Read only: `ScheduleCrank` only names it.
+fn load_levels<'a>(
     view: &'a AccountView,
+    payer: &Payer,
+    id: u32,
+    program_id: &Address,
+) -> Result<&'a LevelBoard, ProgramError> {
+    let page = page_of(id) as u16;
+    let nonce = payer
+        .levels
+        .get(usize::from(page))
+        .ok_or(Error::BadParams)?;
+    load::<LevelBoard, 3>(
+        view,
+        &[LEVELS_SEED, &page.to_le_bytes(), nonce],
+        program_id,
+        false,
+    )
+}
+
+/// The level slot of index `id`, if `view` is the page it lives in, at the
+/// nonce the payer keeps for that page. It also keeps the nonce of the
+/// index's state.
+pub fn level_slot<'a>(
+    view: &'a AccountView,
+    payer: &Payer,
     id: u32,
     program_id: &Address,
 ) -> Result<&'a mut LevelSlot, ProgramError> {
     let page = page_of(id) as u16;
-    let board = load_mut::<LevelBoard, 2>(view, &[LEVELS_SEED, &page.to_le_bytes()], program_id)?;
+    let nonce = payer
+        .levels
+        .get(usize::from(page))
+        .ok_or(Error::BadParams)?;
+    let board =
+        load_mut::<LevelBoard, 3>(view, &[LEVELS_SEED, &page.to_le_bytes(), nonce], program_id)?;
     Ok(&mut board.slots[slot_of(id)])
 }
 
-/// The spec is active and the state holds its current weights.
+/// The spec is active and the state (found from the spec's id) holds its
+/// current weights.
 fn require_live(spec: &IndexSpec, state: &IndexState) -> ProgramResult {
-    if spec.id != state.id {
-        return Err(KitError::InvalidAccount.into());
-    }
     if spec.status != status::ACTIVE {
         return Err(Error::IndexNotActive.into());
     }
@@ -262,12 +298,8 @@ fn publish(
     totals: &Totals,
     now: i64,
 ) -> ProgramResult {
-    if slot.index_id != state.id {
-        *slot = LevelSlot {
-            index_id: state.id,
-            ..LevelSlot::default()
-        };
-    }
+    // `InitPage` named the index in its slot when it made the state, and
+    // the state was found through that slot.
     slot.epoch = state.epoch;
     slot.n = state.n;
     slot.live = totals.live;
@@ -292,7 +324,7 @@ fn publish(
 }
 
 /// 11 `Reseed` (rollup; a reporter): `[reporter (s), registry, spec, state
-/// (w), level_page (w)]`, then the token board pages (w) of the new
+/// (w), level_page (w), payer]`, then the token board pages (w) of the new
 /// constituents and, at a rebalance, of the old ones. Data `resume_level
 /// u64, resume_cap_level u64, max_age_s u16 (0 = 30), n u8`, then `n` times
 /// `page u8, slot u8`: where each constituent of the spec, in the spec's
@@ -313,7 +345,7 @@ fn publish(
 /// * A state that holds none (a new index, or a rollup that was reset)
 ///   starts at the resume levels, or 1,000 where they are zero.
 pub fn reseed(program_id: &Address, accounts: &[AccountView], data: &mut Reader) -> ProgramResult {
-    let [reporter, registry, spec, state, level_page, pages @ ..] = accounts else {
+    let [reporter, registry, spec, state, level_page, payer, pages @ ..] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
     let resume_level = data.u64()?;
@@ -326,18 +358,16 @@ pub fn reseed(program_id: &Address, accounts: &[AccountView], data: &mut Reader)
     let n = usize::from(data.u8()?);
     require_reporter(load_registry(registry, program_id)?, reporter)?;
     let spec = load_spec(spec, program_id)?;
-    let state = load_state_mut(state, program_id)?;
-    if spec.id != state.id {
-        return Err(KitError::InvalidAccount.into());
-    }
+    let payer = load_payer(payer, program_id)?;
+    let slot = level_slot(level_page, payer, spec.id, program_id)?;
+    let state = load_state_mut(state, &slot.state_nonce, spec.id, program_id)?;
     if spec.status != status::ACTIVE {
         return Err(Error::IndexNotActive.into());
     }
     if n != usize::from(spec.n) {
         return Err(Error::BadParams.into());
     }
-    let slot = level_slot(level_page, state.id, program_id)?;
-    let pages = Pages::load(pages, program_id, true)?;
+    let pages = Pages::load(pages, payer, program_id, true)?;
     let now = now()?;
     let mut ratios = [0u128; MAX_CONSTITUENTS];
 
@@ -412,16 +442,18 @@ pub fn reseed(program_id: &Address, accounts: &[AccountView], data: &mut Reader)
 }
 
 /// 12 `UpdateLevel` (rollup; anyone, usually a crank): `[spec, state,
-/// level_page (w)]`, then the token board pages the index draws from.
+/// level_page (w), payer]`, then the token board pages the index draws
+/// from.
 pub fn update_level(program_id: &Address, accounts: &[AccountView]) -> ProgramResult {
-    let [spec, state, level_page, pages @ ..] = accounts else {
+    let [spec, state, level_page, payer, pages @ ..] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
     let spec = load_spec(spec, program_id)?;
-    let state = load_state(state, program_id)?;
+    let payer = load_payer(payer, program_id)?;
+    let slot = level_slot(level_page, payer, spec.id, program_id)?;
+    let state = load_state(state, &slot.state_nonce, spec.id, program_id)?;
     require_live(spec, state)?;
-    let slot = level_slot(level_page, state.id, program_id)?;
-    let pages = Pages::load(pages, program_id, false)?;
+    let pages = Pages::load(pages, payer, program_id, false)?;
     let now = now()?;
     let mut ratios = [0u128; MAX_CONSTITUENTS];
     let totals = value(state, &pages, now, &mut ratios)?;
@@ -429,21 +461,22 @@ pub fn update_level(program_id: &Address, accounts: &[AccountView]) -> ProgramRe
 }
 
 /// 13 `Roll` (rollup; anyone, usually a crank): `[spec, state (w),
-/// level_page (w)]`, then the token board pages. At least 24 hours after
-/// the last reseed or roll, and only while every price is fresh.
+/// level_page (w), payer]`, then the token board pages. At least 24 hours
+/// after the last reseed or roll, and only while every price is fresh.
 ///
 /// Moves the base to now: the base level becomes the current level, each
 /// weight becomes what buy-and-hold has made of it, each base price the
 /// current price. The level does not move.
 pub fn roll(program_id: &Address, accounts: &[AccountView]) -> ProgramResult {
-    let [spec, state, level_page, pages @ ..] = accounts else {
+    let [spec, state, level_page, payer, pages @ ..] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
     let spec = load_spec(spec, program_id)?;
-    let state = load_state_mut(state, program_id)?;
+    let payer = load_payer(payer, program_id)?;
+    let slot = level_slot(level_page, payer, spec.id, program_id)?;
+    let state = load_state_mut(state, &slot.state_nonce, spec.id, program_id)?;
     require_live(spec, state)?;
-    let slot = level_slot(level_page, state.id, program_id)?;
-    let pages = Pages::load(pages, program_id, false)?;
+    let pages = Pages::load(pages, payer, program_id, false)?;
     let now = now()?;
     if now.saturating_sub(state.base_time) < ROLL_INTERVAL {
         return Err(Error::RollTooSoon.into());
@@ -476,29 +509,34 @@ pub fn roll(program_id: &Address, accounts: &[AccountView]) -> ProgramResult {
     publish(slot, state, spec.min_n, &totals, now)
 }
 
-/// The seed of the crank of `kind` for index `id`: a fresh `nonce` gives a
-/// fresh crank.
-pub fn crank_seed(kind: u8, id: u32, nonce: u32) -> [u8; 32] {
-    let mut seed = [0u8; 32];
-    seed[..9].copy_from_slice(b"depthmark");
-    seed[9] = kind;
-    seed[10..14].copy_from_slice(&id.to_le_bytes());
-    seed[14..18].copy_from_slice(&nonce.to_le_bytes());
-    seed
+/// The seed of the crank of `kind` for index `id` at `nonce`: `depthmark`,
+/// the kind and the id, with the nonce in the last 8 bytes
+/// (`crank::nonce_seed`), so nobody knows a crank's address before the
+/// crank exists.
+pub fn crank_seed(kind: u8, id: u32, nonce: &Nonce) -> [u8; 32] {
+    let mut base = [0u8; 32];
+    base[..9].copy_from_slice(b"depthmark");
+    base[9] = kind;
+    base[10..14].copy_from_slice(&id.to_le_bytes());
+    crank::nonce_seed(base, nonce)
 }
 
 /// 14 `ScheduleCrank` (rollup; a reporter): `[reporter (s), registry, spec,
-/// state, level_page, payer (w), crank (w), magic_vault (w), magic_program,
-/// hydra_program]`, then exactly the token board pages the index draws
-/// from. Data `kind u8 (0 UpdateLevel, 1 Roll), interval_slots u64,
-/// remaining u64 (0 = forever), nonce u32`.
+/// state (w), level_page, payer (w), crank (w), magic_vault (w),
+/// magic_program, hydra_program]`, then exactly the token board pages the
+/// index draws from. Data `kind u8 (0 UpdateLevel, 1 Roll), interval_slots
+/// u64, remaining u64 (0 = forever), nonce [8]`.
 ///
 /// Has Hydra run `UpdateLevel` or `Roll` for the index every
 /// `interval_slots` rollup slots, `remaining` times, over the accounts
-/// given here, the first run one interval from now. The crank is
-/// sponsored by the payer, which is also its cancel authority: a reporter
-/// cancels it with `CancelCrank`. A reseed that changes the pages needs a
-/// new crank. In local mode this only runs the checks.
+/// given here, the first run one interval from now. The crank's seed ends
+/// with the nonce, which the reporter picks at random, and the state keeps
+/// it (`cranks[kind]`), so the crank's address is unknown until it exists;
+/// one someone funded is refused (`AddressTaken`): send again with a fresh
+/// nonce. The crank is sponsored by the payer, which is also its cancel
+/// authority: a reporter cancels it with `CancelCrank`. A reseed that
+/// changes the pages needs a new crank. In local mode this runs the checks
+/// and keeps the nonce, and creates nothing.
 pub fn schedule_crank(
     program_id: &Address,
     accounts: &[AccountView],
@@ -512,20 +550,16 @@ pub fn schedule_crank(
     let kind = data.u8()?;
     let interval_slots = data.u64()?;
     let remaining = data.u64()?;
-    let nonce = data.u32()?;
+    let nonce = magicblock::read_nonce(data)?;
     data.end()?;
     let registry = load_registry(registry, program_id)?;
     require_reporter(registry, reporter)?;
     let spec = load_spec(spec_view, program_id)?;
-    let state = load_state(state_view, program_id)?;
+    let payer_state = load_payer_mut(payer, program_id)?;
+    let levels = load_levels(level_page, payer_state, spec.id, program_id)?;
+    let state_nonce = levels.slots[slot_of(spec.id)].state_nonce;
+    let state = load_state_mut(state_view, &state_nonce, spec.id, program_id)?;
     require_live(spec, state)?;
-    let page = page_of(state.id) as u16;
-    load::<LevelBoard, 2>(
-        level_page,
-        &[LEVELS_SEED, &page.to_le_bytes()],
-        program_id,
-        false,
-    )?;
     let (scheduled_opcode, state_writable) = match kind {
         crank_kind::UPDATE_LEVEL => (opcode::UPDATE_LEVEL, false),
         crank_kind::ROLL => (opcode::ROLL, true),
@@ -537,7 +571,7 @@ pub fn schedule_crank(
 
     // The scheduled instruction runs over these pages forever: they must
     // be the state's pages, all of them and nothing else.
-    let pages = Pages::load(page_views, program_id, false)?;
+    let pages = Pages::load(page_views, payer_state, program_id, false)?;
     let mut distinct = 0;
     for (i, constituent) in state.c.iter().take(usize::from(state.n)).enumerate() {
         if !pages.has(constituent.page) {
@@ -550,51 +584,51 @@ pub fn schedule_crank(
     if pages.len() != distinct {
         return Err(Error::BadParams.into());
     }
-    let payer_bump = payer_bump(payer, program_id)?;
-    if !registry.rollup() {
-        return Ok(());
+    if registry.rollup() {
+        let mut metas = [crank::SchedMeta::readonly([0; 32]); CRANK_ACCOUNTS];
+        metas[0] = crank::SchedMeta::readonly(spec_view.address().to_bytes());
+        metas[1] = crank::SchedMeta {
+            pubkey: state_view.address().to_bytes(),
+            is_writable: state_writable,
+        };
+        metas[2] = crank::SchedMeta::writable(level_page.address().to_bytes());
+        metas[3] = crank::SchedMeta::readonly(payer.address().to_bytes());
+        for (meta, view) in metas[4..].iter_mut().zip(page_views) {
+            *meta = crank::SchedMeta::readonly(view.address().to_bytes());
+        }
+        let instruction = crank::ScheduledIx {
+            program_id: program_id.to_bytes(),
+            metas: &metas[..4 + page_views.len()],
+            data: &[scheduled_opcode],
+        };
+        let pb = [payer_state.bump];
+        let payer_seeds = seeds!(PAYER_SEED, &pb);
+        let signers = [Signer::from(&payer_seeds)];
+        // The first run one interval from now: a crank due at an earlier
+        // slot runs once a slot until it catches up (the kit's `crank` docs).
+        let start_slot = Clock::get()?
+            .slot
+            .checked_add(interval_slots)
+            .ok_or_else(overflow)?;
+        // Checks the vault, the Magic and Hydra programs, the crank's
+        // address and that nobody funded it before it calls Hydra.
+        crank::schedule_at(
+            payer,
+            crank_view,
+            magic_vault,
+            magic_program,
+            hydra_program,
+            crank_seed(kind, spec.id, &nonce),
+            payer.address().to_bytes(),
+            start_slot,
+            interval_slots,
+            remaining,
+            instruction,
+            &signers,
+        )?;
     }
-
-    let mut metas = [crank::SchedMeta::readonly([0; 32]); CRANK_ACCOUNTS];
-    metas[0] = crank::SchedMeta::readonly(spec_view.address().to_bytes());
-    metas[1] = crank::SchedMeta {
-        pubkey: state_view.address().to_bytes(),
-        is_writable: state_writable,
-    };
-    metas[2] = crank::SchedMeta::writable(level_page.address().to_bytes());
-    for (meta, view) in metas[3..].iter_mut().zip(page_views) {
-        *meta = crank::SchedMeta::readonly(view.address().to_bytes());
-    }
-    let instruction = crank::ScheduledIx {
-        program_id: program_id.to_bytes(),
-        metas: &metas[..3 + page_views.len()],
-        data: &[scheduled_opcode],
-    };
-    let pb = [payer_bump];
-    let payer_seeds = seeds!(PAYER_SEED, &pb);
-    let signers = [Signer::from(&payer_seeds)];
-    // The first run one interval from now: a crank due at an earlier slot
-    // runs once a slot until it catches up (the kit's `crank` docs).
-    let start_slot = Clock::get()?
-        .slot
-        .checked_add(interval_slots)
-        .ok_or_else(overflow)?;
-    // Checks the vault, the Magic and Hydra programs and the crank's
-    // address before it calls Hydra.
-    crank::schedule_at(
-        payer,
-        crank_view,
-        magic_vault,
-        magic_program,
-        hydra_program,
-        crank_seed(kind, state.id, nonce),
-        payer.address().to_bytes(),
-        start_slot,
-        interval_slots,
-        remaining,
-        instruction,
-        &signers,
-    )
+    state.cranks[usize::from(kind)] = nonce;
+    Ok(())
 }
 
 /// 16 `CancelCrank` (rollup; a reporter): `[reporter (s), registry, payer
@@ -650,8 +684,12 @@ pub fn close_state(program_id: &Address, accounts: &[AccountView]) -> ProgramRes
     };
     let registry = load_registry(registry, program_id)?;
     require_reporter(registry, reporter)?;
-    let state = load_state_mut(state_view, program_id)?;
-    let id = state.id;
+    // The id the state names: its level slot then says whether it is the
+    // state at the nonce that slot keeps.
+    let id = cast::<IndexState>(bytes(state_view))?.id;
+    let payer_state = load_payer_mut(payer, program_id)?;
+    let slot = level_slot(level_page, payer_state, id, program_id)?;
+    let state = load_state_mut(state_view, &slot.state_nonce, id, program_id)?;
     if spec.owned_by(program_id) {
         let spec = load_spec(spec, program_id)?;
         if spec.id != id {
@@ -668,15 +706,15 @@ pub fn close_state(program_id: &Address, accounts: &[AccountView]) -> ProgramRes
             return Err(KitError::InvalidAccount.into());
         }
     }
-    let pages = Pages::load(page_views, program_id, true)?;
+    let pages = Pages::load(page_views, payer_state, program_id, true)?;
     for constituent in state.c.iter().take(usize::from(state.n)) {
         pages.count(constituent.page, constituent.slot, false)?;
     }
-    let slot = level_slot(level_page, id, program_id)?;
+    // The slot forgets the state's nonce with its level, so the index
+    // could have a state again.
     *slot = LevelSlot::default();
-    let payer_bump = payer_bump(payer, program_id)?;
     if registry.rollup() {
-        let pb = [payer_bump];
+        let pb = [payer_state.bump];
         let payer_seeds = seeds!(PAYER_SEED, &pb);
         magicblock::close_ephemeral(
             payer,

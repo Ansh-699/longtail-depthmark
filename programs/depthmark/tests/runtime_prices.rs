@@ -34,25 +34,58 @@ fn init_page_creates_each_kind_once() {
     assert_eq!(world.env.data(&board(3)).len(), 9_616);
     assert!(page.slots.iter().all(|slot| *slot == TokenSlot::default()));
 
-    world.init_levels(513).unwrap();
-    let page = world.env.get::<LevelBoard>(&levels(513));
-    assert_eq!((page.disc, page.page), (*b"DMLEVELS", 513));
-    assert_eq!(world.env.data(&levels(513)).len(), 9_232);
+    world.init_levels(13).unwrap();
+    let page = world.env.get::<LevelBoard>(&levels(13));
+    assert_eq!((page.disc, page.page), (*b"DMLEVELS", 13));
+    assert_eq!(world.env.data(&levels(13)).len(), 9_232);
 
-    world.init_state(70_000).unwrap();
-    let state = world.state(70_000);
+    // An index on level page 13.
+    let id = 13 * SLOTS_PER_PAGE + 5;
+    world.init_state(id).unwrap();
+    let state = world.state(id);
     assert_eq!(
-        (state.disc, state.id, state.n, state.epoch),
-        (*b"DMSTATE_", 70_000, 0, 0)
+        (state.disc, state.id, state.n, state.epoch, state.cranks),
+        (*b"DMSTATE_", id, 0, 0, [[0; 8]; 2])
     );
-    assert_eq!(world.env.data(&state_address(70_000)).len(), 1_448);
+    assert_eq!(world.env.data(&state_address(id)).len(), 1_464);
 
-    for address in [board(3), levels(513), state_address(70_000)] {
+    for address in [board(3), levels(13), state_address(id)] {
         assert_eq!(world.env.owner(&address), Some(ID));
     }
+    // Each nonce is in the account's parent: the payer keeps the pages',
+    // the index's level slot its state's, and names the index.
+    let payer = world.payer();
+    assert_eq!(payer.boards[3], board_nonce(3));
+    assert_eq!(payer.levels[13], levels_nonce(13));
+    let others = (0..BOARD_PAGES)
+        .filter(|p| *p != 3)
+        .map(|p| payer.boards[p]);
+    assert!(others
+        .chain(payer.levels[..13].iter().copied())
+        .all(|n| n == [0; 8]));
+    let slot = world.level(id);
+    assert_eq!(
+        (slot.index_id, slot.state_nonce, slot.seq),
+        (id, state_nonce(id), 0)
+    );
+
+    // Once: at the same nonce, and at any other.
     assert_err(world.init_board(3), KitError::AlreadyInitialized);
-    assert_err(world.init_levels(513), KitError::AlreadyInitialized);
-    assert_err(world.init_state(70_000), KitError::AlreadyInitialized);
+    assert_err(world.init_levels(13), KitError::AlreadyInitialized);
+    assert_err(world.init_state(id), KitError::AlreadyInitialized);
+    let reporter = world.reporter_key();
+    let fresh = [9; 8];
+    for (kind, index, target) in [
+        (page_kind::TOKEN_BOARD, 3, board_at(3, &fresh)),
+        (page_kind::LEVEL_BOARD, 13, levels_at(13, &fresh)),
+        (page_kind::INDEX_STATE, id, state_at(id, &fresh)),
+    ] {
+        assert_err(
+            world.init_page_with(&reporter, kind, index, fresh, target),
+            KitError::AlreadyInitialized,
+        );
+        assert!(!world.env.exists(&target));
+    }
 }
 
 fn state_address(id: u32) -> Address {
@@ -66,8 +99,8 @@ fn init_page_refuses_bad_kinds_numbers_addresses_and_signers() {
     // A kind that does not exist, and numbers past each kind's range.
     for (kind, index, target) in [
         (3, 0, board(0)),
-        (page_kind::TOKEN_BOARD, 256, board(0)),
-        (page_kind::LEVEL_BOARD, 65_536, levels(0)),
+        (page_kind::TOKEN_BOARD, BOARD_PAGES as u32, board(0)),
+        (page_kind::LEVEL_BOARD, LEVEL_PAGES as u32, levels(0)),
         (page_kind::INDEX_STATE, 0, state_address(0)),
         (page_kind::INDEX_STATE, MAX_INDEX_ID + 1, state_address(1)),
     ] {
@@ -76,7 +109,7 @@ fn init_page_refuses_bad_kinds_numbers_addresses_and_signers() {
             Error::BadParams,
         );
     }
-    // The address of another page, or of another kind.
+    // The address of another page, of another kind, or of another nonce.
     assert_err(
         world.init_page_as(&reporter, page_kind::TOKEN_BOARD, 1, board(2)),
         KitError::InvalidAccount,
@@ -85,9 +118,14 @@ fn init_page_refuses_bad_kinds_numbers_addresses_and_signers() {
         world.init_page_as(&reporter, page_kind::LEVEL_BOARD, 1, board(1)),
         KitError::InvalidAccount,
     );
-    // Trailing data.
+    assert_err(
+        world.init_page_with(&reporter, page_kind::TOKEN_BOARD, 0, [9; 8], board(0)),
+        KitError::InvalidAccount,
+    );
+    // An all-zero nonce, which a parent keeps for "not made", and trailing
+    // data.
     let mut data = vec![INIT_PAGE, page_kind::TOKEN_BOARD];
-    data.extend_from_slice(&[0; 5]);
+    data.extend_from_slice(&0u32.to_le_bytes());
     let accounts = vec![
         ws(reporter.pubkey()),
         r(registry()),
@@ -97,7 +135,17 @@ fn init_page_refuses_bad_kinds_numbers_addresses_and_signers() {
         w(MAGIC_VAULT),
         r(MAGIC_PROGRAM),
     ];
-    let long = world.env.ix(data.clone(), accounts.clone());
+    let zero = [data.clone(), vec![0; 8]].concat();
+    assert_err(
+        world
+            .env
+            .send(world.env.ix(zero, accounts.clone()), &[&reporter]),
+        KitError::InvalidValue,
+    );
+    data.extend_from_slice(&board_nonce(0));
+    let long = world
+        .env
+        .ix([data.clone(), vec![0]].concat(), accounts.clone());
     assert_err(
         world.env.send(long, &[&reporter]),
         KitError::InvalidInstruction,
@@ -105,9 +153,34 @@ fn init_page_refuses_bad_kinds_numbers_addresses_and_signers() {
     // Something else where the payer belongs.
     let mut wrong = accounts.clone();
     wrong[2] = w(registry());
-    let wrong = world.env.ix(data[..6].to_vec(), wrong);
+    let wrong = world.env.ix(data.clone(), wrong);
     assert_err(
         world.env.send(wrong, &[&reporter]),
+        KitError::InvalidAccount,
+    );
+    // A state without its index's level page, or with another page.
+    let state_data = [
+        vec![INIT_PAGE, page_kind::INDEX_STATE],
+        1u32.to_le_bytes().to_vec(),
+        state_nonce(1).to_vec(),
+    ]
+    .concat();
+    let mut state_accounts = accounts.clone();
+    state_accounts[3] = w(state_address(1));
+    assert_err(
+        world.env.send(
+            world.env.ix(state_data.clone(), state_accounts.clone()),
+            &[&reporter],
+        ),
+        rollup_kit::pinocchio::error::ProgramError::NotEnoughAccountKeys,
+    );
+    world.init_levels(0).unwrap();
+    world.init_levels(1).unwrap();
+    state_accounts.push(w(levels(1)));
+    assert_err(
+        world
+            .env
+            .send(world.env.ix(state_data, state_accounts), &[&reporter]),
         KitError::InvalidAccount,
     );
 
@@ -122,9 +195,10 @@ fn init_page_refuses_bad_kinds_numbers_addresses_and_signers() {
         );
     }
     assert!(!world.env.exists(&board(0)));
+    assert!(!world.env.exists(&state_address(1)));
     // The highest page of each kind is inside.
-    world.init_board(255).unwrap();
-    world.init_levels(65_535).unwrap();
+    world.init_board(BOARD_PAGES as u8 - 1).unwrap();
+    world.init_levels(LEVEL_PAGES as u16 - 1).unwrap();
     world.init_state(MAX_INDEX_ID).unwrap();
 }
 

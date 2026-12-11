@@ -36,10 +36,26 @@ pub fn require_reporter(registry: &Registry, signer: &AccountView) -> ProgramRes
     Ok(())
 }
 
+/// The program's payer, read only: the nonces of the pages it sponsored.
+pub fn load_payer<'a>(
+    view: &'a AccountView,
+    program_id: &Address,
+) -> Result<&'a Payer, ProgramError> {
+    load::<Payer, 1>(view, &[PAYER_SEED], program_id, false)
+}
+
+/// The program's payer, writable.
+pub fn load_payer_mut<'a>(
+    view: &'a AccountView,
+    program_id: &Address,
+) -> Result<&'a mut Payer, ProgramError> {
+    load_mut::<Payer, 1>(view, &[PAYER_SEED], program_id)
+}
+
 /// The payer's bump, after checking the account is the program's payer and
 /// writable.
 pub fn payer_bump(payer: &AccountView, program_id: &Address) -> Result<u8, ProgramError> {
-    Ok(load_mut::<Payer, 1>(payer, &[PAYER_SEED], program_id)?.bump)
+    Ok(load_payer_mut(payer, program_id)?.bump)
 }
 
 /// 0 `InitRegistry` (Solana; once, by the program's upgrade authority):
@@ -146,7 +162,7 @@ pub fn set_pause(
 /// 3 `InitPayer` (Solana; the admin): `[admin (s,w), registry, payer (w),
 /// system_program]`, then in rollup mode one delegation tail for the payer.
 /// Data `lamports u64`: what the payer takes into the rollup to sponsor
-/// rollup-only accounts and cranks.
+/// rollup-only accounts and cranks. It starts with no page nonces.
 pub fn init_payer(
     program_id: &Address,
     accounts: &[AccountView],
