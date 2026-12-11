@@ -23,6 +23,8 @@ const LADDER: [f64; 5] = [0.25, 0.5, 1.0, 2.0, 4.0];
 /// Sizes tried beyond the ladder until the target impact is bracketed.
 const WIDER: [f64; 3] = [16.0, 64.0, 256.0];
 const NARROWER: [f64; 2] = [1.0 / 16.0, 1.0 / 64.0];
+/// A token whose quotes failed is tried once more after this long.
+const RETRY_AFTER_S: u64 = 60;
 
 pub struct Jupiter {
     client: Client,
@@ -172,8 +174,8 @@ pub async fn ladder(
 
 /// The audit of a pass against Jupiter: the `max_tokens` constituents with
 /// the most sellable value, each read at the execution impact that matches
-/// the pass's impact. A token Jupiter cannot quote is shown as not
-/// comparable, with the reason printed.
+/// the pass's impact. A token Jupiter cannot quote twice, a minute apart, is
+/// shown as not comparable, with the reason printed.
 pub async fn audit(jupiter: &Jupiter, snapshot: &Snapshot, max_tokens: usize) -> Vec<AuditRow> {
     let mut chosen: Vec<&TokenRow> = snapshot
         .selection
@@ -190,17 +192,36 @@ pub async fn audit(jupiter: &Jupiter, snapshot: &Snapshot, max_tokens: usize) ->
             rows.push(audit_row(snapshot, token, &[], vec![]));
             continue;
         };
-        match ladder(
-            jupiter,
-            &token.mint,
-            decimals,
-            price,
-            token.sellable_usd,
-            snapshot.impact_bps,
-        )
-        .await
-        {
+        let started = std::time::Instant::now();
+        let quote = || {
+            ladder(
+                jupiter,
+                &token.mint,
+                decimals,
+                price,
+                token.sellable_usd,
+                snapshot.impact_bps,
+            )
+        };
+        let mut result = quote().await;
+        if let Err(error) = &result {
+            // The client has retried each quote already; a token lost to an
+            // outage would count against the gate, so once more, later.
+            eprintln!(
+                "{}: {error}; trying again in {RETRY_AFTER_S} s",
+                token.symbol
+            );
+            tokio::time::sleep(std::time::Duration::from_secs(RETRY_AFTER_S)).await;
+            result = quote().await;
+        }
+        match result {
             Ok(ladder) => {
+                eprintln!(
+                    "{}: {} quotes in {:.0} s",
+                    token.symbol,
+                    ladder.sales.len() + 1,
+                    started.elapsed().as_secs_f64()
+                );
                 let mut venues: Vec<String> =
                     ladder.sales.iter().flat_map(|s| s.venues.clone()).collect();
                 venues.sort();
@@ -208,7 +229,11 @@ pub async fn audit(jupiter: &Jupiter, snapshot: &Snapshot, max_tokens: usize) ->
                 rows.push(audit_row(snapshot, token, &ladder.quotes, venues));
             }
             Err(error) => {
-                eprintln!("{}: {error}", token.symbol);
+                eprintln!(
+                    "{}: {error} (after {:.0} s)",
+                    token.symbol,
+                    started.elapsed().as_secs_f64()
+                );
                 rows.push(audit_row(snapshot, token, &[], vec![]));
             }
         }

@@ -811,7 +811,7 @@ pub mod tests {
         // Priced in USDC by the caller, or for another token: not this pool.
         for wrong in [want(TOKEN, USDC), want(USDC, WSOL), want(WSOL, TOKEN)] {
             assert!(
-                read(&source, &[wrong.clone()], 200)
+                read(&source, std::slice::from_ref(&wrong), 200)
                     .await
                     .unwrap()
                     .is_empty(),

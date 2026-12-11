@@ -135,9 +135,16 @@ async fn main() -> Result<()> {
                 let extra = snapshot::Extra {
                     control_tapes: args.flag("--control"),
                 };
+                // Progress on stderr: a live pass and its quotes take minutes.
+                let started = std::time::Instant::now();
                 let snapshot =
                     snapshot::build_with(&source, &read_rule(path)?, &[], now, universe, extra)
                         .await?;
+                eprintln!(
+                    "{path}: pass built in {:.0} s, {} CoinGecko calls",
+                    started.elapsed().as_secs_f64(),
+                    snapshot.calls
+                );
                 let rows = match (&jupiter, &quotes) {
                     (Some(jupiter), _) => jupiter::audit(jupiter, &snapshot, per_rule).await,
                     (None, Some(quotes)) => snapshot::audit(&snapshot, quotes),
