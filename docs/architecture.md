@@ -2,8 +2,8 @@
 
 ```
 Solana:   Registry, IndexSpec (rule JSON + chosen weights)                     never delegated
-Rollup:   Payer (delegated sponsor)
-          TokenBoard pages, IndexState, LevelBoard pages                       ephemeral, never committed
+Rollup:   Payer (delegated sponsor; keeps the pages' nonces)
+          TokenBoard pages, IndexState, LevelBoard pages                       ephemeral, never committed, each at a nonce
 depthmarkd (Rust): universe -> depth -> selection -> SetWeights (Solana), Reseed + PostPrices (rollup); read API
 Worker:   relay for CreateIndex, proxy to the read API, daily note
 Hydra:    UpdateLevel per index (30 s), Roll (a day and an hour); the payer sponsors and may cancel each
@@ -16,6 +16,19 @@ Consumer: any rollup program, through crates/depthmark-reader
 2. The service runs the rule (`snapshot::build`): the sector's coins, their pools, depth, selection, weights. It sends `SetWeights` on Solana, which makes the index active at epoch 1.
 3. In the rollup the service names each constituent's board slot (`SetToken`), posts prices (`PostPrices`), creates the index state (`InitPage`) and loads the weights (`Reseed`). The index starts at 1,000.
 4. A Hydra crank calls `UpdateLevel`. Anyone else may too. The crank is the payer's: it pays the crank's ephemeral rent and is its cancel authority, so `CancelCrank` (a reporter) can end it once a reseed replaces it or the index retires. On the local rollup a crank left behind kept failing until Hydra's runner parked it, its rent locked, and a wallet could not cancel it there.
+
+## Addresses nobody can block
+
+Anyone who knows the address of an account the rollup is about to create can stop it for good: they send it lamports on Solana first, the rollup then shows a system account there, and the Magic program and Hydra refuse to create over it (rollup-kit's spike 4; about 0.001 SOL a block). Until 11 Dec every rollup-only account of Depthmark had such an address (`["board", page]`, `["levels", page]`, `["state", id]`), and so did both cranks, whose nonce the service set to the spec's epoch (`runtime_rollup.rs` at `acfb2a0` shows each refused). Now each one takes a nonce the reporter picks at random for the transaction that makes it, and that transaction writes the nonce into the account's parent:
+
+| Made | At | Nonce kept by |
+| --- | --- | --- |
+| Token board page `p` (`p` below 32) | `["board", p, nonce]` | the payer, `boards[p]` |
+| Level board page `p` (`p` below 64) | `["levels", p, nonce]` | the payer, `levels[p]` |
+| The state of index `id` | `["state", id, nonce]` | the index's level slot, `state_nonce` (the slot names the index from then on) |
+| A crank of index `id` | `["crank", payer, seed]` under Hydra, the seed `depthmark`, kind, id and the nonce in its last 8 bytes | the state, `cranks[kind]` |
+
+Every reader derives the address from the parent: the program (every instruction that takes a page or a state takes the payer too, and finds the state through its level slot), `depthmark-reader` (a consumer passes the payer with the level page), the client, the service, the scripts and the app. A parent that holds a nonce refuses another (`AlreadyInitialized`), so there is still one page of each number and one state an index; `CloseState` clears the slot. A create at an address someone did fund is refused with rollup-kit's `AddressTaken` before the Magic program or Hydra is asked, and the next attempt picks another nonce (`withFreshNonce` in the scripts; the service's next pass). The payer's nonce lists fix the limits: 32 token pages (4,800 tokens) and 64 level pages, so index ids stop at 8,191.
 5. Daily, `Roll` moves the base to now. Weekly, new weights: `SetWeights` at the next epoch, then `Reseed`, which values the old weights at the prices of the moment and starts the new ones from exactly that level.
 
 ## Where each value lives
@@ -27,7 +40,7 @@ Consumer: any rollup program, through crates/depthmark-reader
 | Base prices, drifted weights, base levels | `IndexState` | rollup, ephemeral | derived from prices |
 | Levels, averages, confidence, flags | `LevelBoard` | rollup, ephemeral | derived from prices |
 
-Nothing in the program commits: the only delegated account is the fee payer, and no instruction schedules a commit. A rollup reset therefore loses every level. The service recovers by reseeding with a resume level it reads before the reset or recomputes; `Reseed` accepts one only for a state that holds no weights.
+Nothing in the program commits: the only delegated account is the fee payer, and no instruction schedules a commit. A rollup reset therefore loses every level. The service recovers by reseeding with a resume level it reads before the reset or recomputes; `Reseed` accepts one only for a state that holds no weights. A reset that loses the payer's rollup copy too brings back Solana's, which holds no nonces, and every page is made again at fresh ones; a restart that kept the payer but dropped the pages would leave their nonces in it, and `InitPage` would refuse to make them again (`AlreadyInitialized`). Neither has been seen: what a MagicBlock rollup keeps across a restart is unobserved.
 
 ## Level maths
 
