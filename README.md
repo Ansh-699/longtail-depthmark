@@ -17,22 +17,25 @@ The screenshots were taken headless (`google-chrome --headless --screenshot`) fr
 
 ## What is verified and what is not
 
-Verified means a command below ran and passed on 10 Dec 2026 on this machine. **Nothing has touched devnet or mainnet.** "The local rollup" is MagicBlock's own software run on this machine through `rollup-kit/scripts/local-rollup.sh`: a Solana test validator carrying MagicBlock's programs, the rollup validator (`@magicblock-labs/ephemeral-validator` 2.0.3) and, when asked, Hydra's crank runner. Every rollup number below is local, not devnet.
+Verified means a command below ran and passed on this machine, on 10 or 11 Dec 2026 as each row says (11 Dec where it does not). **Nothing has touched devnet or mainnet.** "The local rollup" is MagicBlock's own software run on this machine through `rollup-kit/scripts/local-rollup.sh`: a Solana test validator carrying MagicBlock's programs, the rollup validator (`@magicblock-labs/ephemeral-validator` 2.0.3) and, when asked, Hydra's crank runner. Every rollup number below is local, not devnet.
 
 | Claim | How it was checked |
 | --- | --- |
-| The program builds for SBF and every instruction runs, refusals included, against the real delegation program | `REQUIRE_REAL_DLP=1 cargo test -p depthmark --features runtime-tests`: 87 tests on the built `.so` in LiteSVM, with the delegation program from `target/deploy/dlp.so` (a July 2026 build, sha256 `2d6b859d…1718`); the 13 rollup tests also pass against the copy shipped in `@magicblock-labs/ephemeral-validator` 2.0.3 (sha256 `54d0acd1…5212`, the one the local rollup runs) |
+| The program builds for SBF and every instruction runs, refusals included, against the real delegation program | `REQUIRE_REAL_DLP=1 cargo test -p depthmark --features runtime-tests`: 88 tests on the built `.so` in LiteSVM. On 11 Dec the delegation program was the copy shipped in `@magicblock-labs/ephemeral-validator` 2.0.3 (the one the local rollup runs; on 10 Dec also a July 2026 build from `target/deploy/dlp.so`) |
+| Only the program's upgrade authority can `InitRegistry`, so nobody can initialise a fresh deploy first | `runtime_spec`: the wrong ProgramData account (`InvalidAccount`), the authority not signing (`MissingRequiredSignature`), another key and a program whose upgrades are disabled (`Unauthorized`); on the local rollup an outsider's `InitRegistry` is refused and creates nothing |
 | A level is the buy-and-hold portfolio of its weights, continuous across rolls and rebalances | `runtime_property`: four seeded walks of 350 steps over two indices sharing a board; `runtime_hostile`: four seeded walks of 400 steps in which an outsider calls `UpdateLevel` and `Roll` with any pages at any moment and tries every privileged instruction, and the reporter tries what its bounds forbid |
 | The largest index (25 constituents on 4 pages) fits a crank's compute limit | `runtime_cu` |
-| **One index's whole life on the local rollup**: delegated payer and its top-up, every rollup-only account and its rent, prices, levels to the atom, a rebalance onto another board page, the cranks from creation to cancellation, retirement and close | `local-rollup.sh "$ID=target/e2e/depthmark.so" -- node scripts/local-e2e.mjs --program "$ID" --send`: 45 of 45 checks. With Hydra's crank runner (`LOCAL_ROLLUP_CRANKER=1`, `--require-crank`): 48 of 48, the crank running `UpdateLevel` by itself. Numbers in "What the local rollup measured" below |
-| The Hydra crank is created with the bytes the official crate writes, its first run one interval after the current slot and the payer as its authority, and `CancelCrank` has the program sign Hydra's Cancel as the payer | `runtime_rollup`, against a recorder at Hydra's address |
-| The checks are tested, not just present | `scripts/mutants.py`: round 1 ran all 166 one-line mutations of the program and the reader and closed the 5 survivors. After the local rollup runs ScheduleCrank changed again and CancelCrank was added: their 22 mutants (numbers 134 to 155) were run and all were caught. A separate one-line mutation pass over the new depth code (7 mutants) is caught by `cargo test -p indexmath` |
-| The depth method, capped weights and the rule language | `cargo test -p indexmath`: 34 tests, including simulated trade tapes with a 0.25% fee on which the regression recovers the depth within 10% |
+| **One index's whole life on the local rollup**: only the upgrade authority initialises, delegated payer and its top-up, every rollup-only account and its rent, prices, levels to the atom, a rebalance onto another board page, the cranks from creation to cancellation, retirement and close | `local-rollup.sh "$ID=target/e2e/depthmark.so@target/e2e/authority.json" -- node scripts/local-e2e.mjs --program "$ID" --authority target/e2e/authority.json --send`: 47 of 47 checks on 11 Dec at `1eb0e8c` (the program and scripts have not changed since). With Hydra's crank runner (`LOCAL_ROLLUP_CRANKER=1`, `--require-crank`): 50 of 50, the crank running `UpdateLevel` by itself once every 20 slots. Numbers in "What the local rollup measured" below |
+| The Hydra crank is created with the bytes the official crate writes, its first run one interval after the current slot and the payer as its authority, and `CancelCrank` has the program sign Hydra's Cancel as the payer | `runtime_rollup`, against a recorder at Hydra's address; both now through rollup-kit's `crank::schedule_at` and `crank::cancel` |
+| The checks are tested, not just present | `scripts/mutants.py`: round 1 ran all 166 one-line mutations of the program and the reader and closed the 5 survivors. After the local rollup runs ScheduleCrank changed again and CancelCrank was added: their 22 mutants (numbers 134 to 155) were run and all were caught. One-line mutation passes over the depth code: 7 of version 3 (`cargo test -p indexmath`), 15 of the tick walk and 25 of the bin walk (11 Dec; the 4 that first survived were closed with a test each) |
+| The depth method, capped weights and the rule language | `cargo test -p indexmath`: 35 tests, including simulated trade tapes with a 0.25% fee on which the regression recovers the depth within 10% |
+| Concentrated pools valued from their liquidity on chain: Orca Whirlpools, Raydium CLMM and Meteora DLMM | `cargo test -p depthmarkd onchain`: 13 tests, the walks against hand calculations, the decoders on fixtures in the real layouts with invented values, the real tick- and bin-array addresses; `-- --ignored the_sol_usdc`: the SOL/USDC pools of all three programs read from mainnet through the public RPC, decoded and walked |
 | The CoinGecko documents the service reads have the fields it reads | `cargo test -p depthmarkd live -- --ignored` with the key: 4 tests (coins/list with platforms, coins/markets by category, tokens/multi, pools/multi with composition, trades, daily OHLCV, the DEX list, the category list) plus one Jupiter quote |
-| **The depth method against an aggregator, on live data** | `depthmarkd audit --jupiter` over three sectors: **12 of 17 tokens within 2x of Jupiter; the gate is not met.** Constant-product tokens are within 15%. Numbers, method and the five failures in [`docs/depth-audit.md`](docs/depth-audit.md) |
-| The service: universe, depth, selection, read API, reporter decisions, the payer top-up | `cargo test -p depthmarkd`: 59 tests. The top-up job is run against mock RPC servers and the transaction it sends is decoded: MagicBlock's delegated lamports transfer, from the reporter's key, to the payer, of the configured amount, only below the minimum |
-| The relay, the note guard, Privy token checks, the rule form, the embed, the attribution | `pnpm test`: 43 tests; `pnpm typecheck` |
-| The web app builds and every route renders, with the attribution, and the embed has no script | `pnpm build:app` (Next 16.3.5, webpack) then `scripts/smoke-app.mjs` against `next start` and `depthmarkd demo`: 31 checks on sample data |
+| **The depth method against an aggregator, on live data** | `depthmarkd audit --jupiter` over three sectors, 11 Dec: **16 of 20 tokens within 2x of Jupiter** (12 of 17 on 10 Dec, before concentrated pools were read from chain); every xStock Jupiter could quote is within 2x. Two tokens sold through private market makers read low and one reads high because of its pools' fees, so the gate as 10 Dec read it (every token within 2x) is still not met. Numbers and the four failures in [`docs/depth-audit.md`](docs/depth-audit.md) |
+| The service: universe, depth, selection, read API, reporter decisions, the payer top-up | `cargo test -p depthmarkd`: 74 tests (6 live ones ignored). The top-up job is run against mock RPC servers and the transaction it sends is decoded: MagicBlock's delegated lamports transfer, from the reporter's key, to the payer, of the configured amount, only below the minimum |
+| `/healthz` does not flap | It did: feed-kit's route answered 503 after 30 s without a landed post while the service posts once a minute, so a healthy reporter read as down for half of every minute. The service now serves its own, with the price age the indices accept (two intervals): `run::tests::health_holds_between_two_price_ticks` failed on the old wiring and passes |
+| The relay, the note guard, Privy token checks, the rule form, the embed, the attribution | `pnpm test`: 43 tests; `pnpm typecheck`; on `@solana/kit` 8.6.0 (5.5.1 until 11 Dec) |
+| The web app builds and every route renders, with the attribution, and the embed has no script | `pnpm build:app` (Next 16.3.5, webpack) then `scripts/smoke-app.mjs` against `next start` and `depthmarkd demo`: 31 checks on sample data, on `@solana/kit` 8.6.0 |
 | No secret in the built app | `bash scripts/check-bundle.sh` (see "Verification" below) |
 | The other scripts build their instructions | dry runs of `init.mjs` (local and rollup mode, with the payer's top-up) and `devnet-e2e.mjs`; neither was sent anywhere |
 
@@ -40,7 +43,7 @@ Not verified:
 
 * **Devnet and the TEE endpoint.** Every rollup fact here is from the local rollup. Not known for devnet: its slot time, how long a top-up takes to reach the payer there, and whether MagicBlock's devnet crank runner parks a failing crank as the local one does.
 * **`Roll` run by its crank.** A Roll crank is created and cancelled on the local rollup, but its first run is a day and an hour of slots after it is made (`Roll` refuses less than a day), longer than any local run. `Roll` itself runs in LiteSVM.
-* **The depth gate.** 12 of 17 tokens within 2x, not all. Liquidity at private market makers (BisonFi, GoonFi, Scorch) is not in CoinGecko's pool data, so tokens traded mostly there are underestimated; three quarters of the xStock pools' tapes show no measurable impact and are not counted; bin pools can read deeper from small trades than they are over a 2% move (one overestimate). One audit, one day, 15 coins a sector.
+* **The depth gate.** 16 of 20 tokens within 2x, not all. Liquidity at private market makers (Archer, BisonFi, GoonFi, Scorch) is not in CoinGecko's pool data, so tokens traded mostly there are underestimated; pools of programs the service cannot walk still rest on their trades; fees are left out, which flatters pools whose fee is far above the cheapest venue's (one overestimate). Two audits ten minutes apart on one day, 15 coins a sector.
 * **The Worker.** Never run: no Cloudflare account, wrangler not installed. The Workers AI model id and its JSON mode are from memory.
 * **Privy sign-in.** Solana login and embedded wallets are switched off in the Privy dashboard, and no app id was set for the build; `/create` was only checked signed out.
 * **The vinext (Workers) build of the app.** The app was built and served with Next on Node only.
@@ -49,9 +52,18 @@ Not verified:
 
 ### What the local rollup measured
 
-10 Dec 2026, local (see above), not devnet. From `scripts/local-e2e.mjs` and one exploratory run of the same calls.
+10 and 11 Dec 2026, local (see above), not devnet. From `scripts/local-e2e.mjs` and one exploratory run of the same calls on 10 Dec; on 11 Dec the two runs above, the program and scripts at `1eb0e8c` (rollup-kit's crank start slot and cancel, `InitRegistry` by the upgrade authority, `@solana/kit` 8.6.0).
 
-| | Measured |
+| 11 Dec | Measured |
+| --- | --- |
+| A crank with rollup-kit's start slot | made in slot 178, Hydra's runner triggered it in slots 198, 218, 238 and 258 (its log), every 20 slots from one interval on, and the check found 4 runs with 4 due. Its replacement, made in slot 359, first ran in slot 379. Without the runner, made in slot 165, first due at 185 |
+| Cancelling through rollup-kit's `crank::cancel` | the replaced crank's rent back with the payer, exactly 11,168 lamports, and both cranks of the retired index 22,336; the runner held back no crank (`/healthz parked_now` 0) |
+| An outsider's `InitRegistry` | refused with rollup-kit's `Unauthorized` (0x6b04), nothing created |
+| The payer's top-up | 406 to 408 ms to confirm on Solana and 202 to 203 ms more to reach the payer: 614 to 620 ms from send |
+| Slot time | 50.01 and 49.97 ms over the runs (Hydra's runner estimated 33 ms from its first slots) |
+| What the launcher left running | nothing, both runs ("nothing left running") |
+
+| 10 Dec | Measured |
 | --- | --- |
 | Ephemeral rent, paid by the payer, `(len + 60) * 32` to the lamport | token board page 309,632; level board page 297,344 (606,976 the pair); index state 48,256; a crank over one board page 11,168 (289 bytes; over four pages it would be 388 bytes and 14,336, computed). Cancelling a crank or closing a state returned exactly its rent |
 | Fees | Solana 5,000 lamports a signature; every rollup transaction the script sent, 0 |
@@ -82,9 +94,9 @@ pnpm run build:program                    # depthmark.so and the consumer test p
 # The real delegation program for the rollup tests (or put it at target/deploy/dlp.so)
 npm i -g @magicblock-labs/ephemeral-validator@2.0.3
 
-cargo test -p indexmath                                       # 34
-REQUIRE_REAL_DLP=1 cargo test -p depthmark --features runtime-tests   # 87
-cargo test -p depthmarkd                                      # 59 (4 live tests ignored)
+cargo test -p indexmath                                       # 35
+REQUIRE_REAL_DLP=1 cargo test -p depthmark --features runtime-tests   # 88
+cargo test -p depthmarkd                                      # 74 (6 live tests ignored)
 pnpm test && pnpm typecheck                                   # 43
 
 # The method on the sample sector, and its audit against sample quotes
@@ -104,7 +116,9 @@ pnpm run build:client && node scripts/init.mjs && node scripts/local-e2e.mjs
 bash scripts/secret-scan.sh
 
 # One index's whole life on MagicBlock's own validators, on this machine
-# (about 8.8 GB free, one local rollup at a time). The throwaway program key
+# (one local rollup at a time; the launcher waits for the lock, wants
+# 8.1 GB + 0.17 GB a minute + 0.3 GB free and stops at 0.3 GB: exit 74 means
+# disk, 75 that it gave up waiting; a run is under 2 minutes). The throwaway program key
 # and the upgrade authority (InitRegistry takes only that key) stay in the
 # ignored target/; target/deploy keeps the placeholder build the tests use.
 mkdir -p target/e2e
@@ -140,10 +154,10 @@ CoinGecko is the only market data source. `depthmarkd` reads it through rollup-k
 | `onchain/networks/solana/tokens/multi/{mints}` | price (posted to the board once a minute), decimals, market cap and FDV |
 | `onchain/networks/solana/tokens/{mint}/pools` | the pools each token trades in |
 | `onchain/networks/solana/pools/multi/{pools}?include_composition=true` | each pool's quote side, age, volume and DEX |
-| `onchain/networks/solana/pools/{pool}/trades` | the tape a concentrated pool's depth is measured from |
+| `onchain/networks/solana/pools/{pool}/trades` | the tape a concentrated pool's depth is measured from, where its liquidity cannot be read from chain |
 | `onchain/networks/solana/pools/{pool}/ohlcv/day` | closes for the 30-day backtest |
 
-**Sellable value** is the core of the product and is built entirely from this data. A constant-product pool is worth its quote side times `1 - sqrt(0.98)`, which is exact for `x * y = k`. A concentrated or bin pool is measured from its last 300 trades: every change between two consecutive trade prices is fitted against the size of the two trades around it and the fee a change of side adds, and the fit gives the reserve the pool trades like. A token's sellable value at 2% is summed over its five deepest pools that are at least 72 hours old. `docs/architecture.md` has the derivation, and `docs/depth-audit.md` the check against Jupiter and why this replaced the first two versions.
+**Sellable value** is the core of the product. CoinGecko says which pools a token trades in, how deep and old they are and what each token is worth; a constant-product pool is worth its quote side times `1 - sqrt(0.98)`, which is exact for `x * y = k`. A concentrated pool of Orca, Raydium CLMM or Meteora DLMM is read from Solana itself (its account and its tick or bin arrays, through a mainnet RPC, reads only) and walked from the current price to a 2% fall: what its liquidity pays out is its depth. Any other concentrated pool is measured from its last 300 trades: every change between two consecutive trade prices is fitted against the size of the two trades around it and the fee a change of side adds, and the fit gives the reserve the pool trades like. A token's sellable value at 2% is summed over its five deepest pools that are at least 72 hours old. `docs/architecture.md` has the derivation, and `docs/depth-audit.md` the checks against Jupiter and why each version replaced the one before.
 
 CoinGecko's terms forbid keeping API data beyond a 24-hour cache, so:
 
@@ -177,11 +191,12 @@ One Pinocchio program (`programs/depthmark`), 17 instructions, built on rollup-k
 
 ## Built from 1 Dec 2026
 
-Everything in this repository was written in the hackathon window: the first commit is `4078a4a` on 9 Dec 2026 and the work in this README is from 9 and 10 Dec 2026. It depends on rollup-kit, a separate repository also started on 9 Dec 2026 (`d834c5a`), whose README says it was extracted from Equinox v2.
+Everything in this repository was written in the hackathon window: the first commit is `4078a4a` on 9 Dec 2026 and the work in this README is from 9 to 11 Dec 2026. It depends on rollup-kit, a separate repository also started on 9 Dec 2026 (`d834c5a`), whose README says it was extracted from Equinox v2.
 
 * 9 Dec: the depth maths, capped weights and the rule language; the program and its LiteSVM suites, the reader crate and a consumer program; the TypeScript client with Rust-written ABI fixtures; the service (snapshot, audit, reporter, rebalance, read API, loops); the Worker; the web app pages.
 * 10 Dec, evening: the runs on the local rollup, and what they showed fixed: `ScheduleCrank`'s first run, `CancelCrank` with the payer as the cranks' authority, the service cancelling replaced cranks, `Roll`'s crank period.
 * 10 Dec: the kit's round-2 additions adopted (decoders, relay helpers, crank scheduling); the payer top-up in the init script and the service; `scripts/local-e2e.mjs`; live shape tests; the live audit against Jupiter and depth method version 3; the web app installed, built and smoke-tested, with the attribution everywhere data is shown.
+* 11 Dec: the kit's round-4 changes adopted (its crank start slot and cancel, refusals by error code, `InitRegistry` only by the upgrade authority, `@solana/kit` 8.6.0); `/healthz` no longer flaps; depth method version 4 (Orca, Raydium CLMM and Meteora DLMM pools read from chain) and the live audit re-run; the local rollup runs repeated at the new code.
 
 ## Web app and Worker
 
@@ -203,18 +218,18 @@ programs/depthmark/      src/{lib,state,error,registry,spec,board,level}.rs   te
 programs/consumer/       the test program that reads a level through the reader
 crates/depthmark-reader/ no_std: the level board layout and the consumer's read
 crates/indexmath/        depth.rs (sellable value, the tape regression, audit), weights.rs, rules.rs
-services/depthmarkd/     src/{main,cg,chain,source,snapshot,jupiter,rebalance,reporter,history,http,run,live}.rs   fixtures/   deploy/
+services/depthmarkd/     src/{main,cg,chain,onchain,source,snapshot,jupiter,rebalance,reporter,history,http,run,live}.rs   fixtures/   deploy/
 clients/depthmark/       src/{constants,pda,accounts,instructions,errors}.ts   test/   fixtures/depthmark.json
 workers/                 src/{index,relay,auth,notes,guard}.ts   test/   migrations/0001_init.sql
 app/                     page.tsx  i/[slug]  create  embed/[id]  token/[mint]  methodology  lib/  components/
 scripts/                 deploy.mjs  init.mjs  local-e2e.mjs  devnet-e2e.mjs  smoke-app.mjs  check-bundle.sh  mutants.py  secret-scan.sh
-docs/                    architecture.md  depth-audit.md  runbook.md  audit-rules/  screenshots/
+docs/                    architecture.md  cost.md  depth-audit.md  runbook.md  audit-rules/  screenshots/
 toolchain/runtime.env    .github/workflows/ci.yml   .env.example
 ```
 
 ## Where this differs from the design
 
-* **Depth**: a constant-product pool is its quote side; any other pool is measured by a regression over its trade tape with a fee-bounce term, not by composition with a clamped correction (`kappa`). Version 1 (composition) and version 2 (round 1's median over sells) both failed their checks on live data; `docs/depth-audit.md` has the numbers. Impact means the fall of spot everywhere.
+* **Depth**: a constant-product pool is its quote side; an Orca, Raydium CLMM or Meteora DLMM pool is its liquidity read from chain and walked to the impact; any other pool is measured by a regression over its trade tape with a fee-bounce term. None uses composition with a clamped correction (`kappa`): version 1 (composition) and version 2 (round 1's median over sells) both failed their checks on live data, and against Jupiter the regression put 8 of 20 tokens within 2x where the walks put 16 (`docs/depth-audit.md`). Impact means the fall of spot everywhere, and fees are left out.
 * **Pools come from each token's own pool list**, the eight largest by reserve; `tokens/multi` names only one top pool.
 * **25 constituents, not 30**: `SetWeights` carries every mint and both weights in one transaction and a 26th does not fit a packet. `IndexSpec` is 1,560 bytes and `IndexState` 1,448.
 * `cap_bps * min_n >= 10,000` (the design said `top_n`): every size the index may have must be able to reach 100% under the cap.
