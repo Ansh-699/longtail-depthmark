@@ -223,6 +223,22 @@ pub fn new_nonce() -> Nonce {
     }
 }
 
+/// A crank's nonce: four random bytes, then the epoch of the weights it
+/// is made for. The state keeps the nonce of its last crank of each kind,
+/// so a pass can tell a crank of the weights it holds from one a rebalance
+/// replaced whose replacement did not land. Still unguessable: a stranger
+/// would have to fund 2^32 addresses to block one.
+pub fn crank_nonce(epoch: u32) -> Nonce {
+    let mut nonce = new_nonce();
+    nonce[4..].copy_from_slice(&epoch.to_le_bytes());
+    nonce
+}
+
+/// The epoch a crank was made for ([`crank_nonce`]); 0 for none.
+fn crank_epoch(nonce: &Nonce) -> u32 {
+    u32::from_le_bytes([nonce[4], nonce[5], nonce[6], nonce[7]])
+}
+
 /// Constituents whose board price has not been fresh for
 /// [`DEAD_AFTER_S`], or whose slot was retired: the tokens an emergency
 /// rebalance drops at their last posted price.
@@ -593,14 +609,27 @@ pub async fn reconcile(config: &Config, app: &App) -> Result<()> {
         }
         let held = index.state.as_ref().filter(|state| state.n > 0);
         if held.is_some_and(|state| state.epoch == spec.epoch) {
-            // In step. Schedule a crank that is missing (its make failed),
+            // In step. Schedule a crank that is missing or was made for
+            // older weights (its replacement failed), then cancel that one,
             // and help the crank if the level is behind.
             let state = held.expect("checked");
             let pages = pages_of(state);
             for (kind, every) in CRANKS {
-                if state.cranks[usize::from(kind)] == [0; 8] {
-                    schedule_crank(config, &payer, index.id, &state_nonce, kind, every, &pages)
-                        .await;
+                let named = state.cranks[usize::from(kind)];
+                if crank_epoch(&named) != state.epoch
+                    && schedule_crank(
+                        config,
+                        &payer,
+                        index.id,
+                        &state_nonce,
+                        kind,
+                        every,
+                        &pages,
+                        state.epoch,
+                    )
+                    .await
+                {
+                    cancel_crank(config, kind, index.id, &named).await;
                 }
             }
             if index
@@ -729,8 +758,17 @@ pub async fn reconcile(config: &Config, app: &App) -> Result<()> {
                         });
                 // A fresh crank each epoch: the pages may have changed.
                 for (kind, every) in CRANKS {
-                    if schedule_crank(config, &payer, index.id, &state_nonce, kind, every, &own)
-                        .await
+                    if schedule_crank(
+                        config,
+                        &payer,
+                        index.id,
+                        &state_nonce,
+                        kind,
+                        every,
+                        &own,
+                        spec.epoch,
+                    )
+                    .await
                     {
                         // The crank this one replaces, whose nonce the
                         // state kept until now: on other pages it only
@@ -756,8 +794,9 @@ const CRANKS: [(u8, u64); 2] = [
     (crank_kind::ROLL, ROLL_EVERY_SLOTS),
 ];
 
-/// Schedules the index's crank of `kind` at a fresh nonce, which the state
-/// keeps; true if it landed.
+/// Schedules the index's crank of `kind` for the weights of `epoch` at a
+/// fresh nonce ([`crank_nonce`]), which the state keeps; true if it landed.
+#[allow(clippy::too_many_arguments)]
 async fn schedule_crank(
     config: &Config,
     payer: &Payer,
@@ -766,6 +805,7 @@ async fn schedule_crank(
     kind: u8,
     every: u64,
     pages: &[u8],
+    epoch: u32,
 ) -> bool {
     let schedule = config.program.schedule_crank(
         &config.reporter.pubkey(),
@@ -775,7 +815,7 @@ async fn schedule_crank(
         kind,
         every,
         0,
-        &new_nonce(),
+        &crank_nonce(epoch),
         pages,
     );
     match send(&config.er, &config.reporter, &[schedule]).await {
@@ -1385,6 +1425,331 @@ mod tests {
         let budget = Budget::new(500, 500_000);
         assert!(run(config(&url, &url), app.clone(), &budget).await.is_err());
         assert_eq!(app.previews_per_hour.load(Ordering::Relaxed), 1);
+    }
+
+    /// What a chain server holds: accounts by address, the transactions
+    /// sent to it (the program's opcode and the wire bytes), and the
+    /// opcodes whose transactions it lets fail.
+    #[derive(Default)]
+    struct Chain {
+        accounts: HashMap<Pubkey, Vec<u8>>,
+        sent: Vec<(u8, Vec<u8>)>,
+        fail: Vec<u8>,
+        statuses: HashMap<String, bool>,
+    }
+
+    /// A JSON-RPC server for both layers: account reads from the shared
+    /// `Chain`, and every transaction lands at once unless its opcode for
+    /// `program` is one `Chain::fail` names.
+    async fn chain_server(program: Pubkey, chain: Arc<Mutex<Chain>>) -> String {
+        use base64::Engine;
+        let b64 = base64::engine::general_purpose::STANDARD;
+        let app = axum::Router::new().route(
+            "/",
+            axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
+                let chain = chain.clone();
+                async move {
+                    let mut chain = chain.lock().unwrap();
+                    let params = &body["params"];
+                    let result = match body["method"].as_str().unwrap_or_default() {
+                        "getMultipleAccounts" => {
+                            let value: Vec<Value> = params[0]
+                                .as_array()
+                                .unwrap()
+                                .iter()
+                                .map(|key| {
+                                    let key = pubkey(key.as_str().unwrap()).unwrap();
+                                    chain.accounts.get(&key).map_or(Value::Null, |data| {
+                                        json!({"data": [b64.encode(data), "base64"], "owner": b58(&program), "lamports": 1, "executable": false, "rentEpoch": 0})
+                                    })
+                                })
+                                .collect();
+                            json!({"context": {"slot": 1}, "value": value})
+                        }
+                        "getLatestBlockhash" => {
+                            json!({"context": {"slot": 1}, "value": {"blockhash": b58(&[7; 32]), "lastValidBlockHeight": 100}})
+                        }
+                        "sendTransaction" => {
+                            let wire = b64.decode(params[0].as_str().unwrap()).unwrap();
+                            let (keys, instructions) = decode(&wire);
+                            let opcode = instructions
+                                .iter()
+                                .find(|(at, _, _)| keys[*at] == program)
+                                .map_or(u8::MAX, |(_, _, data)| data[0]);
+                            let signature = b58(&wire[1..65]);
+                            let landed = !chain.fail.contains(&opcode);
+                            chain.statuses.insert(signature.clone(), landed);
+                            chain.sent.push((opcode, wire));
+                            json!(signature)
+                        }
+                        "getSignatureStatuses" => {
+                            let status = chain
+                                .statuses
+                                .get(params[0][0].as_str().unwrap())
+                                .map_or(Value::Null, |landed| {
+                                    let err = if *landed {
+                                        Value::Null
+                                    } else {
+                                        json!({"InstructionError": [0, {"Custom": 1}]})
+                                    };
+                                    json!({"slot": 1, "err": err})
+                                });
+                            json!({"context": {"slot": 1}, "value": [status]})
+                        }
+                        _ => Value::Null,
+                    };
+                    axum::Json(json!({"jsonrpc": "2.0", "id": body["id"], "result": result}))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        url
+    }
+
+    /// An account's bytes as the program lays them out.
+    fn raw<T: Copy>(value: &T) -> Vec<u8> {
+        // SAFETY: the program's layouts are `repr(C)` with no implicit
+        // padding (`state.rs`).
+        unsafe { std::slice::from_raw_parts((value as *const T).cast::<u8>(), size_of::<T>()) }
+            .to_vec()
+    }
+
+    /// The nonce a `ScheduleCrank` sent, and its kind.
+    fn scheduled(wire: &[u8]) -> (u8, Nonce) {
+        let (_, instructions) = decode(wire);
+        let data = &instructions[0].2;
+        (data[1], data[18..26].try_into().unwrap())
+    }
+
+    /// The runbook: "A make that fails (`AddressTaken` included) is tried
+    /// again on the next pass at another nonce." After a rebalance the
+    /// reseed lands and the state still names the cranks of the old
+    /// weights until their replacements land; if a replacement fails, a
+    /// later pass must make it and cancel the crank it replaces, which on
+    /// other pages only fails (Hydra parks it, its rent locked).
+    #[tokio::test]
+    async fn a_crank_whose_replacement_did_not_land_is_made_on_a_later_pass() {
+        let config_program = config("http://127.0.0.1:1", "http://127.0.0.1:1").program;
+        let chain = Arc::new(Mutex::new(Chain::default()));
+        let url = chain_server(config_program.id, chain.clone()).await;
+        let config = config(&url, &url);
+        let program = config.program;
+        let app = App::new(crate::source::Source::Dir("/nowhere".into()), None);
+        let now = feed_kit::now_s() as i64;
+        let (board_nonce, levels_nonce, state_nonce) = ([0xB0; 8], [0x1E; 8], [0x57; 8]);
+        // The cranks of the weights before, as the state names them.
+        let old = [[0xC0; 8], [0xC1; 8]];
+        let places = [(1, 0, 0), (2, 0, 1), (3, 0, 2), (4, 0, 3), (5, 0, 4)];
+
+        let registry = Registry {
+            disc: *b"DMREGIST",
+            version: 1,
+            bump: 255,
+            pause: 0,
+            max_per_creator: 3,
+            index_count: 1,
+            admin: [0; 32],
+            guardian: [0; 32],
+            reporters: [[0; 32]; 2],
+            validator: [7; 32],
+            _reserved: [0; 80],
+        };
+        let mut constituents = [depthmark::state::Constituent {
+            mint: [0; 32],
+            w_sell_bps: 0,
+            w_cap_bps: 0,
+        }; MAX_CONSTITUENTS];
+        for (i, (mint, _, _)) in places.iter().enumerate() {
+            constituents[i] = depthmark::state::Constituent {
+                mint: [*mint; 32],
+                w_sell_bps: 2_000,
+                w_cap_bps: 2_000,
+            };
+        }
+        // Rebalanced to epoch 2 on Solana.
+        let mut rule = [0; 510];
+        rule[0] = b'x';
+        let spec = IndexSpec {
+            disc: *b"DMINDEXS",
+            version: 1,
+            bump: 255,
+            status: status::ACTIVE,
+            n: 5,
+            min_n: 5,
+            top_n: 20,
+            cap_bps: 2_500,
+            id: 1,
+            epoch: 2,
+            created_at: now,
+            rebalanced_at: now,
+            impact_bps: 200,
+            rule_len: 1,
+            flags: 0,
+            _pad: [0; 3],
+            creator: [0; 32],
+            payer: [0; 32],
+            name: [b'x'; 32],
+            rule,
+            _pad2: [0; 2],
+            constituents,
+            _tail: [0; 4],
+        };
+        let mut payer = Payer {
+            disc: *b"DMPAYER_",
+            version: 1,
+            bump: 255,
+            _pad: [0; 6],
+            boards: [[0; 8]; 32],
+            levels: [[0; 8]; 64],
+        };
+        payer.boards[0] = board_nonce;
+        payer.levels[0] = levels_nonce;
+        let tokens: Vec<(usize, TokenSlot)> = places
+            .iter()
+            .map(|(mint, _, slot)| (usize::from(*slot), priced(*mint, now)))
+            .collect();
+        let mut levels = LevelBoard {
+            disc: *b"DMLEVELS",
+            version: 1,
+            bump: 255,
+            page: 0,
+            _pad: [0; 4],
+            slots: [LevelSlot::default(); 128],
+        };
+        levels.slots[1] = LevelSlot {
+            index_id: 1,
+            epoch: 1,
+            level: 1_000_000_000,
+            seq: 1,
+            publish_time: now,
+            updated_at: now,
+            n: 5,
+            live: 5,
+            state_nonce,
+            ..LevelSlot::default()
+        };
+        let mut held = state(&places);
+        held.cranks = old;
+        {
+            let mut chain = chain.lock().unwrap();
+            let accounts = &mut chain.accounts;
+            accounts.insert(program.registry(), raw(&registry));
+            accounts.insert(program.spec(1), raw(&spec));
+            accounts.insert(program.payer(), raw(&payer));
+            accounts.insert(program.board(0, &board_nonce), raw(&board(0, &tokens)));
+            accounts.insert(program.levels(0, &levels_nonce), raw(&levels));
+            accounts.insert(program.state(1, &state_nonce), raw(&held));
+            for (kind, nonce) in old.iter().enumerate() {
+                accounts.insert(program.crank(kind as u8, 1, nonce), vec![0; 322]);
+            }
+            // Both replacements fail.
+            chain.fail = vec![depthmark::opcode::SCHEDULE_CRANK];
+        }
+        let opcodes = |chain: &Mutex<Chain>| -> Vec<u8> {
+            chain
+                .lock()
+                .unwrap()
+                .sent
+                .iter()
+                .map(|(op, _)| *op)
+                .collect()
+        };
+
+        reconcile(&config, &app).await.unwrap();
+        use depthmark::opcode::{CANCEL_CRANK, RESEED, SCHEDULE_CRANK};
+        assert_eq!(
+            opcodes(&chain),
+            [RESEED, SCHEDULE_CRANK, SCHEDULE_CRANK],
+            "the reseed lands; neither replacement does"
+        );
+        {
+            // What the chain holds now: the state at epoch 2, still naming
+            // the old cranks, which still exist.
+            let mut chain = chain.lock().unwrap();
+            held.epoch = 2;
+            chain
+                .accounts
+                .insert(program.state(1, &state_nonce), raw(&held));
+            chain.fail.clear();
+            chain.sent.clear();
+        }
+
+        reconcile(&config, &app).await.unwrap();
+        let sent = chain.lock().unwrap().sent.clone();
+        let made: Vec<(u8, Nonce)> = sent
+            .iter()
+            .filter(|(op, _)| *op == SCHEDULE_CRANK)
+            .map(|(_, wire)| scheduled(wire))
+            .collect();
+        assert_eq!(
+            made.iter().map(|(kind, _)| *kind).collect::<Vec<_>>(),
+            [crank_kind::UPDATE_LEVEL, crank_kind::ROLL],
+            "a later pass makes both cranks for the new weights: {:?}",
+            opcodes(&chain)
+        );
+        assert_eq!(
+            sent.iter().filter(|(op, _)| *op == CANCEL_CRANK).count(),
+            2,
+            "and cancels the two they replace"
+        );
+
+        // Once the chain names the new cranks, a pass leaves them alone.
+        {
+            let mut chain = chain.lock().unwrap();
+            for (kind, nonce) in &made {
+                held.cranks[usize::from(*kind)] = *nonce;
+                chain
+                    .accounts
+                    .insert(program.crank(*kind, 1, nonce), vec![0; 322]);
+            }
+            for (kind, nonce) in old.iter().enumerate() {
+                chain.accounts.remove(&program.crank(kind as u8, 1, nonce));
+            }
+            chain
+                .accounts
+                .insert(program.state(1, &state_nonce), raw(&held));
+            chain.sent.clear();
+        }
+        reconcile(&config, &app).await.unwrap();
+        assert_eq!(opcodes(&chain), Vec::<u8>::new());
+
+        // The next rebalance's replacements land with the reseed: the pass
+        // after it leaves them alone too.
+        let mut spec = spec;
+        spec.epoch = 3;
+        chain
+            .lock()
+            .unwrap()
+            .accounts
+            .insert(program.spec(1), raw(&spec));
+        reconcile(&config, &app).await.unwrap();
+        assert_eq!(
+            opcodes(&chain),
+            [
+                RESEED,
+                SCHEDULE_CRANK,
+                CANCEL_CRANK,
+                SCHEDULE_CRANK,
+                CANCEL_CRANK
+            ]
+        );
+        {
+            let mut chain = chain.lock().unwrap();
+            held.epoch = 3;
+            let sent = chain.sent.clone();
+            for (_, wire) in sent.iter().filter(|(op, _)| *op == SCHEDULE_CRANK) {
+                let (kind, nonce) = scheduled(wire);
+                held.cranks[usize::from(kind)] = nonce;
+            }
+            chain
+                .accounts
+                .insert(program.state(1, &state_nonce), raw(&held));
+            chain.sent.clear();
+        }
+        reconcile(&config, &app).await.unwrap();
+        assert_eq!(opcodes(&chain), Vec::<u8>::new());
     }
 
     #[test]
