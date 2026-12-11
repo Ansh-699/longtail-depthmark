@@ -1,8 +1,94 @@
-# Depth audit on live data (10 Dec 2026)
+# Depth audit on live data
 
-Statistics only: no CoinGecko or Jupiter data is kept here or anywhere in the repository. Every number below is a count, a share or a ratio that `depthmarkd audit` printed during the runs described, read off the terminal.
+Statistics only: no CoinGecko or Jupiter data is kept here or anywhere in the repository. Every number below is a count, a share or a ratio that `depthmarkd audit` printed during the runs described (piped through a filter that dropped every dollar figure before anything was written), or one read from Solana's public RPC.
 
-## How it was run
+## 11 Dec 2026: concentrated pools read from chain (method version 4)
+
+**16 of 20 audited tokens are within 2x of Jupiter (19 could be compared), against 12 of 17 on 10 Dec.** Every xStock Jupiter could quote is within 2x (3 of 5 on 10 Dec). Read as 10 Dec read it, every audited token within 2x, the gate is still not met: two tokens sold mostly through private market makers read low, and one token's Meteora pairs read high because of their fees (below). Read as the plan words it (in each of three sectors, five tokens within 2x), meme coins (6) and xStocks (7) pass and AI agents cannot: only 4 of its coins clear the entry floor.
+
+### How it was run
+
+The same command as on 10 Dec without `--pools` (it prints dollars), at two commits, on 11 Dec between 18:49 and 19:06 IST:
+
+```sh
+(set -a; . <file holding the CoinGecko key>; set +a
+ depthmarkd audit --rule docs/audit-rules/solana-meme-coins.json --rule docs/audit-rules/ai-agents.json \
+     --rule docs/audit-rules/xstocks-ecosystem.json --jupiter --universe 15 --audit-tokens 8 --control)
+```
+
+* `1065f87`: Orca Whirlpools and Raydium CLMM pools walked on chain (`services/depthmarkd/src/onchain.rs`): from the current price through each initialized tick's liquidity to a 2% fall of the token's price; the quote paid out is the pool's sellable value.
+* `cb77d94`: Meteora DLMM pairs walked too, bin by bin: the other token in the active bin and in every bin within 2% of it.
+* A pool the chain does not answer for, or of any other program, keeps version 3's regression over its trades. Pool accounts came from Solana's public mainnet RPC (two batched reads a pass); CoinGecko took 161 calls a run (53, 33 and 75 for the three sectors, every eligible pool's trades read as well for the comparison columns); Jupiter 6 quotes a token.
+* The yardstick is unchanged: Jupiter's dollars at 1.005% execution impact against a small reference sale, the impact that matches a 2% fall of spot in a constant-product pool.
+
+### Coverage at `cb77d94`
+
+| | Meme coins | AI agents | xStocks |
+| --- | --- | --- | --- |
+| Coins with a Solana mint looked at | 15 | 15 | 15 |
+| ...with at least one counted pool | 15 | 7 | 14 |
+| Constituents (enter at $5,000) | 12, active | 4, **suspended** (5 needed) | 12, active |
+| Pools looked at | 117 | 76 | 110 |
+| Eligible (quote token, 72 h, $10k quote side, $1k volume) | 31 | 12 | 58 |
+| ...constant product: valued by quote side | 12 | 6 | 0 |
+| ...concentrated, among a token's five deepest: **walked on chain** | **16 of 19** | **5 of 6** | **43 of 58** |
+| ...measured from trades instead | 0 | 1 | 3 |
+| Valued at all (10 Dec: measured from trades) | 84% (61%) | 100% (100%) | 79% (25%) |
+| Sellable value over market cap | 0.022% | 0.066% | 0.100% |
+| Active share: sellable weights against cap weights | 39.0% | none (suspended) | 23.4% |
+
+At `1065f87`, before Meteora pairs were walked, 11 of 19, 1 of 6 and 38 of 57 concentrated pools were walked.
+
+What the walk read, as depth over quote side (median, pools), next to what the regression read from the same pools' trades:
+
+| | Walked on chain | Regression |
+| --- | --- | --- |
+| Meme coins: Orca / Raydium CLMM / Meteora | 4.47 (9) / 3.89 (2) / 3.16 (5) | 12.12 (4) / 5.18 (2) / 1.45 (2) |
+| AI agents: Raydium CLMM / Meteora | 0.85 (1) / 1.84 (4) | 1.15 (1) / 1.79 (5) |
+| xStocks: Raydium CLMM / Orca / Meteora | 9.07 (30) / 20.86 (8) / 13.01 (5) | 10.62 (4) / 3.98 (2) / 38.38 (2) |
+
+The control group (constant-product pools, where the answer is 1) read by the regression: 0.93 (7) on meme coins' Raydium pools, 1.02 (3) on AI agents'.
+
+### Against the aggregator
+
+Aggregator over estimate, per audited token. "Regression" is version 3 on the same quotes as the last column (POPCAT's on `1065f87`'s); a dash means the regression valued none of the token's pools, or Jupiter gave no quote.
+
+| Sector | Token | Regression (v3) | Ticks walked (`1065f87`) | **Ticks and bins walked (`cb77d94`)** | Jupiter's route (`cb77d94`) |
+| --- | --- | --- | --- | --- | --- |
+| Meme coins | BOME | 1.12 | 1.19 | **1.12** | Archer, BisonFi, Deriverse, GoonFi V2, Raydium, Scorch |
+| | USELESS | 2.62 | 1.74 | **1.94** | BisonFi, Raydium CP, Scorch, Whirlpool |
+| | TRUMP | 0.74 | 2.04 | **0.83** | BisonFi, Meteora DLMM, Raydium CLMM, Scorch, Whirlpool |
+| | MEW | 1.01 | 1.01 | **1.01** | BisonFi, Deriverse, Raydium |
+| | FARTCOIN | 1.89 | 1.90 | **1.93** | BisonFi, Deriverse, Raydium, Scorch, Whirlpool |
+| | WIF | 1.11 | 1.02 | **1.05** | BisonFi, Byreal, Deriverse, Raydium, Scorch, Whirlpool |
+| | BONK | - | (below the floor) | **2.33** | Archer, GoonFi V2, Meteora DLMM, Scorch, Whirlpool |
+| | PENGU | 11.57 | 3.01 | **2.91** | BisonFi, Deriverse, GoonFi V2, Meteora DLMM, Scorch, Whirlpool |
+| | POPCAT | 0.99 | 0.99 | (not among the 8) | |
+| AI agents | PIPPIN | 0.95 | 0.99 | **0.95** | BisonFi, Deriverse, Meteora DLMM, PancakeSwap, Raydium, Raydium CLMM, Whirlpool |
+| | ARC | 1.05 | 0.99 | **1.05** | Archer, BisonFi, Byreal, Deriverse, GoonFi V2, Raydium, Raydium CLMM, Scorch, Whirlpool |
+| | CLAUDIA | 0.24 | 0.44 | **0.33** | BisonFi, Byreal, Deriverse, Meteora DLMM, Pump.fun Amm |
+| | SWARMS | 1.00 | 1.01 | **1.00** | BisonFi, Byreal, Deriverse, Meteora DLMM, PancakeSwap, Raydium, Scorch |
+| xStocks | NVDAX | 3.19 | 1.28 | **1.27** | BisonFi, GoonFi V2, Meteora DLMM, Raydium CLMM |
+| | SPCXX | - | 1.53 | **1.58** | Byreal, GoonFi V2, Raydium CLMM, Scorch |
+| | SPYX | - | 1.39 | **1.43** | BisonFi, Byreal, GoonFi V2, Raydium CLMM |
+| | QQQX | 134.79 | 1.08 | **1.08** | Byreal, GoonFi V2, Raydium CLMM, Whirlpool |
+| | CRCLX | 15.08 | 1.02 | **1.02** | BisonFi, Raydium CLMM, Scorch |
+| | TSLAX | - | 1.62 | **1.48** | GoonFi V2, Raydium CLMM |
+| | GOOGLX | - | - | **-** | Jupiter answered HTTP 400 to every quote, twice a minute apart |
+| | AMZNX | 2.14 | 0.84 | **0.86** | Byreal, Denali, Raydium CLMM, Whirlpool |
+| **Within 2x** | | **8 of 20** | **16 of 20** | **16 of 20** | |
+
+At `cb77d94` the median ratio over the 19 comparable tokens is 1.08, and 10 of 19 are within 25%. By sector: meme coins 6 of 8, AI agents 3 of 4, xStocks 7 of 8 (7 of 7 that Jupiter could quote).
+
+### What the four left out are
+
+* **BONK 2.33, PENGU 2.91: liquidity Depthmark cannot see**, as on 10 Dec. Their routes run through private market makers (Archer, BisonFi, GoonFi V2, Scorch) that are not pools in CoinGecko's data. Both read low, the safe direction for an exit-liquidity index. BONK entered the index only once its Meteora pairs were walked (its trades had valued none of them).
+* **GOOGLX: not comparable.** Jupiter answered HTTP 400 to its quotes, and again a minute later.
+* **CLAUDIA 0.33: the fees of its Meteora pairs.** Its estimate is a PumpSwap pool (29%) and four Meteora DLMM pairs (71%, the largest 51%). Read from the public RPC on 11 Dec: the largest pair (bin step 50) spreads its 2% range over 5 bins of 19% to 21% each, so a sale of all of it executes 1.01% below the active price, and the 1.005% yardstick counts 0.99 of it; the yardstick counts 0.75 to 1.00 of the other pairs. Jupiter does route through the two largest pairs. But the pairs charge a base fee of 0.50% to 1.50%, plus a variable fee that grows as a sale crosses bins, by up to 1.08% to 2.64% more at each pair's cap, all taken from the seller's tokens: a sale through those pairs alone, half the size of the largest pair's walk, executed 1.63% below the price of a 1-token sale routed anywhere. The walk counts what the bins pay out and leaves fees out, as the method does for every pool; the yardstick counts a pool's fee above the reference venue's as impact. So this is a definition gap, not a misread: a fee-aware definition (bins count only while their price less the pool's fee is within the impact) would shrink high-fee pools, and to stay consistent would also shrink constant-product pools by their 0.25% to 1% fees and measure the yardstick against the market price rather than the reference sale. Not done.
+
+## 10 Dec 2026: version 3, the regression over trades
+
+### How it was run
 
 ```sh
 set -a; . <file holding the CoinGecko key>; set +a
@@ -20,7 +106,7 @@ depthmarkd audit --rule docs/audit-rules/solana-meme-coins.json \
 * The xStocks sector of the second run was printed past the end of a truncated terminal capture, so it was run once more on its own with the same command (same universe, no control group, since it has no constant-product pools); the table below is from that run.
 * CoinGecko calls: about 260 in all this round (shape tests, a first one-sector run, the three-sector run, the xStocks repeat), of the 300 allowed.
 
-## The first run, and why the method changed
+### The first run, and why the method changed
 
 The first run (one sector, round-1 code, 20 coins) found two faults:
 
@@ -29,7 +115,7 @@ The first run (one sector, round-1 code, 20 coins) found two faults:
 
 The brief named the known error as upward (a small buy just before the sell makes its price too low a reference, by up to a third). On live data the error ran the other way and was far larger: a median of 4% of the known depth on constant-product pools (next section).
 
-## Ways of reading a tape, on the control group
+### Ways of reading a tape, on the control group
 
 Median of measured depth over quote side, on constant-product pools (where the answer is 1):
 
@@ -43,7 +129,7 @@ The regression read 14 of the 18 constant-product tapes. Its 14 ratios run from 
 
 So the method became (version 3, `crates/indexmath/src/depth.rs`): a constant-product pool is its quote side, without reading its trades, and any other pool is the regression over its last 300 trades: each change between consecutive execution prices, regressed on the two trades around it (dollars, signed) and on the change of side (the fee bounce), with an intercept. The slope on dollars is one over the quote reserve the pool trades like. A pool the regression cannot read (fewer than 30 changes, or an impact less than two standard errors above zero) is not counted; a reading above 25 times the quote side is capped there.
 
-## Coverage
+### Coverage
 
 | | Meme coins | AI agents | xStocks |
 | --- | --- | --- | --- |
@@ -62,7 +148,7 @@ Across the three sectors the regression read a depth from 44 of the 93 tapes it 
 
 Where the regression did read a concentrated pool, it mostly found it deeper than its quote side, as concentrated liquidity should be: median ratio of depth read over quote side 3.3 (Meteora), 4.6 (Orca) and 5.5 (Raydium CLMM) in meme coins, 1.85 (Meteora) in AI agents, and 6.2 to 31 by DEX in xStocks. M0 had found aggregator over composition 4.4 to 12 for concentrated pools.
 
-## Sellable value against the aggregator
+### Sellable value against the aggregator
 
 Aggregator over estimate, per audited token (the constituents with the most sellable value). The bold column is the method now in the code; the others read concentrated pools another way on the same tapes and quotes (constant-product pools are their quote side in every column).
 
@@ -89,7 +175,7 @@ Aggregator over estimate, per audited token (the constituents with the most sell
 
 Median ratio under the regression: 1.02 over the 17 tokens.
 
-## Verdict
+### Verdict
 
 **The gate is not met.** 12 of the 17 audited tokens are within 2x of the aggregator under the method now in the code, against 8 of 17 for the composition formula (the first version) and for round 1's measurement. BOME, POPCAT, ZEREBRO, ARC, PIPPIN and SWARMS, whose counted liquidity is all in constant-product pools, are within 15%.
 
@@ -100,6 +186,6 @@ What the five failures are:
 
 What would move it further, in order of expected effect: read concentrated pools from their liquidity distribution on chain (an RPC read, not CoinGecko); weight the regression towards the larger trades of a tape, or require a tape that reaches a set fraction of the target impact; and decide in the product whether private market makers' quotes count as sellable depth.
 
-## Shapes confirmed on the live API
+### Shapes confirmed on the live API
 
 `cargo test -p depthmarkd live -- --ignored` (4 tests, 10 Dec 2026): `coins/list?include_platform=true`, `coins/markets?category=`, `onchain/.../tokens/multi`, `.../pools/multi?include_composition=true`, `.../pools/{pool}/trades` (newest first by block), `.../pools/{pool}/ohlcv/day`, `.../dexes` and `coins/categories/list` decode with every field the service reads present, and one Jupiter quote has `inAmount`, `outAmount`, `priceImpactPct` and `routePlan`. One field name from memory was wrong: GeckoTerminal has no `raydium-cpmm` DEX id (Raydium's constant-product pools of both programs come as `raydium`); it was removed from the constant-product list.
