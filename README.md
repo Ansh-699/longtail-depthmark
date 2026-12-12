@@ -58,8 +58,8 @@ These results come from local runs on 10–12 Dec 2026. The live data checks rea
 | **The depth method against an aggregator, on live data** | `depthmarkd audit --jupiter` over three sectors, 11 Dec: **16 of 20 tokens within 2x of Jupiter** (12 of 17 on 10 Dec, before concentrated pools were read from chain); every xStock Jupiter could quote is within 2x. Two tokens sold through private market makers read low and one reads high because of its pools' fees, so the gate as 10 Dec read it (every token within 2x) is still not met. Numbers and the four failures in [`docs/depth-audit.md`](docs/depth-audit.md) |
 | The service and recovery | 83 offline tests passed on 12 Dec. They cover the read API, preview authentication and activation, delegated payer funding, crank replacement and reseeding at the last fresh levels after a full wipe. The recovery test decodes signed transactions sent to a mock RPC. LiteSVM separately checks page replacement and refusals. |
 | `/healthz` does not flap | It did: feed-kit's route answered 503 after 30 s without a landed post while the service posts once a minute, so a healthy reporter read as down for half of every minute. The service served its own copy (round 4); feed-kit's router now takes the silence (rollup-kit round 5), and the service builds it with the price age the indices accept (two intervals) and nests its API under it, its copy deleted: `run::tests::health_holds_between_two_price_ticks` failed on the old wiring and passes on this one |
-| The relay, note guard, Privy token checks, rule form, embed and attribution | `pnpm typecheck` and 52 tests passed on 12 Dec. Disposable keys sign and co-sign the exact previewed rule. A mock RPC confirms the signature after an ambiguous relay response. Worker tests include concurrent submissions and 50 structured notes with a mocked provider. |
-| Production web build and browser flow | Next 16.3.5 on Node, `scripts/smoke-app.mjs --demo`, 33 checks on 12 Dec. Playwright covered chart navigation, venue and pool scenarios, sorting, draft links, pinned comparisons, invalid previews, the embed and mobile layouts at 375 px. |
+| The relay, note guard, Privy token checks, rule form, embed and attribution | `pnpm typecheck` and 58 tests passed on 12 Dec. Disposable keys sign and co-sign the exact previewed rule. A mock RPC confirms the signature after an ambiguous relay response. Worker tests include concurrent submissions and 50 structured notes with a mocked provider. |
+| Production web build and browser flow | Next 16.3.5 on Node, `scripts/smoke-app.mjs --demo`, 38 checks on 12 Dec. Playwright covered all three sectors, search and sorting, chart navigation, venue and pool scenarios, draft links, pinned comparisons, invalid previews, embeds and layouts from 320 to 1336 px. |
 | No secret in the built app | `bash scripts/check-bundle.sh` (see "Verification" below) |
 | The other scripts build their instructions | dry runs of `init.mjs` (local and rollup mode, with the payer's top-up) and `devnet-e2e.mjs`; neither was sent anywhere |
 
@@ -132,7 +132,7 @@ npm i -g @magicblock-labs/ephemeral-validator@2.0.3
 cargo test -p indexmath                                       # 35
 REQUIRE_REAL_DLP=1 cargo test -p depthmark --features runtime-tests   # 92
 cargo test -p depthmarkd                                      # 83 (6 live tests ignored)
-pnpm test && pnpm typecheck                                   # 52
+pnpm test && pnpm typecheck                                   # 58
 
 # The method on the sample sector, and its audit against sample quotes
 pnpm run snapshot
