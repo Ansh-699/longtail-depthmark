@@ -6,16 +6,25 @@ Rollup:   Payer (delegated sponsor; keeps the pages' nonces)
           TokenBoard pages, IndexState, LevelBoard pages                       ephemeral, never committed, each at a nonce
 depthmarkd (Rust): universe -> depth -> selection -> SetWeights (Solana), Reseed + PostPrices (rollup); read API
 Worker:   relay for CreateIndex, proxy to the read API, daily note
-Hydra:    UpdateLevel per index (30 s), Roll (a day and an hour); the payer sponsors and may cancel each
+Hydra:    UpdateLevel per index (160 slots, about 8 s locally), Roll (a day and an hour); the payer sponsors and may cancel each
 Consumer: any rollup program, through crates/depthmark-reader
 ```
 
 ## Flow
 
 1. A creator composes a rule and publishes it: `CreateIndex` writes an `IndexSpec` in status draft. The rule is canonical JSON (`crates/indexmath/src/rules.rs`): one meaning, one byte string. The program stores it verbatim and enforces only the numbers.
-2. The service runs the rule (`snapshot::build`): the sector's coins, their pools, depth, selection, weights. It sends `SetWeights` on Solana, which makes the index active at epoch 1.
+2. The service measures the sector's pools, selects constituents and calculates weights. Every eight seconds the reporter checks for drafts matching an active preview less than ten minutes old. It verifies canonical rule bytes and all four numeric parameters before sending `SetWeights` on Solana. A draft without a matching preview waits for the scheduled depth pass. The reporter skips unsupported `checks` and `megafilter` rules.
 3. In the rollup the service names each constituent's board slot (`SetToken`), posts prices (`PostPrices`), creates the index state (`InitPage`) and loads the weights (`Reseed`). The index starts at 1,000.
 4. A Hydra crank calls `UpdateLevel`. Anyone else may too. The crank is the payer's: it pays the crank's ephemeral rent and is its cancel authority, so `CancelCrank` (a reporter) can end it once a reseed replaces it or the index retires. On the local rollup a crank left behind kept failing until Hydra's runner parked it, its rent locked, and a wallet could not cancel it there.
+5. Daily, `Roll` moves the base to now. Weekly, new weights: `SetWeights` at the next epoch, then `Reseed`, which values the old weights at the prices of the moment and starts the new ones from exactly that level.
+
+## Browser data
+
+The chart uses UTC timestamps for the horizontal scale. A seven-day return requires a closing price on that exact date. Each candle measures the constituent’s side of the pool. The direct rollup reader updates every two seconds or falls back to eight-second Worker polling when no rollup endpoint is configured. The age clock runs independently of network requests.
+
+The editor restores only canonical rules it can reproduce byte for byte. A live preview and its pinned comparison expire ten minutes after the source measurement. An expired preview cannot start a new publish request. The browser also checks the registry owner, creation pause and remaining ids before signing.
+
+Venue scenarios group positive sellable values by DEX id across selected constituents only. Pool scenarios remove individual pools from one token. Neither modifies the program, current weights or other pool balances.
 
 ## Addresses nobody can block
 
@@ -28,8 +37,7 @@ Anyone who knows the address of an account the rollup is about to create can sto
 | The state of index `id` | `["state", id, nonce]` | the index's level slot, `state_nonce` (the slot names the index from then on) |
 | A crank of index `id` | `["crank", payer, seed]` under Hydra, the seed `depthmark`, kind, id and the nonce in its last 8 bytes (the service's: four random bytes, then the epoch of the weights it runs) | the state, `cranks[kind]` |
 
-Every reader derives the address from the parent: the program (every instruction that takes a page or a state takes the payer too, and finds the state through its level slot), `depthmark-reader` (a consumer passes the payer with the level page), the client, the service, the scripts and the app. A parent that holds a nonce refuses another (`AlreadyInitialized`), so there is still one page of each number and one state an index; `CloseState` clears the slot. A create at an address someone did fund is refused with rollup-kit's `AddressTaken` before the Magic program or Hydra is asked, and the next attempt picks another nonce (`withFreshNonce` in the scripts; the service's next pass). The payer's nonce lists fix the limits: 32 token pages (4,800 tokens) and 64 level pages, so index ids stop at 8,191.
-5. Daily, `Roll` moves the base to now. Weekly, new weights: `SetWeights` at the next epoch, then `Reseed`, which values the old weights at the prices of the moment and starts the new ones from exactly that level.
+The program, reader crate, service, browser and scripts derive addresses from the current parent nonce. A live page or state cannot be replaced. `CloseState` clears the slot. An occupied target returns `AddressTaken` and the next attempt uses a new random nonce. The payer has room for 32 token pages (4,800 tokens) and 64 level pages (index ids to 8,191).
 
 ## Where each value lives
 
@@ -40,7 +48,13 @@ Every reader derives the address from the parent: the program (every instruction
 | Base prices, drifted weights, base levels | `IndexState` | rollup, ephemeral | derived from prices |
 | Levels, averages, confidence, flags | `LevelBoard` | rollup, ephemeral | derived from prices |
 
-Nothing in the program commits: the only delegated account is the fee payer, and no instruction schedules a commit. A rollup reset therefore loses every level. The service recovers by reseeding with a resume level it reads before the reset or recomputes; `Reseed` accepts one only for a state that holds no weights. A reset that loses the payer's rollup copy too brings back Solana's, which holds no nonces, and every page is made again at fresh ones; a restart that kept the payer but dropped the pages would leave their nonces in it, and `InitPage` would refuse to make them again (`AlreadyInitialized`). Neither has been seen: what a MagicBlock rollup keeps across a restart is unobserved.
+Only the payer is delegated. No instruction commits a price, level or index state to Solana.
+
+### Recovery after a full reset
+
+A cold payer starts with zero nonces. If the delegated payer survived with its old nonces, the reporter appends the prior board PDA as a read-only account to `InitPage`. The program derives that address from the current parent, requires the account to be system-owned and empty, and requires a new nonce. The existing reporter and pause checks apply. This cannot displace a live page or replace an individual index state.
+
+The service rebuilds pages before assigning token slots and reseeding. It stops on partial loss when surviving states or reference counts could point to old slots. A weightless state resumes at the surviving slot's levels or, after a short outage, the most recent fresh integer pair cached in memory for ten minutes. With neither source the index starts at 1,000. Recovery passed LiteSVM and mock RPC tests. The behavior of an actual MagicBlock restart is still unverified.
 
 ## Level maths
 
@@ -95,8 +109,8 @@ The trade feed lists the newest first, within a block too, and stamps whole seco
 
 ## The Worker
 
-* **Relay.** A creator signs `CreateIndex`; the relayer pays the fee and the rent. The relayer's signature goes on a transaction only if it is exactly that: fee payer the relayer, one `CreateIndex` of this program with one other signer as creator, nothing else but compute budget instructions, no lookup tables (`workers/src/relay.ts`). Three indices an account, counted in D1.
-* **Notes.** Once a day the Worker fetches each index's facts (`GET /v1/index/{id}/week`: every figure already rounded the way it is to be printed), asks a language model for a headline, a body and up to four captions, and rejects the answer if it is not that shape or contains any number that is not in the facts (`workers/src/guard.ts`). It asks once more, then gives up: no note is better than a wrong one. A note lives in KV for 24 hours.
+* **Relay.** The Worker verifies the Privy token and the creator signature and checks that the transaction only requests a sponsored `CreateIndex`, with bounded compute fees. A conditional D1 insert reserves one of three sponsored indices per Privy user before submission. Duplicate requests return the same signature. An explicit RPC refusal releases the reservation. An ambiguous transport failure keeps it, and the browser verifies the signature on Solana.
+* **Notes.** The daily job reads rounded weekly facts. Workers AI or a configured Claude model supplies a structured note. The guard rejects unknown figures or malformed output and permits one retry. The Worker removes rejected or stale notes and sets KV expiry from the source snapshot's timestamp, with a one-minute margin under 24 hours.
 * **Proxy.** `/api/...` to the service's `/v1/...`, cached five seconds.
 
 ## Budget

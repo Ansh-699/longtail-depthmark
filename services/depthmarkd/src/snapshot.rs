@@ -45,6 +45,8 @@ pub struct Extra {
 #[serde(rename_all = "camelCase")]
 pub struct PoolRow {
     pub address: String,
+    /// Which side of GeckoTerminal's pool contains this constituent.
+    pub candle_side: &'static str,
     pub dex: String,
     /// `walked` (its liquidity on chain), `measured`, `bounded` or
     /// `composition`; or why the pool is not counted.
@@ -118,7 +120,7 @@ pub struct Snapshot {
 
 pub const UNMEASURED: &str = "not counted: trades do not measure a depth";
 
-fn pool_row(pool: &PoolInfo, sellable: &Sellable, tape: &[depth::Trade]) -> PoolRow {
+fn pool_row(pool: &PoolInfo, mint: &str, sellable: &Sellable, tape: &[depth::Trade]) -> PoolRow {
     let counted = sellable.pools.iter().find(|p| p.address == pool.address);
     let skipped = sellable
         .skipped
@@ -143,6 +145,11 @@ fn pool_row(pool: &PoolInfo, sellable: &Sellable, tape: &[depth::Trade]) -> Pool
     };
     PoolRow {
         address: pool.address.clone(),
+        candle_side: if mint == pool.base_mint {
+            "base"
+        } else {
+            "quote"
+        },
         dex: pool.dex.clone(),
         method: method.to_string(),
         trades: tape.len(),
@@ -304,6 +311,9 @@ pub async fn build_with(
                 .unwrap_or(0.0)
                 .total_cmp(&a.reserve_usd.unwrap_or(0.0))
         });
+        // A repeated listing is one source of liquidity.
+        let mut unique = HashSet::new();
+        found.retain(|pool| unique.insert(pool.address.clone()));
         found.truncate(CANDIDATE_POOLS);
         for pool in &found {
             if !wanted.contains(&pool.address) {
@@ -380,9 +390,11 @@ pub async fn build_with(
         for (i, (info, pool)) in bare.into_iter().enumerate() {
             // The walk in dollars at the quote token's price in this pool,
             // as the quote reserve that would pay the same.
-            let walked_depth_usd = walks.get(&pool.address).and_then(|walk| {
-                Some(walk.quote * cg::pool_price(info, &pool.quote_mint)? / fraction)
-            });
+            let walked_depth_usd = walks
+                .get(&(pool.address.clone(), coin.mint.clone()))
+                .and_then(|walk| {
+                    Some(walk.quote * cg::pool_price(info, &pool.quote_mint)? / fraction)
+                });
             let needs_tape = i < MAX_POOLS
                 && seasoned_quote(&pool).is_ok()
                 && ((pool.concentrated && walked_depth_usd.is_none()) || extra.control_tapes);
@@ -437,7 +449,7 @@ pub async fn build_with(
             alternatives,
             pools: seen_pools
                 .iter()
-                .map(|(info, pool)| pool_row(info, &sellable, &pool.tape))
+                .map(|(info, pool)| pool_row(info, &coin.mint, &sellable, &pool.tape))
                 .collect(),
         });
         candidates.push(Candidate {

@@ -1,31 +1,35 @@
 import type { ReactNode } from "react";
-
 import { Attribution } from "./components/attribution";
 import "./globals.css";
 
 export const metadata = {
-  title: "Depthmark: sector indices weighted by what can be sold",
-  description: "Indices for long-tail Solana tokens weighted by sellable value, next to their cap-weighted twins.",
+  title: "Depthmark | Solana sector indices",
+  description: "Compare Solana token markets by the liquidity you can sell into and by market capitalization.",
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {
+  const demo = process.env.NEXT_PUBLIC_DEMO === "1";
   return (
     <html lang="en">
       <body>
         <header>
-          <a href="/" className="brand">
-            Depthmark
-          </a>
-          <nav>
-            <a href="/">Indices</a>
-            <a href="/create">Create</a>
-            <a href="/methodology">Methodology</a>
-          </nav>
+          <div className="frame">
+            <a href="/" className="brand">
+              <img src="/icon.svg" alt="" width="30" height="30" />
+              Depthmark
+            </a>
+            <nav aria-label="Main">
+              <a href="/">Indices</a>
+              <a href="/methodology">Methodology</a>
+            </nav>
+            {demo && <span className="demo-flag">Sample data</span>}
+            <a className="primary" href="/create"><span aria-hidden="true">+</span> Create index</a>
+          </div>
         </header>
-        <main>{children}</main>
-        <footer>
+        <main className="frame">{children}</main>
+        <footer className="frame">
+          <p>{demo ? "Invented prices and pools. Signing is disabled." : "Levels computed on MagicBlock. Estimates exclude fees and private quotes."}</p>
           <Attribution />
-          <p>Levels are computed on chain in a MagicBlock rollup from prices a reporter posts. Not investment advice.</p>
         </footer>
       </body>
     </html>

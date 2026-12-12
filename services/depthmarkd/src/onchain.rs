@@ -551,7 +551,7 @@ pub async fn read(
     source: &Source,
     wants: &[Want],
     impact_bps: u16,
-) -> Result<HashMap<String, Walked>> {
+) -> Result<HashMap<(String, String), Walked>> {
     let keys: Vec<Pubkey> = wants
         .iter()
         .map(|want| pubkey(&want.pool))
@@ -634,7 +634,9 @@ pub async fn read(
         };
         if let Some(walk) = walked {
             out.insert(
-                want.pool.clone(),
+                // Both sides of SOL/USDC can be constituents. A walk
+                // pays different amounts in different quote currencies.
+                (want.pool.clone(), want.mint.clone()),
                 Walked {
                     quote: walk.atoms / 10f64.powi(decimals),
                     crossed: walk.crossed,
@@ -1043,8 +1045,8 @@ pub mod tests {
         // No tick arrays: one range, SOL's 9 decimals.
         let walked = read(&source, &[want(TOKEN, WSOL)], 200).await.unwrap();
         let sol = 1e12 * impact_fraction(200) / 1e9;
-        assert!(close(walked[POOL].quote, sol, 1e-9));
-        assert_eq!(walked[POOL].crossed, 0);
+        assert!(close(walked[&(POOL.into(), TOKEN.into())].quote, sol, 1e-9));
+        assert_eq!(walked[&(POOL.into(), TOKEN.into())].crossed, 0);
         // Priced in USDC by the caller, or for another token: not this pool.
         for wrong in [want(TOKEN, USDC), want(USDC, WSOL), want(WSOL, TOKEN)] {
             assert!(
@@ -1061,6 +1063,41 @@ pub mod tests {
             ..want(TOKEN, WSOL)
         };
         assert!(read(&source, &[missing], 200).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn one_market_supports_both_sale_directions_without_crossing_currencies() {
+        let dir = std::path::PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../target/test-fixtures/both-sides"
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pool = raydium(10, 1_000_000_000_000, ONE_X64, 0, WSOL, USDC);
+        write_account(&dir, POOL, &pool);
+        let want = |mint: &str, quote: &str| Want {
+            pool: POOL.into(),
+            mint: mint.into(),
+            quote_mint: quote.into(),
+        };
+        let walks = read(
+            &Source::Dir(dir),
+            &[want(WSOL, USDC), want(USDC, WSOL)],
+            200,
+        )
+        .await
+        .unwrap();
+        assert_eq!(walks.len(), 2);
+        let paid_atoms = 1e12 * impact_fraction(200);
+        assert!(close(
+            walks[&(POOL.into(), WSOL.into())].quote,
+            paid_atoms / 1e6,
+            1e-9
+        ));
+        assert!(close(
+            walks[&(POOL.into(), USDC.into())].quote,
+            paid_atoms / 1e9,
+            1e-9
+        ));
     }
 
     /// Orca's and Raydium's SOL/USDC pools as mainnet holds them now: each
@@ -1251,8 +1288,12 @@ pub mod tests {
         };
         // The hand calculation's 6,000 atoms of USDC.
         let walked = read(&source, &[want(TOKEN, USDC)], 200).await.unwrap();
-        assert!(close(walked[POOL].quote, 6_000.0 / 1e6, 1e-12));
-        assert_eq!(walked[POOL].crossed, 2);
+        assert!(close(
+            walked[&(POOL.into(), TOKEN.into())].quote,
+            6_000.0 / 1e6,
+            1e-12
+        ));
+        assert_eq!(walked[&(POOL.into(), TOKEN.into())].crossed, 2);
         // Priced in SOL by the caller, or for another token: not this pair.
         for wrong in [want(TOKEN, WSOL), want(WSOL, USDC)] {
             assert!(

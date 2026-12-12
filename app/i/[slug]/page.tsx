@@ -1,104 +1,97 @@
 import { Attribution } from "../../components/attribution";
+import { CopyButton } from "../../components/copy-button";
 import { IndexChart } from "../../components/index-chart";
 import { LiveLevel } from "../../components/live-level";
-import { idOf, index, note } from "../../lib/api";
+import { Weights } from "../../components/weights";
+import { DEMO, idOf, index, note } from "../../lib/api";
+import { Venues } from "../../components/pools";
+import { shift, venues } from "../../lib/analysis";
 import { bps, pct, short, usd } from "../../lib/format";
 
 export default async function IndexPage({ params }: { params: Promise<{ slug: string }> }) {
   const id = idOf((await params).slug);
   const view = id === null ? null : await index(id);
-  if (!view || id === null) return <p>There is no such index.</p>;
+  if (!view || id === null) return <p>Index unavailable. <a href="/">Browse all indices</a></p>;
   const selection = view.snapshot?.selection;
-  const weekly = await note(id);
+  const weekly = DEMO ? null : await note(id);
   const impact = view.snapshot ? bps(view.snapshot.impactBps) : "2%";
-  const origin = process.env.NEXT_PUBLIC_SITE_URL ?? "";
-  const embed = `<iframe src="${origin}/embed/${id}" width="480" height="260" style="border:0" title="${view.name} on Depthmark"></iframe>`;
-  const byWeight = [...(selection?.constituents ?? [])].sort((a, b) => b.wSellBps - a.wSellBps);
-  const pools = new Map(view.snapshot?.tokens.map((token) => [token.mint, token.pools.filter((pool) => pool.sellableUsd > 0)]));
+  const origin = (process.env.NEXT_PUBLIC_SITE_URL ?? "").replace(/\/$/, "");
+  const embed = `<iframe src="${origin}/embed/${id}" width="480" height="280" style="border:0" title="Depthmark index ${id}"></iframe>`;
+  const rows = selection?.constituents ?? [];
+  const changes = rows.filter((row) => shift(row) !== 0).sort((a, b) => Math.abs(shift(b)) - Math.abs(shift(a))).slice(0, 4);
+  const pools = Object.fromEntries((view.snapshot?.tokens ?? []).map((token) => [token.mint, token.pools.filter((pool) => pool.sellableUsd > 0).length]));
   return (
     <>
-      <h1>
-        {view.name} {view.status !== "active" && <span className="badge">{view.status}</span>}
-      </h1>
+      <a className="back" href="/">‹ All indices</a>
+      <div className="headline">
+        <h1>{view.name} {view.status !== "active" && <span className="badge">{view.status}</span>}</h1>
+        <a className="secondary" href={`/create#rule=${encodeURIComponent(view.rule)}`}>Adjust this rule</a>
+      </div>
       <LiveLevel id={id} initial={view.level} />
-      <div className="split">
+      <div className="split overview">
         <IndexChart points={view.history} />
         {selection && (
-          <aside className="panel">
-            <p className="big">{usd(selection.marketCapUsd)}</p>
-            <p className="muted">market cap of its {selection.constituents.length} tokens</p>
-            <p className="big">{usd(selection.sellableUsd)}</p>
-            <p className="muted">
-              sellable at {impact} impact: {pct(selection.sellableShare)} of it
-            </p>
-            <p>
-              Weights differ from cap weights by <strong>{pct(selection.activeShare, 1)}</strong>.
-            </p>
-            <Attribution />
+          <aside className="breakdown">
+            <dl>
+              <div><dt>Sellable at {impact} impact</dt><dd>{usd(selection.sellableUsd)}</dd></div>
+              <div><dt>Market cap</dt><dd>{usd(selection.marketCapUsd)}</dd></div>
+              <div><dt>Sellable share</dt><dd>{pct(selection.sellableShare)}</dd></div>
+              <div><dt>Active share</dt><dd>{pct(selection.activeShare, 1)}</dd></div>
+            </dl>
+            {changes.length > 0 && <div className="shifts">
+              <h3>Largest weight shifts</h3>
+              {changes.map((row) => (
+                <div key={row.mint}>
+                  <a href={`/token/${row.mint}?index=${id}`}>{row.symbol || short(row.mint)}</a>
+                  <span className="balance"><i style={{
+                    width: Math.abs(shift(row) / shift(changes[0])) * 50 + "%",
+                    [shift(row) > 0 ? "left" : "right"]: "50%",
+                    background: shift(row) > 0 ? "var(--accent)" : "var(--twin)",
+                  }} /></span>
+                  <span>{shift(row) > 0 && "+"}{(shift(row) / 100).toFixed(2)} pp</span>
+                </div>
+              ))}
+            </div>}
           </aside>
         )}
       </div>
-
       <h2>Constituents</h2>
-      {byWeight.length === 0 ? (
-        <p className="muted">No weights yet.</p>
-      ) : (
-        <table>
-          <thead>
-            <tr>
-              <th>Token</th>
-              <th>Sellable weight</th>
-              <th>Cap weight</th>
-              <th>Sellable</th>
-              <th>Market cap</th>
-              <th>Exit ratio</th>
-              <th>Pools</th>
-            </tr>
-          </thead>
-          <tbody>
-            {byWeight.map((c) => (
-              <tr key={c.mint}>
-                <td>
-                  <a href={`/token/${c.mint}`}>{c.symbol || short(c.mint)}</a>
-                </td>
-                <td className="num">{bps(c.wSellBps)}</td>
-                <td className="num">{bps(c.wCapBps)}</td>
-                <td className="num">{usd(c.sellableUsd)}</td>
-                <td className="num">{usd(c.marketCapUsd)}</td>
-                <td className="num">{pct(c.exitRatio)}</td>
-                <td className="num">{pools.get(c.mint)?.length ?? 0}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
+      {!rows.length ? <p className="muted">No weights yet.</p> : <>
+        <p className="muted">Shift is the sellable weight minus the cap weight, in percentage points. Select a token to test how losing a pool would affect its exit ratio.</p>
+        <Weights rows={rows} indexId={id} pools={pools} />
+        <Attribution />
+      </>}
+      <Venues amounts={venues(rows, view.snapshot?.tokens ?? [])} />
       {selection && selection.dropped.length > 0 && (
-        <p className="muted">
-          Left out: {selection.dropped.map((d) => `${d.symbol || short(d.mint)} (${d.reason.replace(/_/g, " ")})`).join(", ")}.
-        </p>
+        <details>
+          <summary>Excluded tokens ({selection.dropped.length})</summary>
+          <ul>{selection.dropped.map((d) => (
+            <li key={d.mint}><a href={`/token/${d.mint}?index=${id}`}>{d.symbol || short(d.mint)}</a> · {usd(d.sellableUsd)} sellable · {d.reason.replace(/_/g, " ")}</li>
+          ))}</ul>
+        </details>
       )}
-
       {weekly && (
         <section className="note">
           <h2>{weekly.headline}</h2>
           <p>{weekly.body}</p>
-          <ul>
-            {weekly.figures.map((figure) => (
-              <li key={figure}>{figure}</li>
-            ))}
-          </ul>
-          <p className="muted">Written by a language model from this index's figures; every number in it is checked against them.</p>
+          <ul>{weekly.figures.map((figure) => <li key={figure}>{figure}</li>)}</ul>
+          <p className="muted">AI-generated note. We check each figure against the index data.</p>
         </section>
       )}
-
-      <h2>Rule</h2>
-      <pre>{view.rule}</pre>
-      <p className="muted">
-        Published on Solana as <code>{view.spec}</code>, weights at epoch {view.epoch}. Anyone can recompute the index from it.
-      </p>
-
-      <h2>Embed</h2>
-      <pre>{embed}</pre>
+      <details>
+        <summary>Rule and publication</summary>
+        <pre>{view.rule}</pre>
+        <CopyButton text={view.rule} label="Copy rule" />
+        <p className="muted">
+          {DEMO ? "Sample rule. No index was published on Solana." :
+            <>Weights at epoch {view.epoch}. <a href={`https://explorer.solana.com/address/${view.spec}?cluster=devnet`}>View the index on Solana devnet</a></>}
+        </p>
+      </details>
+      <details>
+        <summary>Embed this chart</summary>
+        <a href={`/embed/${id}`}>Preview this embed</a>
+        <pre>{embed}</pre><CopyButton text={embed} label="Copy embed" />
+      </details>
     </>
   );
 }

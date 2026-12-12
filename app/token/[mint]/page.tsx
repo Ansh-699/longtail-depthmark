@@ -1,50 +1,31 @@
 import { Attribution } from "../../components/attribution";
+import { CopyButton } from "../../components/copy-button";
+import { Pools } from "../../components/pools";
 import { token } from "../../lib/api";
-import { bps, pct, short, usd } from "../../lib/format";
+import { bps, short, usd } from "../../lib/format";
 
-export default async function TokenPage({ params }: { params: Promise<{ mint: string }> }) {
+export default async function TokenPage({ params, searchParams }: {
+  params: Promise<{ mint: string }>;
+  searchParams: Promise<{ index?: string | string[] }>;
+}) {
   const { mint } = await params;
-  const found = await token(mint);
-  if (!found) return <p>No index holds that token.</p>;
-  const { token: row, impactBps } = found;
-  const ratio = row.marketCapUsd ? row.sellableUsd / row.marketCapUsd : null;
+  const context = (await searchParams).index;
+  const found = Array.isArray(context) ? null : await token(mint, context);
+  if (!found) return <p>Token unavailable for this index. <a href="/">Browse all indices</a></p>;
+  const { token: row, impactBps, indexId, indexName } = found;
   return (
     <>
-      <h1>{row.symbol || short(row.mint)}</h1>
-      <section className="panel">
-        <p className="big">{pct(ratio)}</p>
-        <p className="muted">
-          exit ratio: {usd(row.sellableUsd)} sellable at {bps(impactBps)} impact against {usd(row.marketCapUsd)} {row.fdvAsCap ? "fully diluted value (no market cap is reported)" : "market cap"}
-        </p>
-        <Attribution />
-      </section>
-      <h2>Pools</h2>
-      <table>
-        <thead>
-          <tr>
-            <th>Pool</th>
-            <th>DEX</th>
-            <th>How it was valued</th>
-            <th>Seasoned quote side</th>
-            <th>Depth</th>
-            <th>Sellable</th>
-          </tr>
-        </thead>
-        <tbody>
-          {row.pools.map((pool) => (
-            <tr key={pool.address}>
-              <td>
-                <code>{short(pool.address)}</code>
-              </td>
-              <td>{pool.dex}</td>
-              <td>{pool.method === "measured" ? `measured from ${pool.trades} trades` : pool.method}</td>
-              <td className="num">{usd(pool.seasonedUsd)}</td>
-              <td className="num">{usd(pool.depthUsd)}</td>
-              <td className="num">{usd(pool.sellableUsd)}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+      <a className="back" href={`/i/${indexId}`}>‹ {indexName}</a>
+      <div className="headline">
+        <h1>{row.symbol || short(row.mint)} <span className="subtitle">{row.name}</span></h1>
+        <CopyButton text={mint} label={`Copy mint ${short(mint)}`} />
+      </div>
+      <p className="lede">
+        {usd(row.marketCapUsd)} {row.fdvAsCap ? "fully diluted value (market cap unavailable)" : "market cap"} at measurement. The exit ratio estimates the share sellable before a {bps(impactBps)} drop in spot price.
+      </p>
+      <Pools row={row} impact={bps(impactBps)} />
+      <Attribution />
+      <p className="muted">Depth is the equivalent quote reserve at this price impact. Fees and private liquidity are excluded. <a href="/methodology">How we estimate depth</a></p>
     </>
   );
 }

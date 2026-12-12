@@ -8,6 +8,8 @@ import {
   createTransactionMessage,
   generateKeyPairSigner,
   getTransactionDecoder,
+  getSignatureFromTransaction,
+  createKeyPairSignerFromBytes,
   getTransactionEncoder,
   partiallySignTransaction,
   setTransactionMessageFeePayer,
@@ -18,7 +20,10 @@ import {
   type KeyPairSigner,
 } from "@solana/kit";
 import { COMPUTE_BUDGET_PROGRAM_ID, SYSTEM_PROGRAM_ID, coSign, computeUnitLimit, computeUnitPrice, decodeRelayRequest } from "rollup-kit-web";
-import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
+import { DatabaseSync, type SQLInputValue } from "node:sqlite";
+import { describe, expect, it, vi } from "vitest";
+import worker, { type Env } from "../src/index.js";
 
 import { createIndex, PLACEHOLDER_PROGRAM_ID, setPause, specPda } from "../../clients/depthmark/src/index.js";
 import { importVerificationKey, verifyPrivyToken } from "../src/auth.js";
@@ -181,10 +186,56 @@ describe("Privy tokens", () => {
       const signature = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, key, new TextEncoder().encode(body));
       return `${body}.${b64url(new Uint8Array(signature))}`;
     };
-    return { key: await importVerificationKey(pem), sign };
+    return { key: await importVerificationKey(pem), sign, pem };
   }
 
   const claims = { iss: "privy.io", aud: "app-123", sub: "did:privy:alice", exp: 2_000 };
+
+  it("only broadcasts three concurrent requests, releases preflight refusals and deduplicates retries", async () => {
+    const db = new DatabaseSync(":memory:");
+    db.exec(readFileSync(new URL("../migrations/0001_init.sql", import.meta.url), "utf8"));
+    const { pem, sign } = await setup();
+    const token = await sign({ ...claims, exp: Math.floor(Date.now() / 1000) + 300 });
+    const pair = await crypto.subtle.generateKey("Ed25519", true, ["sign", "verify"]);
+    const jwk = await crypto.subtle.exportKey("jwk", pair.privateKey);
+    const bytes = Buffer.from(jwk.d! + "==", "base64url");
+    const secret = Buffer.concat([bytes, Buffer.from(jwk.x!, "base64url")]);
+    const payer = (await createKeyPairSignerFromBytes(secret)).address;
+    const env = {
+      PRIVY_APP_ID: claims.aud, PRIVY_VERIFICATION_KEY: pem, RELAYER_KEYPAIR_JSON: JSON.stringify([...secret]),
+      DEPTHMARK_PROGRAM_ID: program, L1_RPC_URL: "http://rpc.invalid",
+      DB: { prepare: (sql: string) => ({ bind: (...args: SQLInputValue[]) => ({
+        first: async () => db.prepare(sql).get(...args),
+        run: async () => db.prepare(sql).run(...args),
+      }) }) },
+    } as unknown as Env;
+    const send = async (id: number) => {
+      const ix = await createIndex(program, { ...index, id, payer, creator });
+      const transaction = Buffer.from(await wire(payer, [ix])).toString("base64");
+      return worker.fetch(new Request("https://worker.invalid/api/relay", {
+        method: "POST", headers: { authorization: `Bearer ${token}` }, body: JSON.stringify({ transaction }),
+      }), env);
+    };
+    let sent = 0;
+    vi.stubGlobal("fetch", async (_url: string, options: RequestInit) => {
+      const wire = Buffer.from(JSON.parse(String(options.body)).params[0], "base64");
+      const signature = getSignatureFromTransaction(getTransactionDecoder().decode(wire));
+      sent++;
+      return Response.json(sent === 1 ? { error: { message: "preflight" } } : { result: signature });
+    });
+    try {
+      expect((await send(1)).status).toBe(502);
+      expect((await send(1)).status).toBe(200);
+      expect((await send(1)).status).toBe(200);
+      const batch = await Promise.all([2, 3, 4, 5].map(send));
+      expect(batch.map((r) => r.status).sort()).toEqual([200, 200, 429, 429]);
+      expect(sent).toBe(4);
+      expect(db.prepare("SELECT COUNT(*) AS n FROM relays").get()?.n).toBe(3);
+    } finally {
+      vi.unstubAllGlobals();
+      db.close();
+    }
+  });
 
   it("returns the user of a valid token", async () => {
     const { key, sign } = await setup();

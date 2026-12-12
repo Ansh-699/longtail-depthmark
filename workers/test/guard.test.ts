@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { writeNotes, type Env } from "../src/index.js";
 
 import { factNumbers, numbersIn, unsupportedNumbers } from "../src/guard.js";
 import { checkNote, parseNote, prompt, writeNote, MAX_BODY, MAX_HEADLINE, type NoteModel } from "../src/notes.js";
@@ -74,6 +75,44 @@ describe("the number guard", () => {
 });
 
 describe("the weekly note", () => {
+  it("checks Claude output for 50 indices, rejects bad facts and respects the original measurement time", async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const indices = Array.from({ length: 52 }, (_, i) => ({ id: i + 1, status: "active" }));
+    const saved = new Map<string, number>();
+    const removed: string[] = [];
+    const env = {
+      ANTHROPIC_API_KEY: "mock", DEPTHMARK_API_URL: "https://service.invalid",
+      NOTES: {
+        put: async (key: string, _text: string, options: { expirationTtl: number }) => saved.set(key, options.expirationTtl),
+        delete: async (key: string) => removed.push(key),
+      },
+    } as unknown as Env;
+    let asked = 0;
+    vi.stubGlobal("fetch", async (url: string, options: RequestInit) => {
+      if (url.endsWith("/indices")) return Response.json({ indices });
+      if (url.endsWith("/week")) {
+        const id = Number(url.split("/").at(-2));
+        if (id === 51) return new Response(null, { status: 503 });
+        return Response.json({ ...facts, id, asOf: now - (id === 52 ? 86_400 : 3_600), level: 1000 + id });
+      }
+      expect(url).toBe("https://api.anthropic.com/v1/messages");
+      const request = JSON.parse(String(options.body));
+      expect(request.output_config.format.type).toBe("json_schema");
+      const { level } = JSON.parse(request.messages[0].content);
+      asked++;
+      const text = JSON.stringify({ headline: "Weekly close", body: `The index closed at ${level}.`, figures: [] });
+      return Response.json({ content: [{ type: "text", text }] });
+    });
+    try {
+      expect(await writeNotes(env)).toEqual({ written: 50, rejected: 2 });
+      expect(asked).toBe(50);
+      expect(saved.size).toBe(50);
+      expect(Math.max(...saved.values())).toBeLessThanOrEqual(86_400 - 3_600);
+      expect(removed).toEqual(["note:51", "note:52"]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
   const good = JSON.stringify({
     headline: "AI agents: 3.22% above its twin",
     body: "The index closed at 1042.5 against 1010 for the cap-weighted version. Of $874M in market cap, $91,028 could be sold at 2% impact.",

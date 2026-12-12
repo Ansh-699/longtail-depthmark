@@ -14,7 +14,9 @@
     "build:app": "next build --webpack",
     "start:app": "next start",
     "demo:api": "cargo run -q -p depthmarkd -- demo",
+    "demo:web": "NEXT_PUBLIC_DEMO=1 NEXT_PUBLIC_SITE_URL=http://127.0.0.1:3100 NEXT_PUBLIC_API_URL=http://127.0.0.1:8788 next dev --webpack -p 3100 -H 127.0.0.1",
     "smoke:app": "node scripts/smoke-app.mjs",
+    "test:browser": "node scripts/browser.mjs",
     "build:program": "cargo build-sbf --manifest-path programs/depthmark/Cargo.toml --features bpf-entrypoint --sbf-out-dir target/deploy && cargo build-sbf --manifest-path programs/consumer/Cargo.toml --features bpf-entrypoint --sbf-out-dir target/deploy",
     "test:program": "pnpm run build:program && cargo test -p depthmark --features runtime-tests",
     "generate:fixtures": "pnpm run build:program && GENERATE_FIXTURES=1 cargo test -p depthmark --features runtime-tests --test abi_fixtures",
@@ -38,6 +40,7 @@
     "@types/node": "24.10.1",
     "@types/react": "19.2.7",
     "@types/react-dom": "19.2.3",
+    "playwright": "1.63.0",
     "typescript": "5.8.3",
     "vitest": "5.0.1"
   }

@@ -34,7 +34,7 @@ function PrivySession({ children }: { children: ReactNode }) {
 }
 
 export function Auth({ children }: { children: ReactNode }) {
-  const appId = process.env.NEXT_PUBLIC_PRIVY_APP_ID;
+  const appId = process.env.NEXT_PUBLIC_DEMO === "1" ? null : process.env.NEXT_PUBLIC_PRIVY_APP_ID;
   if (!appId) return <SessionContext.Provider value={SIGNED_OUT}>{children}</SessionContext.Provider>;
   return (
     <PrivyProvider appId={appId} config={{ embeddedWallets: { solana: { createOnLogin: "users-without-wallets" } } }}>

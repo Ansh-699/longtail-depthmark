@@ -198,6 +198,8 @@ describe("the client against the Rust fixtures", () => {
     const level = board.slots[dm.slotOf(id)];
     const at = level.publishTime;
     expect(dm.readLevel(board, id, at + 30n, 30, 200)).toEqual({ level });
+    expect(dm.readLevel(board, id, Number(at) + 30.999, 30, 200)).toEqual({ level });
+    expect(dm.readLevel(board, id, Number(at) + 31.001, 30, 200)).toEqual({ refused: "Stale", level });
     expect(dm.readLevel(board, id, at + 31n, 30, 200)).toEqual({ refused: "Stale", level });
     expect(dm.readLevel(board, id, at, 30, level.confBps)).toEqual({ level });
     expect(dm.readLevel(board, id, at, 30, level.confBps - 1)).toEqual({ refused: "ConfidenceTooWide", level });
@@ -256,6 +258,14 @@ describe("the client against the Rust fixtures", () => {
     // A page's nonce from a decoded payer.
     const payerState = dm.decodePayer(bytes(fixture.samples.payer.hex));
     expect(dm.pagesOf(payerState, [1, 0])).toEqual([page(1), page(0)]);
+    for (const kind of ["tokenBoard", "levelBoard"] as const) {
+      const previousNonce = nonce(kind === "tokenBoard" ? "board0" : "levels0");
+      const params = { reporter, kind, page: 0, previousNonce };
+      const recordedPage = recorded(kind === "tokenBoard" ? "initPageBoard" : "initPageLevels");
+      const repair = await dm.initPage(program, { ...params, nonce: nonce("board1") });
+      expect(plain(repair).accounts[7]).toEqual([recordedPage.accounts[3][0], false, false]);
+      await expect(dm.initPage(program, { ...params, nonce: previousNonce })).rejects.toThrow(/fresh nonce/);
+    }
     // An emergency set of weights and a resume level.
     const emergency = await dm.setWeights(program, { reporter, id, epoch: 2, emergency: true, weights: [] });
     expect(hex(emergency.data ?? [])).toBe("05" + "02000000" + "01" + "00");

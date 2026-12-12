@@ -27,6 +27,7 @@ use axum::{
     Json, Router,
 };
 use depthmark::state::{LevelSlot, FLAG_DEGRADED, FLAG_HALTED, LEVEL_SCALE};
+use feed_kit::cache::Cache;
 use indexmath::{rules::Rule, weights::level_spread};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -137,8 +138,9 @@ pub fn summary(view: &IndexView) -> Value {
         "state": view.level.as_ref().map(|l| l.state),
         // How far the sellable-weighted level is from its twin.
         "gap": view.level.as_ref().and_then(|l| level_spread(l.level, l.cap_level)),
-        "change7d": change(&view.history, 7),
+        "change7d": change(&view.history, 7).map(|pair| pair.0),
         "sellableShare": selection.and_then(|s| s.sellable_share),
+        "impactBps": view.snapshot.as_ref().map(|s| s.impact_bps),
         "activeShare": selection.map(|s| s.active_share),
         "constituents": selection.map(|s| s.constituents.len()),
     })
@@ -168,22 +170,17 @@ pub fn week_facts(view: &IndexView) -> Value {
         })
         .unwrap_or_default();
     by_gap.truncate(5);
-    let cap_change = (view.history.len() > 7).then(|| {
-        let (last, then) = (
-            view.history[view.history.len() - 1],
-            view.history[view.history.len() - 8],
-        );
-        last.cap_level / then.cap_level - 1.0
-    });
+    let week = change(&view.history, 7);
     json!({
         "index": view.name,
         "id": view.id,
         "status": view.status,
+        "asOf": view.snapshot.as_ref().map(|s| s.as_of),
         "level": view.level.as_ref().map(|l| round(l.level, 2)),
         "capWeightedLevel": view.level.as_ref().map(|l| round(l.cap_level, 2)),
         "gapPct": view.level.as_ref().and_then(|l| level_spread(l.level, l.cap_level)).map(|g| round(g * 100.0, 2)),
-        "change7dPct": change(&view.history, 7).map(|c| round(c * 100.0, 2)),
-        "capWeightedChange7dPct": cap_change.map(|c| round(c * 100.0, 2)),
+        "change7dPct": week.map(|(sell, _)| round(sell * 100.0, 2)),
+        "capWeightedChange7dPct": week.map(|(_, cap)| round(cap * 100.0, 2)),
         "constituents": selection.map(|s| s.constituents.len()),
         "sellableUsd": selection.map(|s| round(s.sellable_usd, 0)),
         "marketCapUsd": selection.map(|s| round(s.market_cap_usd, 0)),
@@ -199,9 +196,8 @@ pub fn week_facts(view: &IndexView) -> Value {
 pub struct App {
     pub indices: RwLock<BTreeMap<u32, IndexView>>,
     pub source: Source,
-    /// `SERVICE_TOKEN`: when set, a preview is run only for a caller that
-    /// presents it (the Worker, after it has verified a signed-in user).
-    /// Every preview spends CoinGecko calls.
+    /// Live previews require this secret from the Worker, which first
+    /// verifies the signed-in user. Fixture demos can run without one.
     pub token: Option<String>,
     /// Unix time of the last price post seen on the board.
     pub last_landed: AtomicU64,
@@ -211,6 +207,12 @@ pub struct App {
     pub previews_per_hour: AtomicU32,
     /// `(hour, previews run in it)`.
     previews: Mutex<(u64, u32)>,
+    /// Only server-computed results. A matching draft can use its preview
+    /// immediately instead of paying for a second depth pass.
+    pub prepared: Cache<String, (Snapshot, Vec<Point>)>,
+    /// Last fresh pair in integer atoms, for a short rollup outage. The
+    /// API never presents these as live while a page is missing.
+    pub resume: Cache<u32, (u64, u64)>,
     /// The program's delegated payer; `None` until the service knows it.
     pub payer: RwLock<Option<PayerStatus>>,
 }
@@ -220,12 +222,38 @@ impl App {
         Arc::new(Self {
             indices: RwLock::new(BTreeMap::new()),
             source,
-            token: token.filter(|token| !token.is_empty()),
+            token: token.filter(|token| !token.trim().is_empty()),
             last_landed: AtomicU64::new(0),
             previews_per_hour: AtomicU32::new(u32::MAX),
             previews: Mutex::new((0, 0)),
+            prepared: Cache::new(std::time::Duration::from_secs(600)),
+            resume: Cache::new(std::time::Duration::from_secs(600)),
             payer: RwLock::new(None),
         })
+    }
+
+    /// Keep a margin for upstream and downstream caches, even if a depth
+    /// pass failed or the chain is unreachable.
+    pub fn purge(&self, now: u64) {
+        self.prepared.purge();
+        self.resume.purge();
+        if let Source::Live { cache, .. } = &self.source {
+            cache.purge();
+        }
+        let cutoff = now.saturating_sub(23 * 3600);
+        for view in self.indices.write().expect("index lock").values_mut() {
+            if view.snapshot.as_ref().is_some_and(|s| s.as_of <= cutoff) {
+                view.snapshot = None;
+                view.history.clear();
+            }
+            if view
+                .level
+                .as_ref()
+                .is_some_and(|l| l.publish_time <= cutoff as i64)
+            {
+                view.level = None;
+            }
+        }
     }
 }
 
@@ -298,7 +326,12 @@ pub async fn history_of(source: &Source, snapshot: &Snapshot) -> anyhow::Result<
         let document = source
             .get(
                 &path,
-                &[("aggregate", "1"), ("limit", "30"), ("currency", "usd")],
+                &[
+                    ("aggregate", "1"),
+                    ("limit", "30"),
+                    ("currency", "usd"),
+                    ("token", pool.candle_side),
+                ],
             )
             .await?;
         closes.insert(chosen.mint.clone(), cg::closes(&document)?);
@@ -347,6 +380,11 @@ async fn preview(
                 "previews are run for the Worker only",
             ));
         }
+    } else if matches!(app.source, Source::Live { .. }) {
+        return Err(refuse(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Live previews are not configured.",
+        ));
     }
     let text = match &body["rule"] {
         Value::String(text) => text.clone(),
@@ -360,21 +398,45 @@ async fn preview(
     };
     let rule = Rule::parse(&text)
         .map_err(|error| refuse(StatusCode::UNPROCESSABLE_ENTITY, format!("rule: {error:?}")))?;
-    if !take_preview(&app, feed_kit::now_s()) {
+    if !rule.filter.checks.is_empty() || rule.universe.megafilter.is_some() {
         return Err(refuse(
-            StatusCode::TOO_MANY_REQUESTS,
-            "previews are rationed: each spends CoinGecko calls the prices need; try again next hour",
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "This service cannot verify megafilter or token checks.",
         ));
     }
-    let unavailable = |error: anyhow::Error| refuse(StatusCode::BAD_GATEWAY, error.to_string());
-    let snapshot = snapshot::build(&app.source, &rule, &[], feed_kit::now_s())
-        .await
-        .map_err(unavailable)?;
-    let history = history_of(&app.source, &snapshot)
-        .await
-        .map_err(unavailable)?;
+    let key = rule.canonical();
+    let (snapshot, history) = if let Some(hit) = app.prepared.get(&key) {
+        hit
+    } else {
+        if !take_preview(&app, feed_kit::now_s()) {
+            return Err(refuse(
+                StatusCode::TOO_MANY_REQUESTS,
+                "The preview budget is spent for this hour. Try again next hour.",
+            ));
+        }
+        // The fixtures have their own clock. A 10-hour-old pool in them
+        // must not age into the demo index as the calendar advances.
+        let now = match &app.source {
+            Source::Dir(_) => 1_796_817_600,
+            Source::Live { .. } => feed_kit::now_s(),
+        };
+        let snapshot = snapshot::build(&app.source, &rule, &[], now)
+            .await
+            .map_err(|_| {
+                refuse(
+                    StatusCode::BAD_GATEWAY,
+                    "Could not measure that sector. Please try again.",
+                )
+            })?;
+        let history = history_of(&app.source, &snapshot).await.unwrap_or_default();
+        if app.previews_per_hour.load(Ordering::Relaxed) != u32::MAX {
+            app.prepared
+                .insert(key.clone(), (snapshot.clone(), history.clone()));
+        }
+        (snapshot, history)
+    };
     Ok(Json(json!({
-        "canonicalRule": rule.canonical(),
+        "canonicalRule": key,
         "params": {"minN": rule.params().min_n, "topN": rule.params().top_n, "capBps": rule.params().cap_bps, "impactBps": rule.params().impact_bps},
         "snapshot": snapshot,
         "history": history,
@@ -454,12 +516,15 @@ pub fn routes(app: Arc<App>) -> Router {
             "/token/{mint}",
             get(|State(app): State<Arc<App>>, Path(mint): Path<String>| async move {
                 let indices = app.indices.read().expect("index lock");
-                let found = indices.values().find_map(|view| {
+                let found = indices.values().filter_map(|view| {
                     let snapshot = view.snapshot.as_ref()?;
                     let token = snapshot.tokens.iter().find(|token| token.mint == mint)?;
-                    Some(json!({"token": token, "impactBps": snapshot.impact_bps, "asOf": snapshot.as_of, "attribution": ATTRIBUTION}))
-                });
-                found.map(Json).ok_or_else(|| refuse(StatusCode::NOT_FOUND, "no index holds that token"))
+                    Some((view, snapshot, token))
+                }).max_by_key(|(_, snapshot, _)| snapshot.as_of);
+                found.map(|(view, snapshot, token)| Json(json!({
+                    "token": token, "impactBps": snapshot.impact_bps, "asOf": snapshot.as_of,
+                    "indexId":view.id, "indexName":view.name, "attribution": ATTRIBUTION
+                }))).ok_or_else(|| refuse(StatusCode::NOT_FOUND, "no index holds that token"))
             }),
         )
         .route("/preview", post(preview))
@@ -652,6 +717,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn reverse_markets_never_borrow_the_base_tokens_backtest() {
+        let app = app().await;
+        let mut snapshot = app.indices.read().unwrap()[&3].snapshot.clone().unwrap();
+        assert_eq!(history_of(&app.source, &snapshot).await.unwrap().len(), 30);
+        let mint = &snapshot.selection.constituents[0].mint;
+        let token = snapshot
+            .tokens
+            .iter_mut()
+            .find(|t| &t.mint == mint)
+            .unwrap();
+        for pool in &mut token.pools {
+            assert_eq!(pool.candle_side, "base");
+            pool.candle_side = "quote";
+        }
+        // No quote-side sample exists. Falling back to base would be a false history.
+        assert!(history_of(&app.source, &snapshot).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn a_token_card_and_the_weeks_facts() {
         let app = app().await;
         let mint = {
@@ -671,6 +755,16 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(card["token"]["symbol"], "HHH");
         assert_eq!(card["impactBps"], 200);
+        assert_eq!(card["indexId"], 3);
+        let mut newer = app.indices.read().unwrap()[&3].clone();
+        newer.id = 4;
+        let snapshot = newer.snapshot.as_mut().unwrap();
+        snapshot.as_of += 10;
+        snapshot.impact_bps = 300;
+        app.indices.write().unwrap().insert(4, newer);
+        let (_, fresh) = get_(&app, &format!("/v1/token/{mint}")).await;
+        assert_eq!(fresh["indexId"], 4);
+        assert_eq!(fresh["impactBps"], 300);
         assert_eq!(
             get_(&app, "/v1/token/nobody").await.0,
             StatusCode::NOT_FOUND
@@ -762,12 +856,33 @@ mod tests {
             call(&app, post_(json!({}))).await.0,
             StatusCode::UNPROCESSABLE_ENTITY
         );
+        for (section, key, value) in [
+            ("filter", "checks", json!(["no_honeypot"])),
+            ("universe", "megafilter", json!({"age_h_max": 24})),
+        ] {
+            let mut rule = serde_json::from_str::<Value>(RULE).unwrap();
+            rule[section][key] = value;
+            let (status, refusal) = call(&app, post_(json!({"rule": rule}))).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+            assert!(refusal["error"].as_str().unwrap().contains("cannot verify"));
+        }
         // A sector the source cannot answer for is the source's failure.
         let missing = RULE.replace("artificial-intelligence", "no-such-category");
         assert_eq!(
             call(&app, post_(json!({"rule": missing}))).await.0,
             StatusCode::BAD_GATEWAY
         );
+    }
+
+    #[tokio::test]
+    async fn a_failed_refresh_does_not_serve_yesterdays_data() {
+        let app = app().await;
+        app.purge(NOW + 86_400);
+        let (_, view) = get_(&app, "/v1/index/3").await;
+        assert_eq!(view["index"]["rule"], RULE);
+        assert!(view["index"]["snapshot"].is_null());
+        assert!(view["index"]["level"].is_null());
+        assert_eq!(view["index"]["history"], json!([]));
     }
 
     #[tokio::test]
@@ -786,13 +901,20 @@ mod tests {
             call(&app, post_(bad)).await.0,
             StatusCode::UNPROCESSABLE_ENTITY
         );
-        for _ in 0..2 {
+        // The same rule, including alternate whitespace, uses the cached
+        // result. Only a new measurement consumes another allowance.
+        for rule in [
+            RULE.to_string(),
+            RULE.replace(",", ", "),
+            RULE.replace("2500", "2600"),
+        ] {
             assert_eq!(
-                call(&app, post_(json!({"rule": RULE}))).await.0,
+                call(&app, post_(json!({"rule": rule}))).await.0,
                 StatusCode::OK
             );
         }
-        let (status, refusal) = call(&app, post_(json!({"rule": RULE}))).await;
+        let (status, refusal) =
+            call(&app, post_(json!({"rule": RULE.replace("2500","2700")}))).await;
         assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{refusal}");
         // The next hour has its own.
         let next = (feed_kit::now_s() / 3_600 + 1) * 3_600;
@@ -837,9 +959,24 @@ mod tests {
         }
         // Reads stay open: they cost nothing.
         assert_eq!(get_(&app, "/v1/indices").await.0, StatusCode::OK);
-        // An empty token is no token: a service started without one is open.
+        // Only the sample sector can be previewed without a secret.
         let open = App::new(fixtures(), Some(String::new()));
         assert_eq!(call(&open, post_(None)).await.0, StatusCode::OK);
+        use feed_kit::{budget::Budget, client::Client, plan::Plan};
+        let client = Client::new(
+            Plan::from_vars(None, None).unwrap(),
+            Arc::new(Budget::new(1, 1)),
+        )
+        .unwrap();
+        let live = App::new(
+            Source::live(client, std::time::Duration::from_secs(30)),
+            None,
+        );
+        assert_eq!(
+            call(&live, post_(None)).await.0,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert_eq!(get_(&live, "/v1/indices").await.0, StatusCode::OK);
     }
 
     #[tokio::test]

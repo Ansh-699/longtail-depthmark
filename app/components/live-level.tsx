@@ -3,8 +3,8 @@
  * The level, read straight from the rollup every two seconds: the level
  * page is a public account and `readLevel` applies the same checks the
  * reader crate gives a program. Its address ends with the nonce the
- * program's payer keeps for it, read once. Falls back to what the server
- * rendered when no rollup endpoint is configured.
+ * program's payer keeps for it. Re-read the nonce after a missing page.
+ * Without a browser rollup endpoint use the same-origin read API instead.
  */
 import { address, createSolanaRpc, type Address } from "@solana/kit";
 import { useEffect, useState } from "react";
@@ -18,29 +18,54 @@ const points = (atoms: bigint) => Number(atoms) / Number(LEVEL_SCALE);
 
 export function LiveLevel({ id, initial }: { id: number; initial: LevelView | null }) {
   const [view, setView] = useState(initial);
-  const [now, setNow] = useState(() => Date.now() / 1000);
+  const [now, setNow] = useState<number | null>(null);
   useEffect(() => {
     const url = process.env.NEXT_PUBLIC_ER_RPC_URL;
     const program = process.env.NEXT_PUBLIC_DEPTHMARK_PROGRAM_ID;
-    if (!url || !program) return;
-    const rpc = createSolanaRpc(url);
+    if (process.env.NEXT_PUBLIC_DEMO === "1") return;
+    const rpc = url && program ? createSolanaRpc(url) : null;
+    // A stalled request must not stop the age indicator or hold a stale level on screen.
+    const refreshAge = () => setNow(Date.now() / 1000);
+    refreshAge();
+    const clock = setInterval(refreshAge, 5_000);
     let stopped = false;
+    let timer: ReturnType<typeof setTimeout>;
     // The page's address, once the payer names it.
     let levels: Address | null = null;
     const tick = async () => {
       try {
+        if (!rpc || !program) {
+          const response = await fetch(`/api/index/${id}`, { cache: "no-store" });
+          if (response.ok) {
+            const { index } = await response.json();
+            if (!stopped && index?.id === id) setView(index.level);
+          }
+          return;
+        }
         if (!levels) {
           const [payer] = await fetchAccounts(rpc, [await payerPda(address(program))]);
-          const nonce = payer && decodePayer(payer.data).levels[pageOf(id)];
-          if (stopped || !nonce) return;
+          const nonce = payer?.owner === program && decodePayer(payer.data).levels[pageOf(id)];
+          if (stopped) return;
+          if (!nonce) {
+            setView(null);
+            return;
+          }
           levels = await levelPagePda(address(program), id, nonce);
         }
         const [page] = await fetchAccounts(rpc, [levels]);
-        if (stopped || !page) return;
+        if (stopped) return;
+        if (page?.owner !== program) {
+          levels = null;
+          setView(null);
+          return;
+        }
         // The age and confidence limits are the page's to show, not to hide: read with wide ones.
         const read = readLevel(decodeLevelBoard(page.data), id, Date.now() / 1000, 86_400, 10_000);
         const slot = read.level;
-        if (!slot) return;
+        if (!slot || "refused" in read && read.refused === "Stale") {
+          setView(null);
+          return;
+        }
         setView({
           level: points(slot.level),
           capLevel: points(slot.capLevel),
@@ -56,20 +81,23 @@ export function LiveLevel({ id, initial }: { id: number; initial: LevelView | nu
         });
       } catch {
         // Keep the last level; the age line shows it getting old.
+        levels = null;
       } finally {
-        setNow(Date.now() / 1000);
+        if (!stopped) {
+          timer = setTimeout(tick, rpc ? 2_000 : 8_000);
+        }
       }
     };
     void tick();
-    const timer = setInterval(tick, 2_000);
     return () => {
       stopped = true;
-      clearInterval(timer);
+      clearTimeout(timer);
+      clearInterval(clock);
     };
   }, [id]);
 
-  if (!view) return <p className="muted">No level published yet.</p>;
-  const stale = now - view.publishTime > 60;
+  if (!view || (now && now - view.publishTime >= 86_400)) return <p className="muted">Waiting for a current level.</p>;
+  const stale = now && now - view.publishTime > 120;
   return (
     <div className="level" aria-live="polite">
       <strong>{printLevel(view.level)}</strong>
@@ -80,7 +108,7 @@ export function LiveLevel({ id, initial }: { id: number; initial: LevelView | nu
       {stale && <span className="badge warn">stale</span>}
       <span className="muted">
         {" "}
-        {view.live} of {view.n} prices fresh, oldest {ago(view.publishTime, now)} ago
+        {process.env.NEXT_PUBLIC_DEMO === "1" ? "Sample closing level" : now && `${view.live} of ${view.n} fresh at update, oldest ${ago(view.publishTime, now)} ago`}
       </span>
     </div>
   );

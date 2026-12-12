@@ -357,6 +357,18 @@ impl World {
         nonce: Nonce,
         target: Address,
     ) -> Sent {
+        self.make_page(reporter, kind, index, nonce, target, None)
+    }
+
+    pub fn make_page(
+        &mut self,
+        reporter: &Keypair,
+        kind: u8,
+        index: u32,
+        nonce: Nonce,
+        target: Address,
+        previous: Option<Address>,
+    ) -> Sent {
         // The mock Magic program hands over an account the test staged.
         if self.rollup() && !self.env.exists(&target) {
             let len = match kind {
@@ -380,6 +392,9 @@ impl World {
         ];
         if kind == page_kind::INDEX_STATE {
             accounts.push(w(level_page(index)));
+        }
+        if let Some(old) = previous {
+            accounts.push(r(old));
         }
         self.env.send(self.env.ix(data, accounts), &[reporter])
     }

@@ -126,7 +126,12 @@ pub fn fixture_name(path: &str, query: &[(&str, &str)]) -> Option<String> {
         ["onchain", "networks", _, "pools", "multi", _] => "pools-multi.sample.json".to_string(),
         ["onchain", "networks", _, "pools", pool, "trades"] => format!("trades.{pool}.sample.json"),
         ["onchain", "networks", _, "pools", pool, "ohlcv", _] => {
-            format!("ohlcv.{pool}.sample.json")
+            let side = if value("token") == Some("quote") {
+                ".quote"
+            } else {
+                ""
+            };
+            format!("ohlcv.{pool}{side}.sample.json")
         }
         _ => return None,
     })
@@ -171,6 +176,14 @@ mod tests {
         assert_eq!(
             name("onchain/networks/solana/pools/P1/ohlcv/day", &[]).as_deref(),
             Some("ohlcv.P1.sample.json")
+        );
+        assert_eq!(
+            name(
+                "onchain/networks/solana/pools/P1/ohlcv/day",
+                &[("token", "quote")]
+            )
+            .as_deref(),
+            Some("ohlcv.P1.quote.sample.json")
         );
         assert_eq!(name("simple/price", &[]), None);
     }

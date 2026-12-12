@@ -38,3 +38,23 @@ export function chart(points: Point[], width = 640, height = 240, padding = 8): 
   const back = [...usable].reverse().map((p) => `L${x(p.time)} ${y(p.capLevel)}`).join(" ");
   return { width, height, level: line((p) => p.level), capLevel: line((p) => p.capLevel), gap: `${line((p) => p.level)} ${back} Z`, min, max };
 }
+
+/** Daily candle timestamps are UTC seconds. Keep missing dates visible as
+ * wider gaps, never compress the time axis by counting array positions. */
+export function windowPoints(points: Point[], days: number) {
+  const ordered = points.filter((p) => [p.time, p.level, p.capLevel].every(Number.isFinite))
+    .sort((a, b) => a.time - b.time);
+  const last = ordered.at(-1);
+  return last ? ordered.filter((p) => p.time >= last.time - (days - 1) * 86400) : [];
+}
+
+export function nearestIndex(points: Point[], fraction: number) {
+  if (!points.length) return -1;
+  const first = points[0].time;
+  const target = first + fraction * (points.at(-1)!.time - first);
+  return points.reduce((best, p, i) =>
+    Math.abs(p.time - target) < Math.abs(points[best].time - target) ? i : best, 0);
+}
+
+export const candleDate = (seconds: number) =>
+  new Date(seconds * 1000).toLocaleDateString("en-US", { timeZone: "UTC", month: "short", day: "numeric" });

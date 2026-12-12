@@ -7,8 +7,8 @@
 //! rollup does with the transactions is the first devnet milestone.
 //!
 //! Every step is written to be repeated: a pass that fails half way is
-//! simply run again, and nothing is remembered between passes but what the
-//! chain holds.
+//! simply run again. Chain state is authoritative. Short-lived in-memory
+//! caches let us reuse a preview or resume a level after a rollup reset.
 
 use std::{
     collections::HashMap,
@@ -48,8 +48,10 @@ use crate::{
 /// configured block time, and 50.0 ms on average on the local rollup
 /// (10 Dec 2026).
 const SLOT_MS: u64 = 50;
-/// UpdateLevel's crank: every 30 s.
-const UPDATE_EVERY_SLOTS: u64 = 30_000 / SLOT_MS;
+/// Check drafts and run the level crank every eight seconds. Neither
+/// operation calls CoinGecko. Prices keep their independent budget.
+const RECONCILE_EVERY: Duration = Duration::from_secs(8);
+const UPDATE_EVERY_SLOTS: u64 = RECONCILE_EVERY.as_millis() as u64 / SLOT_MS;
 /// Roll's crank: every day and an hour. `Roll` refuses to run before a
 /// full day, and Hydra's cranker parks a crank after ten failures in a row
 /// (about 13 s on the local rollup), so a crank due a little early would
@@ -320,14 +322,26 @@ async fn boards(config: &Config, payer: &Payer) -> Result<Vec<TokenBoard>> {
         .filter(|(_, nonce)| **nonce != [0; 8])
         .map(|(page, nonce)| config.program.board(page as u8, nonce))
         .collect();
-    Ok(config
-        .er
-        .multiple_accounts(&keys)
-        .await?
-        .into_iter()
-        .flatten()
-        .filter_map(|bytes| read::<TokenBoard>(&bytes))
-        .collect())
+    let pages = config.er.multiple_accounts(&keys).await?;
+    if pages.len() != keys.len() {
+        bail!("incomplete token page response");
+    }
+    let mut boards = vec![];
+    for (key, bytes) in keys.iter().zip(pages) {
+        let Some(bytes) = bytes.filter(|bytes| !bytes.is_empty()) else {
+            continue;
+        };
+        let page = read::<TokenBoard>(&bytes).context("invalid token page")?;
+        let nonce = payer
+            .boards
+            .get(usize::from(page.page))
+            .context("invalid token page number")?;
+        if config.program.board(page.page, nonce) != *key {
+            bail!("wrong token page number");
+        }
+        boards.push(page);
+    }
+    Ok(boards)
 }
 
 /// Reads every index from Solana and its level slot and state from the
@@ -341,6 +355,9 @@ pub async fn refresh_chain(config: &Config, app: &App, payer: &Payer) -> Result<
         .await?
         .and_then(|bytes| read(&bytes))
         .ok_or_else(|| anyhow!("no registry: is the program initialised?"))?;
+    if registry.index_count > depthmark::state::MAX_INDEX_ID {
+        bail!("registry index count exceeds the page limit");
+    }
     let ids: Vec<u32> = (1..=registry.index_count).collect();
     let mut found = vec![];
     for chunk in ids.chunks(50) {
@@ -348,22 +365,25 @@ pub async fn refresh_chain(config: &Config, app: &App, payer: &Payer) -> Result<
             .l1
             .multiple_accounts(&chunk.iter().map(|id| program.spec(*id)).collect::<Vec<_>>())
             .await?;
-        let pages = config
-            .er
-            .multiple_accounts(
-                &chunk
-                    .iter()
-                    .map(|id| program.level_page(payer, *id))
-                    .collect::<Vec<_>>(),
-            )
-            .await?;
+        // Neighbouring ids share a 9 KB page. Read each once per batch.
+        let mut page_keys: Vec<_> = chunk
+            .iter()
+            .map(|id| program.level_page(payer, *id))
+            .collect();
+        page_keys.dedup();
+        let pages = config.er.multiple_accounts(&page_keys).await?;
+        if specs.len() != chunk.len() || pages.len() != page_keys.len() {
+            bail!("incomplete spec or level page response");
+        }
         let levels: Vec<Option<LevelSlot>> = chunk
             .iter()
-            .zip(&pages)
-            .map(|(id, page)| {
-                page.as_deref()
+            .map(|id| {
+                pages[(page_of(*id) - page_of(chunk[0])) as usize]
+                    .as_deref()
                     .and_then(read::<LevelBoard>)
+                    .filter(|page| u32::from(page.page) == page_of(*id))
                     .map(|page| page.slots[slot_of(*id)])
+                    .filter(|slot| slot.index_id == 0 || slot.index_id == *id)
             })
             .collect();
         // A slot with no state nonce names no account: its address is the
@@ -380,6 +400,9 @@ pub async fn refresh_chain(config: &Config, app: &App, payer: &Payer) -> Result<
                     .collect::<Vec<_>>(),
             )
             .await?;
+        if states.len() != chunk.len() {
+            bail!("incomplete index state response");
+        }
         for (i, id) in chunk.iter().enumerate() {
             // A closed spec is simply gone.
             let Some(spec) = specs[i].as_deref().and_then(read::<IndexSpec>) else {
@@ -417,7 +440,22 @@ pub async fn refresh_chain(config: &Config, app: &App, payer: &Payer) -> Result<
             String::from_utf8_lossy(&spec.rule[..usize::from(spec.rule_len).min(spec.rule.len())])
                 .to_string();
         view.rebalanced_at = spec.rebalanced_at;
-        view.level = index.level.as_ref().and_then(level_view);
+        let now = feed_kit::now_s() as i64;
+        view.level = index
+            .level
+            .as_ref()
+            .and_then(level_view)
+            .filter(|level| level.publish_time > now.saturating_sub(23 * 3600));
+        if let Some(level) = index.level.as_ref().filter(|l| {
+            l.index_id == index.id
+                && l.seq > 0
+                && l.level > 0
+                && l.cap_level > 0
+                && l.publish_time >= now - i64::from(config.price_max_age_s())
+                && l.publish_time <= now + 2
+        }) {
+            app.resume.insert(index.id, (level.level, level.cap_level));
+        }
     }
     Ok(found)
 }
@@ -427,6 +465,21 @@ fn members(spec: &IndexSpec) -> Vec<Pubkey> {
         .iter()
         .map(|c| c.mint)
         .collect()
+}
+
+/// A creator controls both the JSON and the instruction parameters.
+/// Refuse to pay for an index whose two definitions disagree.
+fn published_rule(spec: &IndexSpec) -> Option<Rule> {
+    let text = std::str::from_utf8(spec.rule.get(..usize::from(spec.rule_len))?).ok()?;
+    let rule = Rule::parse(text).ok()?;
+    let p = rule.params();
+    (p.min_n == spec.min_n
+        && p.top_n == spec.top_n
+        && p.cap_bps == spec.cap_bps
+        && p.impact_bps == spec.impact_bps
+        && rule.filter.checks.is_empty()
+        && rule.universe.megafilter.is_none())
+    .then_some(rule)
 }
 
 /// Measures depth for every index, and sends new weights where they are
@@ -441,16 +494,13 @@ pub async fn depth_pass(config: &Config, app: &App) -> Result<()> {
         if spec.status == status::RETIRED {
             continue;
         }
-        let text =
-            String::from_utf8_lossy(&spec.rule[..usize::from(spec.rule_len).min(spec.rule.len())])
-                .to_string();
-        let Ok(mut rule) = Rule::parse(&text) else {
-            tracing::warn!(
-                index = index.id,
-                "the published rule does not parse; skipped"
-            );
+        let Some(mut rule) = published_rule(spec) else {
+            tracing::warn!(index = index.id, "invalid or unsupported published rule");
             continue;
         };
+        if spec.status == status::DRAFT && app.prepared.get(&rule.canonical()).is_some() {
+            continue; // reconcile handles these without a second depth pass
+        }
         let dead = index
             .state
             .as_ref()
@@ -461,7 +511,13 @@ pub async fn depth_pass(config: &Config, app: &App) -> Result<()> {
             .exclude
             .extend(dead.iter().map(|mint| b58(mint)));
         let held: Vec<String> = members(spec).iter().map(|mint| b58(mint)).collect();
-        let snapshot = snapshot::build(&app.source, &rule, &held, now).await?;
+        let snapshot = match snapshot::build(&app.source, &rule, &held, now).await {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                tracing::warn!(index = index.id, %error, "depth pass failed for this index");
+                continue;
+            }
+        };
         let history = history_of(&app.source, &snapshot).await.unwrap_or_default();
 
         let scheduled = spec.epoch == 0
@@ -594,10 +650,63 @@ pub async fn reconcile(config: &Config, app: &App) -> Result<()> {
     let program = &config.program;
     let reporter = config.reporter.pubkey();
     let mut payer = payer_state(config).await?;
-    let boards = boards(config, &payer).await?;
-    for index in refresh_chain(config, app, &payer).await? {
+    let mut boards = boards(config, &payer).await?;
+    let indices = refresh_chain(config, app, &payer).await?;
+    // Recover after a full rollup wipe with the delegated payer intact.
+    // Finish page repairs before assigning any slots. Re-read the payer
+    // next pass, including after a failed or ambiguous send.
+    if indices.iter().any(|i| i.spec.status == status::ACTIVE) {
+        let lost_board = payer.boards.iter().enumerate().position(|(page, nonce)| {
+            *nonce != [0; 8] && !boards.iter().any(|b| usize::from(b.page) == page)
+        });
+        let lost_levels = indices.iter().find(|i| {
+            i.spec.status == status::ACTIVE
+                && i.level.is_none()
+                && payer.levels[page_of(i.id) as usize] != [0; 8]
+        });
+        if lost_board.is_some() || lost_levels.is_some() {
+            // Partial loss can strand slot references. Don't treat it as
+            // a full reset, even if one RPC response was temporarily null.
+            if boards.iter().any(|b| b.slots.iter().any(|s| s.refs != 0))
+                || indices.iter().any(|i| i.state_nonce() != [0; 8])
+            {
+                bail!("partial rollup loss: check page reads and surviving slot references");
+            }
+            for (kind, page) in [
+                (page_kind::TOKEN_BOARD, lost_board.map(|p| p as u32)),
+                (page_kind::LEVEL_BOARD, lost_levels.map(|i| page_of(i.id))),
+            ] {
+                if let Some(page) = page {
+                    let make = program.init_page(&reporter, kind, page, &new_nonce(), &payer);
+                    send(&config.er, &config.reporter, &[make]).await?;
+                }
+            }
+            return Ok(());
+        }
+    }
+    for index in indices {
         let spec = &index.spec;
         let mut state_nonce = index.state_nonce();
+        if spec.status == status::DRAFT {
+            let Some(rule) = published_rule(spec) else {
+                continue;
+            };
+            let Some((snapshot, history)) = app.prepared.get(&rule.canonical()) else {
+                continue;
+            };
+            if !snapshot.selection.active || spec.epoch != 0 {
+                continue;
+            }
+            let first =
+                program.set_weights(&reporter, index.id, 1, false, &snapshot.selection.weights());
+            if let Err(error) = send(&config.l1, &config.reporter, &[first]).await {
+                tracing::warn!(index = index.id, %error, "draft activation failed");
+            } else if let Some(view) = app.indices.write().expect("index lock").get_mut(&index.id) {
+                view.snapshot = Some(snapshot);
+                view.history = history;
+            }
+            continue; // wait for the chain to report the new epoch
+        }
         if spec.status != status::ACTIVE {
             // A retired or suspended index's cranks can only fail now.
             if let Some(state) = index.state.as_ref().filter(|state| state.n > 0) {
@@ -632,11 +741,9 @@ pub async fn reconcile(config: &Config, app: &App) -> Result<()> {
                     cancel_crank(config, kind, index.id, &named).await;
                 }
             }
-            if index
-                .level
-                .as_ref()
-                .is_none_or(|level| crank_lagging(level.updated_at, now, 30))
-            {
+            if index.level.as_ref().is_none_or(|level| {
+                crank_lagging(level.updated_at, now, RECONCILE_EVERY.as_secs() as i64)
+            }) {
                 let _ = send(
                     &config.er,
                     &config.reporter,
@@ -666,12 +773,22 @@ pub async fn reconcile(config: &Config, app: &App) -> Result<()> {
         };
         if !new.is_empty() {
             for (page, slot, mint) in new {
-                let _ = send(
+                let result = send(
                     &config.er,
                     &config.reporter,
                     &[program.set_token(&reporter, &payer, page, slot, &mint)],
                 )
                 .await;
+                if result.is_ok() {
+                    // Keep the next index in this pass from reusing the
+                    // same slot. A newly assigned mint has no price yet.
+                    if let Some(board) = boards.iter_mut().find(|board| board.page == page) {
+                        board.slots[usize::from(slot)] = depthmark::state::TokenSlot {
+                            mint,
+                            ..Default::default()
+                        };
+                    }
+                }
             }
             // The next price tick prices them; then the reseed passes.
             continue;
@@ -692,6 +809,13 @@ pub async fn reconcile(config: &Config, app: &App) -> Result<()> {
             }
         }
         if index.state.is_none() {
+            if state_nonce != [0; 8] {
+                tracing::warn!(
+                    index = index.id,
+                    "state missing on a surviving level page, check slot references"
+                );
+                continue;
+            }
             let nonce = new_nonce();
             let make =
                 program.init_page(&reporter, page_kind::INDEX_STATE, index.id, &nonce, &payer);
@@ -723,10 +847,17 @@ pub async fn reconcile(config: &Config, app: &App) -> Result<()> {
                 pages.push(page);
             }
         }
-        // A state that lost its weights to a rollup reset resumes where
-        // the level page says it was; a new index starts at 1,000.
+        // Prefer the surviving slot, then the last fresh pair seen before
+        // a short full wipe. No data on a cold start means a base of 1,000.
         let resume = match (held, index.level.as_ref()) {
-            (None, Some(level)) if level.index_id == index.id => (level.level, level.cap_level),
+            (None, Some(level))
+                if level.index_id == index.id
+                    && level.seq > 0
+                    && level.publish_time > now - 23 * 3600 =>
+            {
+                (level.level, level.cap_level)
+            }
+            (None, _) => app.resume.get(&index.id).unwrap_or_default(),
             _ => (0, 0),
         };
         match send(
@@ -927,6 +1058,17 @@ pub async fn run(config: Config, app: Arc<App>, budget: &Budget) -> Result<()> {
                 if let Err(error) = refresh_payer(&config.er, &app).await {
                     tracing::warn!(%error, "reading the payer's balance failed");
                 }
+            }
+        })
+    };
+    let levels = {
+        let (config, app) = (config.clone(), app.clone());
+        tokio::spawn(async move {
+            let mut every = tokio::time::interval(RECONCILE_EVERY);
+            every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                every.tick().await;
+                app.purge(feed_kit::now_s());
                 if let Err(error) = reconcile(&config, &app).await {
                     tracing::warn!(%error, "reconcile failed");
                 }
@@ -937,6 +1079,7 @@ pub async fn run(config: Config, app: Arc<App>, budget: &Budget) -> Result<()> {
         result = server => result??,
         result = depth => result?,
         result = prices => result?,
+        result = levels => result?,
     }
     Ok(())
 }
@@ -1762,5 +1905,155 @@ mod tests {
         // The demo plan's 10,000 calls a month cannot carry it, and the
         // service says so at startup instead of running dry mid-month.
         assert!(Budget::new(30, 10_000).plan(&polls).is_err());
+    }
+
+    #[tokio::test]
+    async fn retained_payer_rebuilds_its_pages_then_reseeds_from_last_fresh_level() {
+        use crate::chain::tests::{fixture, unhex};
+        use depthmark::opcode::{INIT_PAGE, RESEED, SCHEDULE_CRANK};
+        let chain = Arc::new(Mutex::new(Chain::default()));
+        let url = chain_server([9; 32], chain.clone()).await;
+        let config = config(&url, &url);
+        let p = config.program;
+        let app = App::new(crate::source::Source::Dir("/nowhere".into()), None);
+        let f = fixture();
+        let sample = |name: &str| unhex(f["samples"][name]["hex"].as_str().unwrap());
+        let spec = read::<IndexSpec>(&sample("spec")).unwrap();
+        let mut payer = read::<Payer>(&sample("payer")).unwrap();
+        payer.boards[1] = [0; 8];
+        let old_board = p.board(0, &payer.boards[0]);
+        let old_levels = p.levels(0, &payer.levels[0]);
+        let mut levels = read::<LevelBoard>(&sample("levels")).unwrap();
+        let now = feed_kit::now_s() as i64;
+        levels.slots[1].publish_time = now;
+        let pair = (levels.slots[1].level, levels.slots[1].cap_level);
+        {
+            let mut chain = chain.lock().unwrap();
+            chain.accounts.insert(p.registry(), sample("registry"));
+            chain.accounts.insert(p.payer(), raw(&payer));
+            chain.accounts.insert(p.spec(1), raw(&spec));
+            chain.accounts.insert(old_levels, raw(&levels));
+        }
+        // A missing board beside a still-referenced state could be a
+        // partial RPC read. No replacement in that case.
+        assert!(reconcile(&config, &app).await.is_err());
+        assert_eq!(app.resume.get(&1), Some(pair));
+        {
+            let mut chain = chain.lock().unwrap();
+            assert!(chain.sent.is_empty());
+            chain.accounts.remove(&old_levels);
+        }
+        reconcile(&config, &app).await.unwrap();
+        assert!(app.indices.read().unwrap()[&1].level.is_none());
+        {
+            let mut chain = chain.lock().unwrap();
+            let repairs = std::mem::take(&mut chain.sent);
+            assert_eq!(repairs.len(), 2);
+            for ((op, wire), (kind, old, nonce)) in repairs.iter().zip([
+                (page_kind::TOKEN_BOARD, old_board, &mut payer.boards[0]),
+                (page_kind::LEVEL_BOARD, old_levels, &mut payer.levels[0]),
+            ]) {
+                assert_eq!(*op, INIT_PAGE);
+                let (keys, ixs) = decode(wire);
+                let (_, metas, data) = &ixs[0];
+                assert_eq!(data[1], kind);
+                assert_eq!(metas.len(), 8);
+                assert_eq!(keys[metas[7]], old);
+                assert_ne!(keys[metas[3]], old);
+                nonce.copy_from_slice(&data[6..14]);
+            }
+            // Fresh posts arrived before the next pass. A real level
+            // page with an unassigned slot must not be replaced again.
+            levels.slots.fill(LevelSlot::default());
+            let mut board = board(0, &[]);
+            for (slot, mint) in board.slots.iter_mut().zip(members(&spec)) {
+                *slot = TokenSlot {
+                    mint,
+                    ..priced(1, now)
+                };
+            }
+            chain.accounts.insert(p.payer(), raw(&payer));
+            chain
+                .accounts
+                .insert(p.board(0, &payer.boards[0]), raw(&board));
+            chain
+                .accounts
+                .insert(p.levels(0, &payer.levels[0]), raw(&levels));
+        }
+        reconcile(&config, &app).await.unwrap();
+        let chain = chain.lock().unwrap();
+        let ops: Vec<_> = chain.sent.iter().map(|(op, _)| *op).collect();
+        assert_eq!(ops, [INIT_PAGE, RESEED, SCHEDULE_CRANK, SCHEDULE_CRANK]);
+        let (_, instructions) = decode(&chain.sent[1].1);
+        assert_eq!(&instructions[0].2[1..9], &pair.0.to_le_bytes());
+        assert_eq!(&instructions[0].2[9..17], &pair.1.to_le_bytes());
+    }
+
+    #[tokio::test]
+    async fn only_matching_drafts_activate_from_a_recent_preview() {
+        use crate::chain::tests::{fixture, unhex};
+        use crate::source::Source;
+        use axum::{body::Body, http::Request};
+        use tower::ServiceExt;
+
+        let chain = Arc::new(Mutex::new(Chain::default()));
+        let url = chain_server([9; 32], chain.clone()).await;
+        let config = config(&url, &url);
+        let p = config.program;
+        let f = fixture();
+        let sample = |name: &str| unhex(f["samples"][name]["hex"].as_str().unwrap());
+        let mut spec = read::<IndexSpec>(&sample("spec")).unwrap();
+        spec.status = status::DRAFT;
+        spec.n = 0;
+        spec.epoch = 0;
+        {
+            let mut chain = chain.lock().unwrap();
+            chain.accounts.insert(p.registry(), sample("registry"));
+            chain.accounts.insert(p.payer(), sample("payer"));
+            chain.accounts.insert(p.spec(1), raw(&spec));
+        }
+        let app = App::new(
+            Source::Dir(concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures").into()),
+            None,
+        );
+        app.previews_per_hour.store(1, Ordering::Relaxed);
+        reconcile(&config, &app).await.unwrap();
+        assert!(chain.lock().unwrap().sent.is_empty());
+        let body = json!({"rule":f["inputs"]["index"]["rule"]});
+        let preview = crate::http::routes(app.clone())
+            .oneshot(
+                Request::post("/preview")
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(preview.status().is_success());
+        let mut other = spec;
+        other.impact_bps += 1;
+        chain
+            .lock()
+            .unwrap()
+            .accounts
+            .insert(p.spec(1), raw(&other));
+        reconcile(&config, &app).await.unwrap();
+        assert!(chain.lock().unwrap().sent.is_empty());
+        chain.lock().unwrap().accounts.insert(p.spec(1), raw(&spec));
+        reconcile(&config, &app).await.unwrap();
+        let chain = chain.lock().unwrap();
+        assert_eq!(chain.sent.len(), 1);
+        let (_, instructions) = decode(&chain.sent[0].1);
+        let view = app.indices.read().unwrap();
+        let snapshot = view[&1].snapshot.as_ref().unwrap();
+        let expected = p.set_weights(
+            &config.reporter.pubkey(),
+            1,
+            1,
+            false,
+            &snapshot.selection.weights(),
+        );
+        assert_eq!(instructions[0].2, expected.data);
+        assert_eq!(view[&1].history.len(), 30);
     }
 }

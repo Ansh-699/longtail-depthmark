@@ -1,0 +1,85 @@
+1
+00:00:00,330 --> 00:00:03,457
+Market cap multiplies every
+token by the last price.
+
+2
+00:00:03,457 --> 00:00:06,103
+A seller cannot assume
+that price will hold.
+
+3
+00:00:06,103 --> 00:00:09,470
+This example sector shows how
+big the difference can be.
+
+4
+00:00:10,330 --> 00:00:13,356
+At two percent price impact,
+the sample pools can
+
+5
+00:00:13,356 --> 00:00:16,753
+absorb about eighty nine
+thousand five hundred dollars.
+
+6
+00:00:16,753 --> 00:00:19,470
+That is a tiny fraction
+of their market cap.
+
+7
+00:00:20,330 --> 00:00:22,811
+The orange line weights by market cap.
+
+8
+00:00:22,811 --> 00:00:26,532
+The green line weights the
+same tokens by sellable value.
+
+9
+00:00:26,532 --> 00:00:29,470
+Their returns diverge
+when thin markets move.
+
+10
+00:00:30,330 --> 00:00:33,043
+Open a token to see which pools count.
+
+11
+00:00:33,043 --> 00:00:36,185
+Depthmark uses CoinGecko
+pool data and walks
+
+12
+00:00:36,185 --> 00:00:39,470
+concentrated liquidity
+on Solana where it can.
+
+13
+00:00:40,330 --> 00:00:44,902
+Set the largest weight, the impact limit,
+and the minimum sellable amount.
+
+14
+00:00:44,902 --> 00:00:48,115
+The preview recalculates
+the basket before you sign.
+
+15
+00:00:50,330 --> 00:00:51,925
+The chart can be embedded.
+
+16
+00:00:51,925 --> 00:00:54,564
+In a separate live audit, sixteen of twenty
+
+17
+00:00:54,564 --> 00:00:57,571
+estimates were within a
+factor of two of Jupiter.
+
+18
+00:00:57,571 --> 00:00:58,737
+A quote can differ.
+

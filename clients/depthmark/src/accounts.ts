@@ -223,7 +223,9 @@ export function readLevel(board: LevelBoard, indexId: number, now: bigint | numb
   const level = board.slots[slotOf(indexId)];
   if (level.indexId !== indexId || level.seq === 0n) return { refused: "UnknownIndex" };
   if (level.flags & FLAG_HALTED) return { refused: "Halted", level };
-  if (BigInt(now) - level.publishTime > BigInt(maxAgeS)) return { refused: "Stale", level };
+  // Browser clocks include milliseconds, whereas the program uses whole Unix seconds.
+  const seconds = typeof now === "bigint" ? now : BigInt(Math.floor(now));
+  if (seconds - level.publishTime > BigInt(maxAgeS)) return { refused: "Stale", level };
   if (level.confBps > maxConfBps) return { refused: "ConfidenceTooWide", level };
   return { level };
 }

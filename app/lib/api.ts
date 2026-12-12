@@ -2,6 +2,7 @@
 import type { Point } from "./chart.js";
 
 export const API = (process.env.NEXT_PUBLIC_API_URL ?? "").replace(/\/$/, "");
+export const DEMO = process.env.NEXT_PUBLIC_DEMO === "1";
 
 export interface LevelView {
   level: number;
@@ -29,6 +30,7 @@ export interface Summary {
   gap: number | null;
   change7d: number | null;
   sellableShare: number | null;
+  impactBps: number | null;
   activeShare: number | null;
   constituents: number | null;
 }
@@ -111,10 +113,11 @@ export interface Preview {
 }
 
 /** `null` when the API has no answer (not found, down, not configured): pages show an empty state. */
-export async function get<T>(path: string, revalidate = 5): Promise<T | null> {
+export async function get<T>(path: string): Promise<T | null> {
   if (!API) return null;
   try {
-    const response = await fetch(`${API}/api${path}`, { next: { revalidate } } as RequestInit);
+    // Only the Worker caches these results. Next's data cache persists to disk.
+    const response = await fetch(`${API}/api${path}`, { cache: "no-store" });
     return response.ok ? ((await response.json()) as T) : null;
   } catch {
     return null;
@@ -123,8 +126,26 @@ export async function get<T>(path: string, revalidate = 5): Promise<T | null> {
 
 export const indices = async () => (await get<{ indices: Summary[] }>("/indices"))?.indices ?? [];
 export const index = async (id: number) => (await get<{ index: IndexView }>(`/index/${id}`))?.index ?? null;
-export const note = (id: number) => get<Note>(`/note/${id}`, 300);
-export const token = (mint: string) => get<{ token: TokenRow; impactBps: number; asOf: number }>(`/token/${mint}`, 60);
+export const note = (id: number) => get<Note>(`/note/${id}`);
+export interface TokenContext {
+  token: TokenRow;
+  impactBps: number;
+  asOf: number;
+  indexId: number;
+  indexName: string;
+}
+
+/** An index link must keep its own impact and pool filters, even when the
+ * same token is measured in multiple sectors. Direct links use the freshest. */
+export async function token(mint: string, fromIndex?: string): Promise<TokenContext | null> {
+  if (fromIndex === undefined) return get<TokenContext>(`/token/${encodeURIComponent(mint)}`);
+  if (!/^[1-9]\d{0,3}$/.test(fromIndex)) return null;
+  const view = await index(Number(fromIndex));
+  const row = view?.snapshot?.tokens.find((t) => t.mint === mint);
+  return view?.snapshot && row ? {
+    token: row, impactBps: view.snapshot.impactBps, asOf: view.snapshot.asOf, indexId: view.id, indexName: view.name,
+  } : null;
+}
 
 /** `ai-agents-3` is index 3. */
 export function idOf(slug: string): number | null {

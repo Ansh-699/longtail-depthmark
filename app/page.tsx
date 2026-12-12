@@ -1,35 +1,36 @@
 import { Attribution } from "./components/attribution";
+import { IndexChart } from "./components/index-chart";
 import { Leaderboard } from "./components/leaderboard";
-import { indices } from "./lib/api";
-import { level, pct, signedPct } from "./lib/format";
+import { index, indices } from "./lib/api";
+import { bps, pct, usd } from "./lib/format";
 
 export default async function Home() {
   const rows = await indices();
-  // The widest gaps between worth and sellable lead the page.
-  const featured = [...rows].filter((row) => row.status === "active" && row.sellableShare !== null).sort((a, b) => (a.sellableShare ?? 0) - (b.sellableShare ?? 0)).slice(0, 3);
+  const lead = rows.filter((row) => row.status === "active" && row.sellableShare !== null)
+    .sort((a, b) => (a.sellableShare ?? 0) - (b.sellableShare ?? 0))[0];
+  const featured = lead && await index(lead.id);
+  const selection = featured?.snapshot?.selection;
+  const impact = bps(featured?.snapshot?.impactBps ?? 200);
   return (
     <>
-      <h1>What a sector is worth, and what could actually be sold</h1>
-      <p className="lede">
-        Each index weights its tokens by sellable value: the dollars a holder would receive selling into seasoned on-chain liquidity before the price falls 2%. The cap-weighted twin is alongside. The gap is the point.
-      </p>
-      {featured.length > 0 && (
-        <section className="cards">
-          {featured.map((row) => (
-            <article key={row.id} className="card">
-              <h2>
-                <a href={`/i/${row.slug}`}>{row.name}</a>
-              </h2>
-              <p className="big">{pct(row.sellableShare)}</p>
-              <p className="muted">of its market cap is sellable at 2% impact</p>
-              <p>
-                {level(row.level)} <span className="muted">{signedPct(row.gap)} against cap-weighted</span>
-              </p>
-              <Attribution />
-            </article>
-          ))}
+      <h1>What a sector is worth</h1>
+      <p className="lede">Compare the market cap of Solana tokens with the cash their liquidity pools could pay out.</p>
+      {lead && selection && (
+        <section className="feature">
+          <div className="summary">
+            <h2><a href={`/i/${lead.slug}`}>{lead.name}<span aria-hidden="true">↗</span></a></h2>
+            <p>Sellable at {impact} price impact</p>
+            <strong className="big">{usd(selection.sellableUsd)}</strong>
+            <p className="explain">A seller could access {pct(selection.sellableShare)} of the sector’s value before spot prices fall {impact}.</p>
+            <dl className="metrics">
+              <div><dt>Market cap</dt><dd>{usd(selection.marketCapUsd)}</dd></div>
+              <div><dt>Constituents</dt><dd>{selection.constituents.length}</dd></div>
+            </dl>
+          </div>
+          <IndexChart points={featured.history} />
         </section>
       )}
+      <h2>Sector indices</h2>
       <Leaderboard rows={rows} />
       {rows.length > 0 && <Attribution />}
     </>

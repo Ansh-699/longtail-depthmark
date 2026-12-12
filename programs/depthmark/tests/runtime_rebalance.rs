@@ -503,6 +503,79 @@ fn wipe(world: &mut World, address: Address) {
 }
 
 #[test]
+fn retained_payer_only_replaces_provably_missing_pages() {
+    let mut world = World::local();
+    let reporter = world.reporter_key();
+    let outsider = world.env.funded(Keypair::new());
+    let old = [87; 8];
+    for (kind, previous, new, target) in [
+        (
+            page_kind::TOKEN_BOARD,
+            board_at(0, &old),
+            board_nonce(0),
+            board(0),
+        ),
+        (
+            page_kind::LEVEL_BOARD,
+            levels_at(0, &old),
+            levels_nonce(0),
+            levels(0),
+        ),
+    ] {
+        world
+            .init_page_with(&reporter, kind, 0, old, previous)
+            .unwrap();
+        assert_err(
+            world.make_page(&reporter, kind, 0, new, target, Some(previous)),
+            KitError::AlreadyInitialized,
+        );
+        wipe(&mut world, previous);
+        assert_err(
+            world.make_page(&reporter, kind, 0, new, target, Some(board(4))),
+            KitError::AlreadyInitialized,
+        );
+        assert_err(
+            world.make_page(&reporter, kind, 0, old, previous, Some(previous)),
+            KitError::AlreadyInitialized,
+        );
+        assert_err(
+            world.make_page(&outsider, kind, 0, new, target, Some(previous)),
+            Error::Unauthorized,
+        );
+        world
+            .make_page(&reporter, kind, 0, new, target, Some(previous))
+            .unwrap();
+        // A second reporter racing the first cannot displace its result.
+        let other = [88; 8];
+        let stale = if kind == page_kind::TOKEN_BOARD {
+            board_at(0, &other)
+        } else {
+            levels_at(0, &other)
+        };
+        assert_err(
+            world.make_page(&reporter, kind, 0, other, stale, Some(previous)),
+            KitError::AlreadyInitialized,
+        );
+    }
+    assert_eq!(world.payer().boards[0], board_nonce(0));
+    assert_eq!(world.payer().levels[0], levels_nonce(0));
+    world.init_state(1).unwrap();
+    world.set_token(0, 0, mint(1)).unwrap();
+    wipe(&mut world, state(1));
+    assert_err(
+        world.make_page(
+            &reporter,
+            page_kind::INDEX_STATE,
+            1,
+            old,
+            state_at(1, &old),
+            Some(state(1)),
+        ),
+        KitError::AlreadyInitialized,
+    );
+}
+
+#[test]
 fn after_a_reset_an_index_resumes_at_the_level_it_had() {
     let (mut world, id) = moved();
     world.update_level(id, &[0]).unwrap();

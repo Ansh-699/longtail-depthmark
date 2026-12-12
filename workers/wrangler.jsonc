@@ -18,5 +18,6 @@
     "PRIVY_VERIFICATION_KEY": ""
   },
   "observability": { "enabled": true }
-  // Secrets, set with `wrangler secret put`: RELAYER_KEYPAIR_JSON, SERVICE_TOKEN
+  // Secrets via wrangler secret put include RELAYER_KEYPAIR_JSON, SERVICE_TOKEN
+  // and optionally ANTHROPIC_API_KEY for Claude instead of Workers AI.
 }

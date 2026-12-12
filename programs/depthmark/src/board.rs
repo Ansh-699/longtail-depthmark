@@ -139,10 +139,10 @@ fn board_seeds<'a>(payer: &'a Payer, page: &'a u8) -> Result<[&'a [u8]; 3], Prog
 ///
 /// The account is made at `[seed, index, nonce]`, and the nonce, which the
 /// reporter picks at random, goes into its parent in the same transaction:
-/// the payer for a page, the index's level slot for a state. A parent that
-/// already holds one refuses another (`AlreadyInitialized`), so there is
-/// one page of each number and one state an index. An address someone
-/// funded is refused (`AddressTaken`): send again with a fresh nonce.
+/// the payer for a page, the index's level slot for a state. A reporter
+/// rebuilding after a reset may append the old board PDA (readonly). Only
+/// a missing page allows replacing its nonce. A state cannot be replaced
+/// separately, as its token slots may still hold references to it.
 pub fn init_page(
     program_id: &Address,
     accounts: &[AccountView],
@@ -193,7 +193,20 @@ pub fn init_page(
         _ => return Err(Error::BadParams.into()),
     };
     if *parent != [0; 8] {
-        return Err(KitError::AlreadyInitialized.into());
+        let Some(old) = rest.first() else {
+            return Err(KitError::AlreadyInitialized.into());
+        };
+        // Recompute from the parent we just locked. A stale RPC read, an
+        // arbitrary empty account or a live page cannot authorize a reset.
+        if kind == page_kind::INDEX_STATE
+            || *parent == nonce
+            || !old.owned_by(&pinocchio_system::ID)
+            || old.data_len() != 0
+            || *old.address()
+                != Address::find_program_address(&[seed, index_seed, parent], program_id).0
+        {
+            return Err(KitError::AlreadyInitialized.into());
+        }
     }
     let (address, bump) = Address::find_program_address(&[seed, index_seed, &nonce], program_id);
     if *target.address() != address {

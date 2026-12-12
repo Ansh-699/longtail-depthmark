@@ -71,11 +71,16 @@ pub fn backtest(
         .collect()
 }
 
-/// The change over the last `days` points, as a fraction.
-pub fn change(points: &[Point], days: usize) -> Option<f64> {
+/// Compare the same UTC days for both columns. A missing candle
+/// must never silently turn a weekly return into an eight-day one.
+pub fn change(points: &[Point], days: u64) -> Option<(f64, f64)> {
     let last = points.last()?;
-    let then = points.get(points.len().checked_sub(days + 1)?)?;
-    (then.level > 0.0).then(|| last.level / then.level - 1.0)
+    let start = last.time.checked_sub(days.checked_mul(86_400)?)?;
+    let then = points.iter().find(|p| p.time == start)?;
+    let sell = last.level / then.level - 1.0;
+    let cap = last.cap_level / then.cap_level - 1.0;
+    (then.level > 0.0 && then.cap_level > 0.0 && sell.is_finite() && cap.is_finite())
+        .then_some((sell, cap))
 }
 
 #[cfg(test)]
@@ -96,8 +101,8 @@ mod tests {
             ("b".to_string(), 2_500, 7_500),
         ];
         let closes = closes(&[
-            ("a", &[(1, 2.0), (2, 2.2), (3, 1.0)]),
-            ("b", &[(3, 10.0), (1, 10.0), (2, 10.0)]),
+            ("a", &[(1, 2.0), (86_401, 2.2), (172_801, 1.0)]),
+            ("b", &[(172_801, 10.0), (1, 10.0), (86_401, 10.0)]),
         ]);
         let points = backtest(&weights, &closes);
         assert_eq!(points.len(), 3);
@@ -115,9 +120,28 @@ mod tests {
         // a halves.
         assert!((points[2].level - 625.0).abs() < 1e-9);
         assert!((points[2].cap_level - 875.0).abs() < 1e-9);
-        assert!((change(&points, 1).unwrap() - (625.0 / 1_075.0 - 1.0)).abs() < 1e-12);
-        assert!((change(&points, 2).unwrap() + 0.375).abs() < 1e-12);
+        assert!((change(&points, 1).unwrap().0 - (625.0 / 1_075.0 - 1.0)).abs() < 1e-12);
+        assert!((change(&points, 2).unwrap().0 + 0.375).abs() < 1e-12);
         assert_eq!(change(&points, 3), None);
+    }
+
+    #[test]
+    fn the_calendar_week_needs_its_own_starting_close() {
+        let mut points: Vec<_> = (0..=8)
+            .map(|day| Point {
+                time: day * 86_400,
+                level: 100.0 + day as f64,
+                cap_level: 100.0 - day as f64,
+            })
+            .collect();
+        let start = points.remove(1);
+        assert_eq!(change(&points, 7), None);
+        points[0] = start;
+        points.remove(3); // a missing day inside the window is harmless
+        assert_eq!(
+            change(&points, 7),
+            Some((108.0 / 101.0 - 1.0, 92.0 / 99.0 - 1.0))
+        );
     }
 
     #[test]

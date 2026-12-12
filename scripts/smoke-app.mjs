@@ -3,9 +3,9 @@
 // Exit code 1 if any check fails.
 //
 //   cargo run -p depthmarkd -- demo &                       # sample data on 127.0.0.1:8788/api
-//   NEXT_PUBLIC_API_URL=http://127.0.0.1:8788 pnpm build:app
+//   NEXT_PUBLIC_DEMO=1 NEXT_PUBLIC_API_URL=http://127.0.0.1:8788 pnpm build:app
 //   pnpm start:app -p 3100 &
-//   node scripts/smoke-app.mjs --app http://127.0.0.1:3100 --api http://127.0.0.1:8788
+//   node scripts/smoke-app.mjs --demo --app http://127.0.0.1:3100 --api http://127.0.0.1:8788
 //
 // Every page that shows data must carry "Data by CoinGecko API" (linked to
 // https://www.coingecko.com/en/api) and "On-chain data provided by
@@ -36,7 +36,7 @@ const routes = [
   ["/", ["What a sector is worth", first.name]],
   [`/i/${first.slug}`, [first.name, "Constituents", "Sellable-weighted"]],
   [`/token/${mint}`, ["exit ratio"]],
-  ["/create", ["Publish an index"]],
+  ["/create", [process.argv.includes("--demo") ? "Preview an index" : "Publish an index"]],
   ["/methodology", ["Sellable value"]],
   [`/embed/${first.id}`, [first.name, "<svg"]],
 ];
@@ -51,6 +51,16 @@ for (const [path, expected] of routes) {
 }
 const missing = await fetch(`${app}/embed/999999`);
 check("an unknown embed is 404", missing.status === 404, String(missing.status));
+if (process.argv.includes("--demo")) {
+  const rule = JSON.parse(view.rule);
+  rule.select.top = 5;
+  const response = await fetch(`${app}/api/preview`, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ rule }),
+  });
+  const preview = await response.json();
+  check("same-origin fixture preview selects five constituents", response.ok && preview.snapshot.selection.constituents.length === 5);
+  check("preview has a 30-day backtest", preview.history.length === 30);
+}
 
 console.log(failed ? `\n${failed} checks failed` : "\nall checks passed");
 process.exit(failed ? 1 : 0);

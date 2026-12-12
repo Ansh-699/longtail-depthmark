@@ -5,9 +5,7 @@ on:
   push:
   pull_request:
 
-# This workflow has never run: the repository has no remote. It also needs
-# rollup-kit checked out next to this repository (the crates depend on it by
-# path until that becomes a pinned git revision).
+# Use a repository-specific read-only key to fetch the pinned private dependency.
 jobs:
   rust:
     runs-on: ubuntu-24.04
@@ -20,6 +18,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: ${{ github.repository_owner }}/rollup-kit
+          ssh-key: ${{ secrets.ROLLUP_KIT_SSH_KEY }}
+          persist-credentials: false
+          ref: 4c217c6103290fd692b6999d3050cae23ed1667e
           path: rollup-kit
       - uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
@@ -77,6 +78,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: ${{ github.repository_owner }}/rollup-kit
+          ssh-key: ${{ secrets.ROLLUP_KIT_SSH_KEY }}
+          persist-credentials: false
+          ref: 4c217c6103290fd692b6999d3050cae23ed1667e
           path: rollup-kit
       - uses: pnpm/action-setup@v4
         with:
@@ -91,11 +95,25 @@ jobs:
         working-directory: depthmark
       - run: pnpm typecheck && pnpm test
         working-directory: depthmark
-      # No API URL: the pages build with their empty states. The bundle must
-      # carry no secret's name and nothing shaped like a key.
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      - name: Build the sample API
+        working-directory: depthmark
+        run: cargo build -p depthmarkd --locked
       - name: Build the web app and check what it ships
         working-directory: depthmark
-        run: pnpm build:app && bash scripts/check-bundle.sh
+        env:
+          NEXT_PUBLIC_DEMO: "1"
+          NEXT_PUBLIC_API_URL: http://127.0.0.1:8788
+        run: |
+          pnpm build:app && bash scripts/check-bundle.sh
+          target/debug/depthmarkd demo &
+          api=$!
+          node_modules/.bin/next start -p 3100 -H 127.0.0.1 &
+          web=$!
+          trap 'kill "$api" "$web" || true' EXIT
+          curl --retry 15 --retry-connrefused --retry-delay 1 --fail -so /dev/null http://127.0.0.1:3100/
+          node scripts/smoke-app.mjs --demo
+          pnpm test:browser
       - name: The scripts as dry runs
         working-directory: depthmark
         run: pnpm build:client && node scripts/init.mjs && node scripts/devnet-e2e.mjs && node scripts/local-e2e.mjs

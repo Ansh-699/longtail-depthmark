@@ -112,16 +112,24 @@ export async function closeIndex(program: Address, p: { signer: Address; id: num
  * 8. Makes a token board page, a level board page, or the state of an index at `nonce` (`newNonce()`),
  * which the payer (a page) or the index's level slot (a state) keeps. A state takes its index's level page
  * too. An address someone funded is refused with `AddressTaken`: send again with another nonce
- * (`withFreshNonce`). Rollup.
+ * (`withFreshNonce`). For a missing board whose payer survived a reset,
+ * supply the payer's previous nonce to prove the old page is empty. Rollup.
  */
 export async function initPage(
   program: Address,
-  p: { reporter: Address; nonce: ReadonlyUint8Array } & ({ kind: "tokenBoard"; page: number } | { kind: "levelBoard"; page: number } | { kind: "indexState"; id: number; levels: ReadonlyUint8Array | null }),
+  p: { reporter: Address; nonce: ReadonlyUint8Array } & ({ kind: "tokenBoard" | "levelBoard"; page: number; previousNonce?: ReadonlyUint8Array } | { kind: "indexState"; id: number; levels: ReadonlyUint8Array | null }),
 ): Promise<Instruction> {
-  const [index, target] = p.kind === "tokenBoard" ? [p.page, await boardPda(program, p.page, p.nonce)] : p.kind === "levelBoard" ? [p.page, await levelsPda(program, p.page, p.nonce)] : [p.id, await statePda(program, p.id, p.nonce)];
+  const index = p.kind === "indexState" ? p.id : p.page;
+  const derive = p.kind === "tokenBoard" ? boardPda : p.kind === "levelBoard" ? levelsPda : statePda;
+  const target = await derive(program, index, p.nonce);
   const data = new Data(OPCODE.initPage).u8(PAGE_KIND[p.kind]).u32(index).raw(nonceOf(p.nonce));
   const accounts = [ws(p.reporter), r(await registryPda(program)), w(await payerPda(program)), w(target), r(SYSTEM_PROGRAM_ID), w(MAGIC_VAULT_ID), r(MAGIC_PROGRAM_ID)];
   if (p.kind === "indexState") accounts.push(w(await levelPagePda(program, p.id, p.levels)));
+  else if (p.previousNonce) {
+    const previous = await derive(program, index, p.previousNonce);
+    if (previous === target) throw new RangeError("a replacement page needs a fresh nonce");
+    accounts.push(r(previous));
+  }
   return instruction(program, data, accounts);
 }
 

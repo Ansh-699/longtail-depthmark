@@ -195,6 +195,21 @@ impl Program {
         ];
         if kind == page_kind::INDEX_STATE {
             accounts.push(w(self.level_page(payer, index)));
+        } else {
+            // Rebuilding a page whose parent survived a rollup wipe. The
+            // program checks the previous PDA is actually empty.
+            let previous = if kind == page_kind::TOKEN_BOARD {
+                payer.boards.get(index as usize)
+            } else {
+                payer.levels.get(index as usize)
+            };
+            if let Some(old) = previous.filter(|old| **old != [0; 8] && *old != nonce) {
+                accounts.push(r(if kind == page_kind::TOKEN_BOARD {
+                    self.board(index as u8, old)
+                } else {
+                    self.levels(index as u16, old)
+                }));
+            }
         }
         self.ix(data, accounts)
     }
