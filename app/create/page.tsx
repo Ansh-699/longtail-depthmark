@@ -187,17 +187,17 @@ function Composer() {
           ))}
         </fieldset>
         )}
-        <label>
+        <label htmlFor="top">
           Maximum tokens <output>{form.top}</output>
-          <input type="range" min={5} max={25} value={form.top} onChange={(event) => set("top", Number(event.target.value))} />
+          <input id="top" type="range" min={5} max={25} value={form.top} onChange={(event) => set("top", Number(event.target.value))} />
         </label>
-        <label>
+        <label htmlFor="capBps">
           Cap per token <output>{bps(form.capBps)}</output>
-          <input type="range" min={400} max={10_000} step={1} value={form.capBps} onChange={(event) => set("capBps", Number(event.target.value))} />
+          <input id="capBps" type="range" min={400} max={10_000} step={1} value={form.capBps} onChange={(event) => set("capBps", Number(event.target.value))} />
         </label>
-        <label>
+        <label htmlFor="impactBps">
           Price impact <output>{bps(form.impactBps)}</output>
-          <input type="range" min={50} max={500} step={1} value={form.impactBps} onChange={(event) => set("impactBps", Number(event.target.value))} />
+          <input id="impactBps" type="range" min={50} max={500} step={1} value={form.impactBps} onChange={(event) => set("impactBps", Number(event.target.value))} />
         </label>
         <label>
           Minimum sellable value ($)
@@ -265,7 +265,7 @@ function Composer() {
         ) : (
           <>
             <div className="headline">
-              <h2>{selection.constituents.length} tokens</h2>
+              <h2>{selection.constituents.length} {selection.constituents.length === 1 ? "token" : "tokens"}</h2>
               {selection.active && <button className="secondary" type="button" onClick={() => setBaseline(baseline ? null : preview)}>
                 {baseline ? "Clear comparison" : "Pin for comparison"}
               </button>}
