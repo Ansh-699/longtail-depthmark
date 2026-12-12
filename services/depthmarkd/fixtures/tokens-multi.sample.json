@@ -259,6 +259,118 @@
      ]
     }
    }
+  },
+  {
+   "id": "solana_gBxS1f6uyyGPuW5MzGBukidSb71jdsCb5fZaoSzULE5",
+   "type": "token",
+   "attributes": {
+    "address": "gBxS1f6uyyGPuW5MzGBukidSb71jdsCb5fZaoSzULE5",
+    "name": "Grid Power",
+    "symbol": "GPU",
+    "decimals": 6,
+    "coingecko_coin_id": "grid-power",
+    "price_usd": "4.27",
+    "fdv_usd": "190000000.0",
+    "market_cap_usd": "135000000.0",
+    "total_reserve_in_usd": "9000000",
+    "volume_usd": {
+     "h24": "520000"
+    }
+   },
+   "relationships": {
+    "top_pools": {
+     "data": [
+      {
+       "id": "solana_ATeP3ACRnkaiXg244pfdjZ3oBETBHu7oE8JsADGsbe9y",
+       "type": "pool"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "solana_k7FaK87WHGVXzkaoHb7CdVPgkKDQhZ29VLDeBVbDfYn",
+   "type": "token",
+   "attributes": {
+    "address": "k7FaK87WHGVXzkaoHb7CdVPgkKDQhZ29VLDeBVbDfYn",
+    "name": "Cloud Processing",
+    "symbol": "CPU",
+    "decimals": 6,
+    "coingecko_coin_id": "cloud-processing",
+    "price_usd": "0.136",
+    "fdv_usd": "70000000.0",
+    "market_cap_usd": "40000000.0",
+    "total_reserve_in_usd": "2400000",
+    "volume_usd": {
+     "h24": "170000"
+    }
+   },
+   "relationships": {
+    "top_pools": {
+     "data": [
+      {
+       "id": "solana_AjKZcN4U9wmd6325p1yJu48r9sHyz9s5TkyVPjTGaySo",
+       "type": "pool"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "solana_p2Yicb86aZig616Eav2VWG9vuXR5mEqhtzshZYBxzsV",
+   "type": "token",
+   "attributes": {
+    "address": "p2Yicb86aZig616Eav2VWG9vuXR5mEqhtzshZYBxzsV",
+    "name": "Archive Relay",
+    "symbol": "ARC",
+    "decimals": 6,
+    "coingecko_coin_id": "archive-relay",
+    "price_usd": "1.12",
+    "fdv_usd": "80000000.0",
+    "market_cap_usd": "45000000.0",
+    "total_reserve_in_usd": "3600000",
+    "volume_usd": {
+     "h24": "125000"
+    }
+   },
+   "relationships": {
+    "top_pools": {
+     "data": [
+      {
+       "id": "solana_AzzkBZvWX8xXeQ27ZDGz4ZDu8W8ngQcMhPe7dFdfaJjd",
+       "type": "pool"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "solana_swqrv48gsrwpBFbftEwnP2vB4jckpvfGJfXkwaniLCC",
+   "type": "token",
+   "attributes": {
+    "address": "swqrv48gsrwpBFbftEwnP2vB4jckpvfGJfXkwaniLCC",
+    "name": "Mesh Atlas",
+    "symbol": "MAP",
+    "decimals": 6,
+    "coingecko_coin_id": "mesh-atlas",
+    "price_usd": "0.526",
+    "fdv_usd": "125000000.0",
+    "market_cap_usd": "80000000.0",
+    "total_reserve_in_usd": "2000000",
+    "volume_usd": {
+     "h24": "140000"
+    }
+   },
+   "relationships": {
+    "top_pools": {
+     "data": [
+      {
+       "id": "solana_BGfvkmnYtL9SCm29JQafE4Jx78ybNfMdw2Jjrmp4Ze2T",
+       "type": "pool"
+      }
+     ]
+    }
+   }
   }
  ]
 }

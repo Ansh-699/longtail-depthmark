@@ -1,0 +1,39 @@
+{
+ "data": [
+  {
+   "id": "solana_BGfvkmnYtL9SCm29JQafE4Jx78ybNfMdw2Jjrmp4Ze2T",
+   "type": "pool",
+   "attributes": {
+    "address": "BGfvkmnYtL9SCm29JQafE4Jx78ybNfMdw2Jjrmp4Ze2T",
+    "name": "MAP / USD",
+    "base_token_price_usd": "0.526",
+    "quote_token_price_usd": "1.0",
+    "pool_created_at": "2026-09-10T12:00:00Z",
+    "reserve_in_usd": "2000000",
+    "volume_usd": {
+     "h24": "140000"
+    }
+   },
+   "relationships": {
+    "base_token": {
+     "data": {
+      "id": "solana_swqrv48gsrwpBFbftEwnP2vB4jckpvfGJfXkwaniLCC",
+      "type": "token"
+     }
+    },
+    "quote_token": {
+     "data": {
+      "id": "solana_EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+      "type": "token"
+     }
+    },
+    "dex": {
+     "data": {
+      "id": "pumpswap",
+      "type": "dex"
+     }
+    }
+   }
+  }
+ ]
+}

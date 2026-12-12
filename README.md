@@ -13,19 +13,27 @@ The narrated video shows an earlier interface with invented market data. The scr
 | | |
 | --- | --- |
 | ![The leaderboard](docs/screenshots/leaderboard.png) | ![An index page](docs/screenshots/index-page.png) |
-| The leaderboard. **Sample data**: the invented sector in `services/depthmarkd/fixtures`, served by `depthmarkd demo`. | An index page: the level, the two-line backtest with the gap shaded, what the sector is worth against what could be sold, and the constituents. **Sample data.** |
+| The leaderboard compares three invented sectors from `services/depthmarkd/fixtures` over the same 30 days. | An index page: the level, the two-line backtest with the gap shaded, what the sector is worth against what could be sold, and the constituents. **Sample data.** |
 | ![A token's exit ratio](docs/screenshots/token.png) | ![The embed](docs/screenshots/embed.png) |
 | A token's exit ratio and how each of its pools was valued. **Sample data.** | The embed: one HTML document, an inline SVG and the attribution, no script. **Sample data.** |
 
-[Mobile view](docs/screenshots/mobile.png) · [Rule editor](docs/screenshots/create.png) · [Compare weights](docs/screenshots/comparison.png) · [Venue outage](docs/screenshots/venues.png)
+[Mobile view](docs/screenshots/mobile.png) · [Rule editor](docs/screenshots/create.png) · [Compare weights](docs/screenshots/comparison.png) · [Compare sectors](docs/screenshots/sectors.png) · [Venue outage](docs/screenshots/venues.png)
 
-All eight screenshots use invented data from the local Rust demo, captured in Chrome with Playwright.
+All nine screenshots use invented data from the local Rust demo, captured in Chrome with Playwright.
 
 ## Try the demo
 
-After the dependency installs in [Setup](#setup), run `pnpm demo:api` and `pnpm demo:web` in separate terminals. Open [the leaderboard](http://127.0.0.1:3100), select the AI sector and compare its two lines. Use the 7D, 14D or 30D window and inspect a close with the pointer, touch or arrow keys. The demo uses fixtures, disables Privy and cannot sign transactions.
+After the dependency installs in [Setup](#setup), run `pnpm demo:api` and `pnpm demo:web` in separate terminals. Open [the leaderboard](http://127.0.0.1:3100). Search for a sector or sort by sellable share, gap against market cap, level, seven-day return, name or token count. Use the 7D, 14D or 30D window and inspect a close with the pointer, touch or arrow keys. The demo uses local fixtures, disables Privy and cannot sign transactions.
 
-1. Open **What if a trading venue goes offline?** and remove Raydium. The sample sector loses 53.01% of its measured liquidity. Select **Reset venues** to restore the original measurement.
+| Invented sector | Constituents | Sellable share at 2% impact |
+| --- | ---: | ---: |
+| [AI agents](http://127.0.0.1:3100/i/1) | 7 | 0.010% |
+| [Cloud compute](http://127.0.0.1:3100/i/2) | 6 | 0.016% |
+| [Data networks](http://127.0.0.1:3100/i/3) | 5 | 0.017% |
+
+The Rust service computes all three from the same selection rule, pool measurements and daily price history. Shared tokens use the same mint and prices across sectors. In **Create index**, pin AI agents, then change **Sample sector** to Cloud compute to compare the additions, removals and allocation changes while holding the other settings fixed.
+
+1. On the AI agents index, open **What if a trading venue goes offline?** and remove Raydium. The sample sector loses 53.01% of its measured liquidity. Select **Reset venues** to restore the original measurement.
 2. Select AAA in the constituents table. Uncheck its two pools separately and together to see how each contributes to its exit ratio.
 3. Select **Adjust this rule** on the index page or open the [rule editor](http://127.0.0.1:3100/create). Pin the seven-token preview and lower the maximum to five. FFF and III leave the sector and 17.91% of the sellable portfolio changes hands. Open **Rule JSON** to copy the rule or open it in another tab. Draft links contain only the rule, never the underlying prices.
 4. Select **Embed this chart** on the index page to copy the script-free embed code.

@@ -444,13 +444,52 @@ async fn preview(
     })))
 }
 
-/// The sample sector as index 1, what `depthmarkd demo` serves: the web
-/// app pointed at invented data, for building and looking at it without a
-/// cluster or a key. `as_of` is the samples' own time; the level is the
-/// backtest's last close, published `now`.
+/// Only the local demo uses the invented sectors. Keep the original AI
+/// index at 1 and support older fixture folders containing just that index.
 pub async fn load_demo(app: &App, rule: &Rule, as_of: u64, now: i64) -> anyhow::Result<()> {
-    let snapshot = snapshot::build(&app.source, rule, &[], as_of).await?;
-    let history = history_of(&app.source, &snapshot).await?;
+    let Source::Dir(dir) = &app.source else {
+        anyhow::bail!("The sample indices require a local fixture directory.");
+    };
+    for (id, name, category) in [
+        (1, "AI agents (sample data)", None),
+        (
+            2,
+            "Cloud compute (sample data)",
+            Some("sample-cloud-compute"),
+        ),
+        (
+            3,
+            "Data networks (sample data)",
+            Some("sample-data-networks"),
+        ),
+    ] {
+        let mut variant = rule.clone();
+        if let Some(category) = category {
+            if !dir
+                .join(format!("coins-markets.{category}.sample.json"))
+                .exists()
+            {
+                continue;
+            }
+            variant.universe.categories = vec![category.into()];
+        }
+        let view = sample_view(&app.source, &variant, id, name, as_of, now).await?;
+        app.indices.write().expect("index lock").insert(id, view);
+    }
+    Ok(())
+}
+
+/// Recompute every level and weight from the rule and the local pool histories.
+async fn sample_view(
+    source: &Source,
+    rule: &Rule,
+    id: u32,
+    name: &str,
+    as_of: u64,
+    now: i64,
+) -> anyhow::Result<IndexView> {
+    let snapshot = snapshot::build(source, rule, &[], as_of).await?;
+    let history = history_of(source, &snapshot).await?;
     let n = snapshot.selection.constituents.len() as u8;
     let level = history.last().map(|last| LevelView {
         level: last.level,
@@ -465,11 +504,10 @@ pub async fn load_demo(app: &App, rule: &Rule, as_of: u64, now: i64) -> anyhow::
         updated_at: now,
         seq: 1,
     });
-    let name = "AI agents (sample data)";
-    let view = IndexView {
-        id: 1,
+    Ok(IndexView {
+        id,
         name: name.into(),
-        slug: slug(name, 1),
+        slug: slug(name, id),
         status: "active",
         epoch: 1,
         creator: "SampLe1111111111111111111111111111111111111".into(),
@@ -479,9 +517,7 @@ pub async fn load_demo(app: &App, rule: &Rule, as_of: u64, now: i64) -> anyhow::
         level,
         snapshot: Some(snapshot),
         history,
-    };
-    app.indices.write().expect("index lock").insert(1, view);
-    Ok(())
+    })
 }
 
 /// The read API without its prefix: the service serves it under `/v1`,
@@ -959,7 +995,7 @@ mod tests {
         }
         // Reads stay open: they cost nothing.
         assert_eq!(get_(&app, "/v1/indices").await.0, StatusCode::OK);
-        // Only the sample sector can be previewed without a secret.
+        // Only sample sectors can be previewed without a secret.
         let open = App::new(fixtures(), Some(String::new()));
         assert_eq!(call(&open, post_(None)).await.0, StatusCode::OK);
         use feed_kit::{budget::Budget, client::Client, plan::Plan};
@@ -980,7 +1016,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_demo_serves_the_sample_sector_under_api() {
+    async fn the_demo_serves_three_sectors_under_api() {
         let app = App::new(fixtures(), None);
         load_demo(&app, &Rule::parse(RULE).unwrap(), NOW, 1_800_000_000)
             .await
@@ -1010,6 +1046,32 @@ mod tests {
         assert_eq!(history.len(), 30);
         assert_eq!(one["index"]["level"]["level"], history[29]["level"]);
         assert_eq!(one["index"]["level"]["publishTime"], 1_800_000_000);
+        let rows = list["indices"].as_array().unwrap();
+        assert_eq!(rows.len(), 3);
+        for (id, count) in [(1, 7), (2, 6), (3, 5)] {
+            let row = &rows[id - 1];
+            let (_, body) = call(&format!("/api/index/{id}")).await;
+            let view = &body["index"];
+            assert_eq!(row["id"], id);
+            assert_eq!(row["constituents"], count);
+            assert!(row["name"].as_str().unwrap().ends_with("(sample data)"));
+            assert_eq!(view["history"].as_array().unwrap().len(), 30);
+            assert_eq!(view["history"][29]["level"], row["level"]);
+            assert_eq!(
+                row["sellableShare"],
+                view["snapshot"]["selection"]["sellableShare"]
+            );
+            let original = Rule::parse(view["rule"].as_str().unwrap()).unwrap();
+            let rebuilt = snapshot::build(&app.source, &original, &[], NOW)
+                .await
+                .unwrap();
+            assert!(rebuilt.selection.active);
+            assert_eq!(rebuilt.selection.constituents.len(), count);
+            if id > 1 {
+                assert_ne!(row["level"], rows[id - 2]["level"]);
+                assert_ne!(row["sellableShare"], rows[id - 2]["sellableShare"]);
+            }
+        }
         // Under /api only: the service's /v1 is not the demo's.
         assert_eq!(call("/v1/indices").await.0, StatusCode::NOT_FOUND);
     }

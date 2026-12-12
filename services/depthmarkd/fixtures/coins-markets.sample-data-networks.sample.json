@@ -1,0 +1,52 @@
+[
+ {
+  "id": "cortex-coin",
+  "symbol": "ccc",
+  "name": "Cortex Coin",
+  "current_price": 0.0421,
+  "market_cap": 120000000.0,
+  "fully_diluted_valuation": 400000000.0,
+  "total_volume": 1000000.0,
+  "last_updated": "2026-12-09T11:59:00Z"
+ },
+ {
+  "id": "mesh-atlas",
+  "symbol": "map",
+  "name": "Mesh Atlas",
+  "current_price": 0.526,
+  "market_cap": 80000000.0,
+  "fully_diluted_valuation": 125000000.0,
+  "total_volume": 1000000.0,
+  "last_updated": "2026-12-09T11:59:00Z"
+ },
+ {
+  "id": "archive-relay",
+  "symbol": "arc",
+  "name": "Archive Relay",
+  "current_price": 1.12,
+  "market_cap": 45000000.0,
+  "fully_diluted_valuation": 80000000.0,
+  "total_volume": 1000000.0,
+  "last_updated": "2026-12-09T11:59:00Z"
+ },
+ {
+  "id": "iris",
+  "symbol": "iii",
+  "name": "Iris",
+  "current_price": 0.0052,
+  "market_cap": 5000000.0,
+  "fully_diluted_valuation": 12000000.0,
+  "total_volume": 1000000.0,
+  "last_updated": "2026-12-09T11:59:00Z"
+ },
+ {
+  "id": "fathom",
+  "symbol": "fff",
+  "name": "Fathom",
+  "current_price": 0.0003,
+  "market_cap": null,
+  "fully_diluted_valuation": 30000000.0,
+  "total_volume": 1000000.0,
+  "last_updated": "2026-12-09T11:59:00Z"
+ }
+]

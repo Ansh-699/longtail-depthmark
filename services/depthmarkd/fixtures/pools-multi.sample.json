@@ -406,6 +406,154 @@
      }
     }
    }
+  },
+  {
+   "id": "solana_ATeP3ACRnkaiXg244pfdjZ3oBETBHu7oE8JsADGsbe9y",
+   "type": "pool",
+   "attributes": {
+    "address": "ATeP3ACRnkaiXg244pfdjZ3oBETBHu7oE8JsADGsbe9y",
+    "name": "GPU / USD",
+    "base_token_price_usd": "4.27",
+    "quote_token_price_usd": "1.0",
+    "pool_created_at": "2026-07-12T12:00:00Z",
+    "reserve_in_usd": "9000000",
+    "base_token_liquidity_usd": "4500000",
+    "quote_token_liquidity_usd": "4500000",
+    "volume_usd": {
+     "h24": "520000"
+    }
+   },
+   "relationships": {
+    "base_token": {
+     "data": {
+      "id": "solana_gBxS1f6uyyGPuW5MzGBukidSb71jdsCb5fZaoSzULE5",
+      "type": "token"
+     }
+    },
+    "quote_token": {
+     "data": {
+      "id": "solana_EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+      "type": "token"
+     }
+    },
+    "dex": {
+     "data": {
+      "id": "raydium",
+      "type": "dex"
+     }
+    }
+   }
+  },
+  {
+   "id": "solana_AjKZcN4U9wmd6325p1yJu48r9sHyz9s5TkyVPjTGaySo",
+   "type": "pool",
+   "attributes": {
+    "address": "AjKZcN4U9wmd6325p1yJu48r9sHyz9s5TkyVPjTGaySo",
+    "name": "CPU / SOL",
+    "base_token_price_usd": "0.136",
+    "quote_token_price_usd": "61.64",
+    "pool_created_at": "2026-08-31T12:00:00Z",
+    "reserve_in_usd": "2400000",
+    "base_token_liquidity_usd": "1200000",
+    "quote_token_liquidity_usd": "1200000",
+    "volume_usd": {
+     "h24": "170000"
+    }
+   },
+   "relationships": {
+    "base_token": {
+     "data": {
+      "id": "solana_k7FaK87WHGVXzkaoHb7CdVPgkKDQhZ29VLDeBVbDfYn",
+      "type": "token"
+     }
+    },
+    "quote_token": {
+     "data": {
+      "id": "solana_So11111111111111111111111111111111111111112",
+      "type": "token"
+     }
+    },
+    "dex": {
+     "data": {
+      "id": "pumpswap",
+      "type": "dex"
+     }
+    }
+   }
+  },
+  {
+   "id": "solana_AzzkBZvWX8xXeQ27ZDGz4ZDu8W8ngQcMhPe7dFdfaJjd",
+   "type": "pool",
+   "attributes": {
+    "address": "AzzkBZvWX8xXeQ27ZDGz4ZDu8W8ngQcMhPe7dFdfaJjd",
+    "name": "ARC / USD",
+    "base_token_price_usd": "1.12",
+    "quote_token_price_usd": "1.0",
+    "pool_created_at": "2026-08-01T12:00:00Z",
+    "reserve_in_usd": "3600000",
+    "base_token_liquidity_usd": "1800000",
+    "quote_token_liquidity_usd": "1800000",
+    "volume_usd": {
+     "h24": "125000"
+    }
+   },
+   "relationships": {
+    "base_token": {
+     "data": {
+      "id": "solana_p2Yicb86aZig616Eav2VWG9vuXR5mEqhtzshZYBxzsV",
+      "type": "token"
+     }
+    },
+    "quote_token": {
+     "data": {
+      "id": "solana_EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+      "type": "token"
+     }
+    },
+    "dex": {
+     "data": {
+      "id": "raydium",
+      "type": "dex"
+     }
+    }
+   }
+  },
+  {
+   "id": "solana_BGfvkmnYtL9SCm29JQafE4Jx78ybNfMdw2Jjrmp4Ze2T",
+   "type": "pool",
+   "attributes": {
+    "address": "BGfvkmnYtL9SCm29JQafE4Jx78ybNfMdw2Jjrmp4Ze2T",
+    "name": "MAP / USD",
+    "base_token_price_usd": "0.526",
+    "quote_token_price_usd": "1.0",
+    "pool_created_at": "2026-09-10T12:00:00Z",
+    "reserve_in_usd": "2000000",
+    "base_token_liquidity_usd": "1000000",
+    "quote_token_liquidity_usd": "1000000",
+    "volume_usd": {
+     "h24": "140000"
+    }
+   },
+   "relationships": {
+    "base_token": {
+     "data": {
+      "id": "solana_swqrv48gsrwpBFbftEwnP2vB4jckpvfGJfXkwaniLCC",
+      "type": "token"
+     }
+    },
+    "quote_token": {
+     "data": {
+      "id": "solana_EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+      "type": "token"
+     }
+    },
+    "dex": {
+     "data": {
+      "id": "pumpswap",
+      "type": "dex"
+     }
+    }
+   }
   }
  ]
 }

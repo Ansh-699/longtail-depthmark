@@ -158,7 +158,7 @@ main:has(.attribution) ~ footer .attribution { display:none }
   .sector-sort button,.sector-sort select { height:44px }
   .sector-sort button { min-width:74px; padding:6px 8px }
   .sector-sort button span { font-size:18px }
-  .sectors .search { width:100%; margin-bottom:10px }
+  .sectors .search { width:100%; margin-bottom:10px; font-size:16px }
   .sectors .table-scroll { overflow:visible; border:none }
   .sectors table,.sectors tbody { display:block; white-space:normal }
   .sectors thead { display:none }

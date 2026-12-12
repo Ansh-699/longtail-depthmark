@@ -2,8 +2,8 @@
 """Writes the *.sample.json files next to it.
 
 These are NOT recordings. CoinGecko's onchain endpoints need a key and none
-was available when this was written, so the files are a made-up sector in
-the documented response shapes: nine Solana tokens whose pools were chosen
+was available when this was written, so the files use invented sectors in
+the documented response shapes. The original nine Solana tokens were chosen
 to exercise every branch of the depth method (see README.md here). Trade
 tapes come from a simulated pool. Rerun after changing a scenario:
 
@@ -78,8 +78,26 @@ TOKENS = [
     ("III", "Iris", 5e6, 12e6, 0.0052, [
         ("raydium", USDT, 520_000, 200 * 24, 25_000, None, 0),
     ]),
+    ("GPU", "Grid Power", 135e6, 190e6, 4.27, [
+        ("raydium", USDC, 4_500_000, 150 * 24, 520_000, None, 0),
+    ]),
+    ("CPU", "Cloud Processing", 40e6, 70e6, 0.136, [
+        ("pumpswap", WSOL, 1_200_000, 100 * 24, 170_000, None, 0),
+    ]),
+    ("ARC", "Archive Relay", 45e6, 80e6, 1.12, [
+        ("raydium", USDC, 1_800_000, 130 * 24, 125_000, None, 0),
+    ]),
+    ("MAP", "Mesh Atlas", 80e6, 125e6, 0.526, [
+        ("pumpswap", USDC, 1_000_000, 90 * 24, 140_000, None, 0),
+    ]),
 ]
 
+# Overlapping invented sectors share a token's mint, prices and pool history.
+SECTORS = {
+    "artificial-intelligence": "aaa bbb ccc ddd eee fff ggg hhh iii jjj",
+    "sample-cloud-compute": "aaa ccc eee hhh gpu cpu",
+    "sample-data-networks": "ccc fff iii arc map",
+}
 
 FEE = 0.0025
 
@@ -188,7 +206,8 @@ def main():
     markets.append({"id": "jolt", "symbol": "jjj", "name": "Jolt", "current_price": 2.0, "market_cap": 700e6, "fully_diluted_valuation": 700e6})
     coins.append({"id": "jolt", "symbol": "jjj", "name": "Jolt", "platforms": {"ethereum": "0x00000000000000000000000000000000000000aa"}})
     markets.sort(key=lambda row: -(row["market_cap"] or 0))
-    write("coins-markets.artificial-intelligence.sample.json", markets)
+    for category, members in SECTORS.items():
+        write(f"coins-markets.{category}.sample.json", [row for row in markets if row["symbol"] in members.split()])
     write("coins-list.sample.json", coins)
     write("tokens-multi.sample.json", {"data": tokens})
     write("pools-multi.sample.json", {"data": pools})

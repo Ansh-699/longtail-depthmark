@@ -1,0 +1,62 @@
+[
+ {
+  "id": "alpha-agents",
+  "symbol": "aaa",
+  "name": "Alpha Agents",
+  "current_price": 0.82,
+  "market_cap": 400000000.0,
+  "fully_diluted_valuation": 900000000.0,
+  "total_volume": 1000000.0,
+  "last_updated": "2026-12-09T11:59:00Z"
+ },
+ {
+  "id": "grid-power",
+  "symbol": "gpu",
+  "name": "Grid Power",
+  "current_price": 4.27,
+  "market_cap": 135000000.0,
+  "fully_diluted_valuation": 190000000.0,
+  "total_volume": 1000000.0,
+  "last_updated": "2026-12-09T11:59:00Z"
+ },
+ {
+  "id": "cortex-coin",
+  "symbol": "ccc",
+  "name": "Cortex Coin",
+  "current_price": 0.0421,
+  "market_cap": 120000000.0,
+  "fully_diluted_valuation": 400000000.0,
+  "total_volume": 1000000.0,
+  "last_updated": "2026-12-09T11:59:00Z"
+ },
+ {
+  "id": "echo-engine",
+  "symbol": "eee",
+  "name": "Echo Engine",
+  "current_price": 1.47,
+  "market_cap": 60000000.0,
+  "fully_diluted_valuation": 61000000.0,
+  "total_volume": 1000000.0,
+  "last_updated": "2026-12-09T11:59:00Z"
+ },
+ {
+  "id": "cloud-processing",
+  "symbol": "cpu",
+  "name": "Cloud Processing",
+  "current_price": 0.136,
+  "market_cap": 40000000.0,
+  "fully_diluted_valuation": 70000000.0,
+  "total_volume": 1000000.0,
+  "last_updated": "2026-12-09T11:59:00Z"
+ },
+ {
+  "id": "hive-hand",
+  "symbol": "hhh",
+  "name": "Hive Hand",
+  "current_price": 0.064,
+  "market_cap": 9000000.0,
+  "fully_diluted_valuation": 9000000.0,
+  "total_volume": 1000000.0,
+  "last_updated": "2026-12-09T11:59:00Z"
+ }
+]

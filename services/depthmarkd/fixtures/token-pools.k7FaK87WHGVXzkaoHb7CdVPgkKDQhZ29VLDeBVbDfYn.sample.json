@@ -1,0 +1,39 @@
+{
+ "data": [
+  {
+   "id": "solana_AjKZcN4U9wmd6325p1yJu48r9sHyz9s5TkyVPjTGaySo",
+   "type": "pool",
+   "attributes": {
+    "address": "AjKZcN4U9wmd6325p1yJu48r9sHyz9s5TkyVPjTGaySo",
+    "name": "CPU / SOL",
+    "base_token_price_usd": "0.136",
+    "quote_token_price_usd": "61.64",
+    "pool_created_at": "2026-08-31T12:00:00Z",
+    "reserve_in_usd": "2400000",
+    "volume_usd": {
+     "h24": "170000"
+    }
+   },
+   "relationships": {
+    "base_token": {
+     "data": {
+      "id": "solana_k7FaK87WHGVXzkaoHb7CdVPgkKDQhZ29VLDeBVbDfYn",
+      "type": "token"
+     }
+    },
+    "quote_token": {
+     "data": {
+      "id": "solana_So11111111111111111111111111111111111111112",
+      "type": "token"
+     }
+    },
+    "dex": {
+     "data": {
+      "id": "pumpswap",
+      "type": "dex"
+     }
+    }
+   }
+  }
+ ]
+}

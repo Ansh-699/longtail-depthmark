@@ -72,6 +72,38 @@
   }
  },
  {
+  "id": "grid-power",
+  "symbol": "gpu",
+  "name": "Grid Power",
+  "platforms": {
+   "solana": "gBxS1f6uyyGPuW5MzGBukidSb71jdsCb5fZaoSzULE5"
+  }
+ },
+ {
+  "id": "cloud-processing",
+  "symbol": "cpu",
+  "name": "Cloud Processing",
+  "platforms": {
+   "solana": "k7FaK87WHGVXzkaoHb7CdVPgkKDQhZ29VLDeBVbDfYn"
+  }
+ },
+ {
+  "id": "archive-relay",
+  "symbol": "arc",
+  "name": "Archive Relay",
+  "platforms": {
+   "solana": "p2Yicb86aZig616Eav2VWG9vuXR5mEqhtzshZYBxzsV"
+  }
+ },
+ {
+  "id": "mesh-atlas",
+  "symbol": "map",
+  "name": "Mesh Atlas",
+  "platforms": {
+   "solana": "swqrv48gsrwpBFbftEwnP2vB4jckpvfGJfXkwaniLCC"
+  }
+ },
+ {
   "id": "jolt",
   "symbol": "jjj",
   "name": "Jolt",

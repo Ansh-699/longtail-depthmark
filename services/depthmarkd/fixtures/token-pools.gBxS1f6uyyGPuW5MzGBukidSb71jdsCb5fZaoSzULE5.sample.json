@@ -1,0 +1,39 @@
+{
+ "data": [
+  {
+   "id": "solana_ATeP3ACRnkaiXg244pfdjZ3oBETBHu7oE8JsADGsbe9y",
+   "type": "pool",
+   "attributes": {
+    "address": "ATeP3ACRnkaiXg244pfdjZ3oBETBHu7oE8JsADGsbe9y",
+    "name": "GPU / USD",
+    "base_token_price_usd": "4.27",
+    "quote_token_price_usd": "1.0",
+    "pool_created_at": "2026-07-12T12:00:00Z",
+    "reserve_in_usd": "9000000",
+    "volume_usd": {
+     "h24": "520000"
+    }
+   },
+   "relationships": {
+    "base_token": {
+     "data": {
+      "id": "solana_gBxS1f6uyyGPuW5MzGBukidSb71jdsCb5fZaoSzULE5",
+      "type": "token"
+     }
+    },
+    "quote_token": {
+     "data": {
+      "id": "solana_EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+      "type": "token"
+     }
+    },
+    "dex": {
+     "data": {
+      "id": "raydium",
+      "type": "dex"
+     }
+    }
+   }
+  }
+ ]
+}

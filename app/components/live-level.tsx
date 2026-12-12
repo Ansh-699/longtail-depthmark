@@ -103,7 +103,11 @@ export function LiveLevel({ id, initial }: { id: number; initial: LevelView | nu
       <strong>{printLevel(view.level)}</strong>
       <span className="muted"> cap-weighted {printLevel(view.capLevel)}</span>
       <span className="chip">gap {signedPct(view.level / view.capLevel - 1)}</span>
-      <span className="chip">±{(view.confBps / 100).toFixed(2)}%</span>
+      <span className="chip" title={process.env.NEXT_PUBLIC_DEMO === "1"
+        ? "Illustrative confidence for the sample data."
+        : "Confidence weighted by sellable value. Stale prices widen the range."}>
+        {process.env.NEXT_PUBLIC_DEMO === "1" ? "Sample confidence" : "Confidence"} ±{(view.confBps / 100).toFixed(2)}%
+      </span>
       {view.state !== "live" && <span className="badge warn">{view.state}</span>}
       {stale && <span className="badge warn">stale</span>}
       <span className="muted">

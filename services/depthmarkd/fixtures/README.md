@@ -1,8 +1,11 @@
 # Sample data
 
-Every `*.sample.json` here is written by `make_samples.py`. **None of it was recorded from an API**: the files hold a made-up sector in the response shapes the live API uses.
+`make_samples.py` generates the invented price, market, pool, trade and quote responses. `rule.sample.json` holds the starting selection rule. No market data here was recorded from an API.
 
-The sector is nine Solana tokens and one coin that is not on Solana, chosen so that one snapshot goes through every branch of the depth method. Every trade on a sample tape executes at the pool's average price with a 0.25% fee against the trader.
+The offline demo runs the rule over three overlapping categories. AI agents keeps the original nine Solana tokens and one non-Solana coin. Cloud compute uses AAA, CCC, EEE, HHH, GPU and CPU. Data networks uses CCC, FFF, III, ARC and MAP. The new tokens each have a constant-product pool with its own quote reserves and thirty daily closes. Tokens in multiple sectors share the exact same measurements. Category IDs beginning with `sample-` are local fixture names.
+
+
+The original AI sector exercises every branch of the depth method in one snapshot. Every trade on a sample tape executes at the pool's average price with a 0.25% fee against the trader.
 
 | Token | Pools | What it shows |
 | --- | --- | --- |

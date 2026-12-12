@@ -19,12 +19,40 @@ try {
   };
   await page.goto(site, { waitUntil: "networkidle" });
   const sectors = page.getByRole("region", {name:"Sector indices"});
-  const desktop = await sectors.locator("tbody tr").first().locator("td").allInnerTexts();
-  assert.equal(desktop.length, 6);
+  const desktop = await sectors.locator("tbody tr").evaluateAll(rows => rows.map(row => [...row.cells].map(cell => cell.innerText)));
+  assert.equal(desktop.length, 3);
+  assert(desktop.every(row => row.length === 6));
+  const sectorNames = () => sectors.locator("tbody a").allInnerTexts();
+  const names = ["AI agents (sample data)", "Cloud compute (sample data)", "Data networks (sample data)"];
+  assert.deepEqual((await sectorNames()).sort(), names);
   const sort = page.getByRole("button", { name: "Level", exact: true });
   await sort.click();
   assert.equal(await sort.evaluate((button) => button.parentElement.getAttribute("aria-sort")), "descending");
   await capture("leaderboard");
+  const descending = await sectorNames();
+  await sort.click();
+  assert.deepEqual(await sectorNames(), descending.reverse());
+  const find = page.getByRole("searchbox", { name: "Find a sector" });
+  await find.fill("clOuD");
+  assert.deepEqual(await sectorNames(), [names[1]]);
+  await find.fill("nowhere");
+  await sectors.getByRole("button", {name:"Clear search"}).click();
+  assert.equal((await sectorNames()).length, 3);
+  // Shared token CCC must keep the originating sector, including in the packaged demo.
+  for (const id of [2, 3]) {
+    await sectors.getByRole("link", {name:names[id - 1]}).click();
+    await page.getByRole("heading", {name:names[id - 1]}).waitFor();
+    await page.getByRole("region", {name:"Constituents"}).getByRole("link", {name:"CCC"}).click();
+    assert.equal(new URL(page.url()).searchParams.get("index"), String(id));
+    const back = page.locator(".back");
+    assert.equal(await back.getAttribute("href"), "/i/" + id);
+    assert((await back.innerText()).includes(names[id - 1]));
+    await back.click();
+    await page.getByRole("link", {name:"Adjust this rule"}).click();
+    await page.getByText((8-id) + " tokens", {exact:true}).waitFor();
+    assert.equal(await page.getByLabel("Sample sector").inputValue(), id===2?"sample-cloud-compute":"sample-data-networks");
+    await page.goto(site, {waitUntil:"networkidle"});
+  }
   await page.getByRole("button", {name:"7D", exact:true}).click();
   const plot = page.getByRole("slider", {name:"Inspect daily closes"});
   assert.equal(await plot.getAttribute("aria-valuemax"), "6");
@@ -37,6 +65,7 @@ try {
   await page.locator(".feature h2 a").click();
   await page.waitForLoadState("networkidle");
   await page.getByText("Sample closing level").waitFor();
+  await page.getByText("Sample confidence ±0.12%", {exact:true}).waitFor();
   await capture("index-page");
   await page.getByText("What if a trading venue goes offline?").click();
   const venues = page.locator(".venue-test");
@@ -83,6 +112,17 @@ try {
   await page.getByText("7 tokens").waitFor();
   await capture("create");
   await page.getByRole("button", {name:"Pin for comparison"}).click();
+  const sector = page.getByLabel("Sample sector");
+  await sector.selectOption("sample-cloud-compute");
+  await page.getByText("6 tokens").waitFor();
+  await page.getByText(/adds 2 and removes 3/).waitFor();
+  await page.locator(".comparison").getByText("Pinned · AI agents").waitFor();
+  await capture("sectors");
+  await sector.selectOption("sample-data-networks");
+  await page.getByText("5 tokens").waitFor();
+  await page.getByText(/adds 2 and removes 4/).waitFor();
+  await sector.selectOption("artificial-intelligence");
+  await page.getByText("7 tokens").waitFor();
   await page.getByRole("slider").first().press("Home");
   await page.getByText("5 tokens").waitFor();
   assert.equal(await page.locator("tbody tr").count(), 5);
@@ -111,13 +151,15 @@ try {
       const field = sectors.getByRole("combobox", {name:"Sort by"});
       assert.equal(await field.inputValue(), "sellableShare");
       assert.equal(await field.getByRole("option").count(), 6);
-      const row = sectors.locator("tbody tr").first();
+      const rows = sectors.locator("tbody tr");
       for (const width of [375, 320, 768]) {
         await page.setViewportSize({ width, height: 800 });
-        const labels = await row.innerText();
-        for (const value of [...desktop, "Level", "7D backtest", "Sellable share", "Gap vs cap", "tokens"]) {
-          assert(labels.includes(value), width + "px is missing " + value);
-        }
+        const labels = await rows.allInnerTexts();
+        desktop.forEach((row, i) => {
+          for (const value of [...row, "Level", "7D backtest", "Sellable share", "Gap vs cap", "tokens"]) {
+            assert(labels[i].includes(value), width + "px is missing " + value);
+          }
+        });
         assert(await sectors.evaluate((region) => {
           const {left, right} = region.getBoundingClientRect();
           return [...region.querySelectorAll("tbody td")].every(cell => {
@@ -126,9 +168,13 @@ try {
           });
         }), width + "px sector values must fit without scrolling");
       }
+      await field.selectOption("constituents");
+      assert.deepEqual(await sectorNames(), names);
       await field.selectOption("gap");
+      const byGap = await sectorNames();
       await sectors.getByRole("button", {name:/Sort ascending/}).press("Enter");
       await sectors.getByRole("button", {name:/Sort descending/}).waitFor();
+      assert.deepEqual(await sectorNames(), byGap.reverse());
       await page.setViewportSize({ width: 1336, height: 960 });
       assert.equal(await sectors.getByRole("columnheader", {name:/Gap vs cap/}).getAttribute("aria-sort"), "ascending");
       await page.setViewportSize({ width: 375, height: 800 });
@@ -136,7 +182,7 @@ try {
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), route + " overflows");
   }
   assert.deepEqual(errors, []);
-  console.log("Passed chart windows and keyboard input, sorting, token context, pool and venue scenarios, draft round-trip, rule editing, comparison, invalidation, embed and mobile widths.");
+  console.log("Passed chart windows and keyboard input, three-sector sorting, search, shared token context, pool and venue scenarios, draft round-trip, rule editing, comparison, invalidation, embed and mobile widths.");
 } finally {
   await browser.close();
 }

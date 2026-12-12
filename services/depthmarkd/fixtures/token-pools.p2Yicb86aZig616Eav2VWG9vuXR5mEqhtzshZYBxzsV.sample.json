@@ -1,0 +1,39 @@
+{
+ "data": [
+  {
+   "id": "solana_AzzkBZvWX8xXeQ27ZDGz4ZDu8W8ngQcMhPe7dFdfaJjd",
+   "type": "pool",
+   "attributes": {
+    "address": "AzzkBZvWX8xXeQ27ZDGz4ZDu8W8ngQcMhPe7dFdfaJjd",
+    "name": "ARC / USD",
+    "base_token_price_usd": "1.12",
+    "quote_token_price_usd": "1.0",
+    "pool_created_at": "2026-08-01T12:00:00Z",
+    "reserve_in_usd": "3600000",
+    "volume_usd": {
+     "h24": "125000"
+    }
+   },
+   "relationships": {
+    "base_token": {
+     "data": {
+      "id": "solana_p2Yicb86aZig616Eav2VWG9vuXR5mEqhtzshZYBxzsV",
+      "type": "token"
+     }
+    },
+    "quote_token": {
+     "data": {
+      "id": "solana_EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+      "type": "token"
+     }
+    },
+    "dex": {
+     "data": {
+      "id": "raydium",
+      "type": "dex"
+     }
+    }
+   }
+  }
+ ]
+}

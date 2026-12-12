@@ -14,6 +14,12 @@ import { canonical, DEFAULT_RULE, editableRule, minConstituents, problems, type 
 
 const CATEGORIES = ["artificial-intelligence", "ai-agents", "solana-meme-coins", "xstocks-ecosystem", "depin", "real-world-assets-rwa"];
 
+const SAMPLE_SECTORS = new Map([
+  ["artificial-intelligence", "AI agents"],
+  ["sample-cloud-compute", "Cloud compute"],
+  ["sample-data-networks", "Data networks"],
+]);
+
 const initial: RuleForm = { ...DEFAULT_RULE, categories: [CATEGORIES[0]] };
 
 function Composer() {
@@ -25,7 +31,7 @@ function Composer() {
     const text = new URLSearchParams(location.hash.slice(1)).get("rule");
     if (text === null) return;
     const draft = editableRule(text);
-    if (!draft || (DEMO && (draft.categories.join() !== CATEGORIES[0] || draft.include.length))) {
+    if (!draft || (DEMO && (!SAMPLE_SECTORS.has(draft.categories.join()) || draft.include.length))) {
       setRestoreError("This rule uses settings unavailable here. Showing the default rule.");
       return;
     }
@@ -141,6 +147,7 @@ function Composer() {
 
   const selection = !refused.length && preview?.canonicalRule === rule ? preview.snapshot.selection : null;
   const reference = baseline?.snapshot.selection;
+  const pinnedSector = DEMO && baseline ? SAMPLE_SECTORS.get(editableRule(baseline.canonicalRule)?.categories[0] ?? "") : null;
   const delta = reference && selection?.active ? compareWeights(reference.constituents, selection.constituents) : null;
   const nameTooLong = new TextEncoder().encode(name.trim()).length > 32;
   return (
@@ -158,7 +165,14 @@ function Composer() {
           {nameTooLong && <span className="error">Choose a name within 32 UTF-8 bytes.</span>}
         </label>
         )}
-        {DEMO ? <p className="sample">Sample AI sector with invented prices and pools. Changes recalculate automatically.</p> : (
+        {DEMO ? <>
+          <p className="sample">Invented prices and pools. Change sectors to compare the same rule across markets.</p>
+          <label>Sample sector
+            <select value={form.categories[0]} onChange={event => set("categories", [event.target.value])}>
+              {[...SAMPLE_SECTORS].map(([key, name]) => <option key={key} value={key}>{name}</option>)}
+            </select>
+          </label>
+        </> : (
         <fieldset>
           <legend>Sector</legend>
           {Array.from(new Set([...CATEGORIES, ...form.categories])).map((category) => (
@@ -259,7 +273,7 @@ function Composer() {
             <p className="muted">{usd(selection.sellableUsd)} sellable of {usd(selection.marketCapUsd)} ({pct(selection.sellableShare)}).</p>
             {!selection.active && <p role="alert" className="error">Too few tokens to allocate 100%. Raise the cap or loosen the filters.</p>}
             {reference && delta && baseline && <section className="comparison" aria-live="polite">
-              <strong>Pinned rule</strong> · Top {baseline.params.topN}, {bps(baseline.params.capBps)} cap, {bps(baseline.params.impactBps)} impact
+              <strong>{pinnedSector ? `Pinned · ${pinnedSector}` : "Pinned rule"}</strong> · Top {baseline.params.topN}, {bps(baseline.params.capBps)} cap, {bps(baseline.params.impactBps)} impact
               <p>{usd(reference.sellableUsd)} originally sellable. The new rule adds {delta.added.length} and removes {delta.removed.length}. {bps(delta.turnoverBps)} of the allocation changes.</p>
               {delta.added.length > 0 && <p>Added · {delta.added.map(c => c.symbol || short(c.mint)).join(", ")}</p>}
               {delta.removed.length > 0 && <p>Removed · {delta.removed.map(c => c.symbol || short(c.mint)).join(", ")}</p>}

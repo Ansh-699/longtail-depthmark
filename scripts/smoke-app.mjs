@@ -52,6 +52,16 @@ for (const [path, expected] of routes) {
 const missing = await fetch(`${app}/embed/999999`);
 check("an unknown embed is 404", missing.status === 404, String(missing.status));
 if (process.argv.includes("--demo")) {
+  check("three sample sectors with independent measurements", indices.indices.length === 3 &&
+    new Set(indices.indices.map(row => row.sellableShare)).size === 3);
+  for (const row of indices.indices.slice(1)) {
+    const detail = (await (await fetch(`${api}/api/index/${row.id}`)).json()).index;
+    const html = await (await fetch(`${app}/i/${row.slug}`)).text();
+    check(`${row.name} has its own table and backtest`, html.includes(row.name) &&
+      detail.history.length === 30 && detail.history[29].level === row.level && detail.snapshot.selection.constituents.length === row.constituents);
+    const embed = await (await fetch(`${app}/embed/${row.id}`)).text();
+    check(`${row.name} has a script-free embed`, embed.includes(row.name) && embed.includes("<svg") && !/<script/i.test(embed));
+  }
   const rule = JSON.parse(view.rule);
   rule.select.top = 5;
   const response = await fetch(`${app}/api/preview`, {
