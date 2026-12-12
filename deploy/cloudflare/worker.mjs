@@ -39,7 +39,7 @@ export default {
     if (!["GET", "HEAD"].includes(request.method)) return new Response(null, {status: 405, headers: {Allow: "GET, HEAD"}});
     if (Object.hasOwn(sample, path)) return Response.json(sample[path]);
     if (path === "/favicon.ico") return new Response(null, {status: 204});
-    const asset = /^\/_next\/static\/[\w.\/\[\]-]+\.(js|css)$/.test(path) || path === "/icon.svg";
+    const asset = /^\/_next\/static\/[\w.\/\[\]-]+\.(js|css|woff2)$/.test(path) || path === "/icon.svg";
     const rsc = !asset && (request.headers.get("RSC") === "1" || url.searchParams.has("_rsc"));
     if (!asset) {
       if (!/^\/(create|methodology|i\/[\w-]+|embed\/[123]|token\/[a-zA-Z0-9]+)?$/.test(path))

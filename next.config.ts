@@ -1,6 +1,7 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
+  experimental: { cpus: 2 },
   // Browser requests stay same-origin, including Privy-authorized POSTs.
   async rewrites() {
     const api = process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, "");

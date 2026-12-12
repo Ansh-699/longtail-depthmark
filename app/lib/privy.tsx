@@ -6,10 +6,8 @@
  * page renders and publishing is simply off. Privy's hooks may not be
  * called outside its provider.
  */
-import { PrivyProvider, usePrivy } from "@privy-io/react-auth";
-import { useSignTransaction, useWallets } from "@privy-io/react-auth/solana";
-import { createContext, useContext, type ReactNode } from "react";
-import { noSigner, privySigner, type SigningWallet } from "rollup-kit-web";
+import { createContext, lazy, Suspense, useContext, type ReactNode } from "react";
+import { noSigner, type SigningWallet } from "rollup-kit-web";
 
 export interface Session {
   /** False until Privy has loaded, and always without an app id. */
@@ -23,23 +21,18 @@ export interface Session {
 }
 
 const SIGNED_OUT: Session = { ready: false, enabled: false, signedIn: false, wallet: noSigner, login() {}, token: async () => null };
-const SessionContext = createContext<Session>(SIGNED_OUT);
+export const SessionContext = createContext<Session>(SIGNED_OUT);
 
-function PrivySession({ children }: { children: ReactNode }) {
-  const { ready, authenticated, login, getAccessToken } = usePrivy();
-  const { wallets } = useWallets();
-  const { signTransaction } = useSignTransaction();
-  const session: Session = { ready, enabled: true, signedIn: authenticated, wallet: authenticated ? privySigner(signTransaction, wallets[0]) : noSigner, login, token: getAccessToken };
-  return <SessionContext.Provider value={session}>{children}</SessionContext.Provider>;
-}
+// The fixture-only bundle has no login path and ships no wallet SDK.
+const Provider = process.env.NEXT_PUBLIC_DEMO === "1" ? null : lazy(() => import("./privy-provider"));
 
 export function Auth({ children }: { children: ReactNode }) {
-  const appId = process.env.NEXT_PUBLIC_DEMO === "1" ? null : process.env.NEXT_PUBLIC_PRIVY_APP_ID;
-  if (!appId) return <SessionContext.Provider value={SIGNED_OUT}>{children}</SessionContext.Provider>;
+  const appId = process.env.NEXT_PUBLIC_PRIVY_APP_ID;
+  if (!Provider || !appId) return <SessionContext.Provider value={SIGNED_OUT}>{children}</SessionContext.Provider>;
   return (
-    <PrivyProvider appId={appId} config={{ embeddedWallets: { solana: { createOnLogin: "users-without-wallets" } } }}>
-      <PrivySession>{children}</PrivySession>
-    </PrivyProvider>
+    <Suspense fallback={<p className="muted" role="status">Loading sign-in…</p>}>
+      <Provider appId={appId}>{children}</Provider>
+    </Suspense>
   );
 }
 

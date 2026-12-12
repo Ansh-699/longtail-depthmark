@@ -23,8 +23,11 @@ export function Leaderboard({ rows }: { rows: Summary[] }) {
   const changeSort = (by: SectorColumn) => setSort({ by, down: sort.by === by ? !sort.down : by !== "name" });
   if (!rows.length) return <p className="muted">No sector data is available. Try reloading or <a href="/create">preview a rule</a>.</p>;
   return (
-    <section aria-label="Sector indices" className="sectors">
+    <section aria-label="Sector indices" className="sectors" id="sectors">
+      <div className="headline">
+        <h2>Sector indices</h2>
       {rows.length > 1 && <input className="search" type="search" value={query} onChange={(event) => setQuery(event.target.value)} aria-label="Find a sector" placeholder="Find a sector" />}
+      </div>
       <div className="sector-sort">
         <label htmlFor="sector-sort">Sort by</label>
         <select id="sector-sort" value={sort.by} onChange={(event) => changeSort(event.target.value as SectorColumn)}>

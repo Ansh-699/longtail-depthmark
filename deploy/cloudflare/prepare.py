@@ -10,6 +10,8 @@ import urllib.error
 import urllib.request
 from zipfile import ZipFile
 
+from frontend import capture
+
 ROOT = Path("../../..")
 D = Path("../..") / "services/depthmarkd/src"
 release = ROOT / "releases/depthmark-demo-linux-x64.zip"
@@ -22,11 +24,6 @@ for folder in [demo, Path("public")]:
 with ZipFile(release) as archive:
     archive.extractall(".")
 (demo / "depthmarkd").chmod(0o700)
-shutil.copytree(demo / "web", "public")
-for path in Path("public/_next/static/chunks/app/create").glob("*.js"):
-    path.write_text(path.read_text().replace("http://127.0.0.1:8788", ""))
-for path in Path("public/i").glob("*"):
-    path.write_text(path.read_text().replace("http://127.0.0.1:3100/embed/", "https://depthmark.ansht.in/embed/"))
 
 
 # Reuse only the computational code. The production service also depends on
@@ -110,6 +107,7 @@ with subprocess.Popen(["./depthmarkd", "demo", "--fixtures", "fixtures", "--bind
             add(path + "/history")
             for token in index["snapshot"]["tokens"]:
                 add("/api/token/" + token["mint"])
+        capture(indices, data, bind)
     finally:
         server.terminate()
 Path("sample.json").write_text(json.dumps(data, separators=(",", ":")))

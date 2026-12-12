@@ -18,6 +18,31 @@ try {
     }
   };
   await page.goto(site, { waitUntil: "networkidle" });
+  const surface = page.getByRole("group", {name:"Select a sector by sellable share"});
+  const button = name => page.getByRole("button", {name, exact:true});
+  await button("Pause motion").click();
+  await button("Play motion").waitFor();
+  const value = page.locator(".feature .big");
+  const initial = await value.innerText();
+  const chartValue = page.getByRole("slider", {name:"Inspect daily closes"});
+  const initialLevel = await chartValue.getAttribute("aria-valuetext");
+  await surface.getByRole("button", {name:/Cloud compute/}).click();
+  assert.notEqual(await value.innerText(), initial);
+  assert.notEqual(await chartValue.getAttribute("aria-valuetext"), initialLevel);
+  assert.match(await page.locator(".feature h2 a").getAttribute("href"), /-2$/);
+  await button("Next sector").click();
+  assert.equal(await surface.getByRole("button", {name:/Data networks/}).getAttribute("aria-pressed"), "true");
+  await button("Next sector").click();
+  assert.equal(await value.innerText(), initial);
+  await button("Previous sector").click();
+  await surface.getByRole("button", {name:/AI agents/}).press("Enter");
+  assert.equal(await value.innerText(), initial);
+  await button("Play motion").click();
+  await button("Pause motion").waitFor();
+  await page.emulateMedia({reducedMotion:"reduce"});
+  await button("Play motion").waitFor();
+  await page.emulateMedia({reducedMotion:"no-preference"});
+  await button("Pause motion").waitFor();
   const sectors = page.getByRole("region", {name:"Sector indices"});
   const desktop = await sectors.locator("tbody tr").evaluateAll(rows => rows.map(row => [...row.cells].map(cell => cell.innerText)));
   assert.equal(desktop.length, 3);
@@ -192,7 +217,7 @@ try {
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), route + " overflows");
   }
   assert.deepEqual(errors, []);
-  console.log("Passed chart windows and keyboard input, three-sector sorting, search, shared token context, pool and venue scenarios, draft round-trip, rule editing, comparison, invalidation, embed and mobile widths.");
+  console.log("Passed 3D sector selection and motion controls, chart windows and keyboard input, three-sector sorting, search, shared token context, pool and venue scenarios, draft round-trip, rule editing, comparison, invalidation, embed and mobile widths.");
 } finally {
   await browser.close();
 }

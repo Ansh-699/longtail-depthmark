@@ -3,3 +3,4 @@
 /sample.json
 /src/*.rs
 !/src/lib.rs
+/__pycache__/

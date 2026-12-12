@@ -6,7 +6,9 @@ Sector indices for long-tail Solana tokens, weighted by **sellable value**: the 
 
 Anyone can publish an index from a rule. Solana holds the rule and the weights Depthmark chose. Prices and levels live in a MagicBlock ephemeral rollup, where the level is computed on chain from a token price board and can be read by other rollup programs through a small reader crate.
 
-Built for the Analytics, Data & Media track. Working name.
+Built for the Analytics, Data & Media track.
+
+The interactive 3D surface highlights up to three active sectors with the lowest sellable shares. Select a marker to compare its cash estimate, market cap and backtest. The percentages come from each snapshot. The moving waves illustrate the comparison, and the chart below plots the simulated daily closes. The controls work by keyboard, and motion pauses when the surface is offscreen or the tab is hidden. Reduced motion starts the scene paused.
 
 [One-minute walkthrough](docs/depthmark.mp4) · [English captions](docs/depthmark.srt)
 
@@ -147,7 +149,7 @@ NEXT_PUBLIC_DEMO=1 NEXT_PUBLIC_API_URL=http://127.0.0.1:8788 pnpm build:app
 pnpm start:app -p 3100 -H 127.0.0.1 &
 node scripts/smoke-app.mjs --demo --app http://127.0.0.1:3100 --api http://127.0.0.1:8788
 pnpm test:browser                       # Playwright with Chrome, fixture mode only
-# DEPTHMARK_SCREENSHOTS=1 pnpm test:browser   # refresh the eight sample images
+# DEPTHMARK_SCREENSHOTS=1 pnpm test:browser   # refresh the nine sample images
 bash scripts/check-bundle.sh
 
 # The scripts, as dry runs

@@ -1,7 +1,7 @@
 /** The service's read API as the pages use it, through the Worker's `/api`. */
 import type { Point } from "./chart.js";
 
-export const API = (process.env.NEXT_PUBLIC_API_URL ?? "").replace(/\/$/, "");
+export const API = typeof window === "undefined" ? (process.env.NEXT_PUBLIC_API_URL ?? "").replace(/\/$/, "") : "";
 export const DEMO = process.env.NEXT_PUBLIC_DEMO === "1";
 
 export interface LevelView {
