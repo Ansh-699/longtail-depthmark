@@ -1,0 +1,5 @@
+/public/
+/depthmark-demo/
+/sample.json
+/src/*.rs
+!/src/lib.rs

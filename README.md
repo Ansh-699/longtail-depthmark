@@ -1,5 +1,7 @@
 # Depthmark
 
+[Explore three sample sectors](https://depthmark.ansht.in) and compare custom rules. The demo uses invented markets and runs the Rust calculations in WebAssembly. [Cloudflare build and verification](deploy/cloudflare/README.md)
+
 Sector indices for long-tail Solana tokens, weighted by **sellable value**: the dollars a holder would actually receive selling into a token's seasoned on-chain liquidity before the price falls 2%. Every index has a cap-weighted twin, and the gap between the two, what a sector is worth on paper against what could be sold, is the headline number.
 
 Anyone can publish an index from a rule. Solana holds the rule and the weights Depthmark chose. Prices and levels live in a MagicBlock ephemeral rollup, where the level is computed on chain from a token price board and can be read by other rollup programs through a small reader crate.
