@@ -1,6 +1,6 @@
 # Depthmark
 
-[Explore three sample sectors](https://depthmark.ansht.in) and compare custom rules. The demo uses invented markets and runs the Rust calculations in WebAssembly. [Cloudflare build and verification](deploy/cloudflare/README.md)
+[Explore three sample sectors](https://depthmark.ansht.in) and compare custom rules. The demo uses invented markets and runs the Rust calculations in WebAssembly. [Watch the surface shift between sample sectors · 6 seconds](docs/preview.mp4?raw=1) · [Cloudflare build and verification](deploy/cloudflare/README.md)
 
 Sector indices for long-tail Solana tokens, weighted by **sellable value**: the dollars a holder would actually receive selling into a token's seasoned on-chain liquidity before the price falls 2%. Every index has a cap-weighted twin, and the gap between the two, what a sector is worth on paper against what could be sold, is the headline number.
 
