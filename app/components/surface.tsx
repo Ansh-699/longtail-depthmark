@@ -51,30 +51,36 @@ export function DepthSurface({ sectors, selected, select }: SurfaceProps) {
     const strength = sectors.map((_, i) => Number(i === active.current));
     const scale = Math.max(...sectors.map((s) => s.sellableShare || 0), 1e-8);
     const heights = sectors.map((s) => Math.max(0, (s.sellableShare || 0) / scale));
-    const rows = 48, cols = 108;
-    const sx = new Float32Array((cols + 1) * (rows + 1));
-    const sy = new Float32Array(sx.length);
-    const horizon = new Float32Array(cols + 1);
     const spot = sectors.map((_, i) => position(i, sectors.length));
-    const influence = sectors.map(() => new Float32Array(sx.length));
-    // Gaussian envelopes are static in object space. Calculate them once.
-    for (let j = 0; j <= rows; j++) {
-      for (let i = 0; i <= cols; i++) {
-        const k = j * (cols + 1) + i;
-        spot.forEach(([u, v], n) => {
-          const dx = (i / cols - u) * 7;
-          const dz = (j / rows - v) * 4.8;
-          influence[n][k] = Math.exp(-dx * dx - dz * dz);
-        });
+    function createMesh(compact: boolean) {
+      const rows = compact ? 32 : 48, cols = compact ? 72 : 108;
+      const sx = new Float32Array((cols + 1) * (rows + 1));
+      const sy = new Float32Array(sx.length);
+      const horizon = new Float32Array(cols + 1);
+      const influence = sectors.map(() => new Float32Array(sx.length));
+      // Gaussian envelopes are static in object space. Calculate them once.
+      for (let j = 0; j <= rows; j++) {
+        for (let i = 0; i <= cols; i++) {
+          const k = j * (cols + 1) + i;
+          spot.forEach(([u, v], n) => {
+            const dx = (i / cols - u) * 7;
+            const dz = (j / rows - v) * 4.8;
+            influence[n][k] = Math.exp(-dx * dx - dz * dz);
+          });
+        }
       }
+      return { compact, rows, cols, sx, sy, horizon, influence };
     }
+    let mesh: ReturnType<typeof createMesh>;
+    let line: CanvasGradient, water: CanvasGradient;
 
     function schedule() {
       if (visible && !document.hidden && !raf) raf = requestAnimationFrame(draw);
     }
     const draw = (now: number) => {
       raf = 0;
-      if (!visible || document.hidden) return;
+      if (!mesh || !visible || document.hidden) return;
+      const { rows, cols, sx, sy, horizon, influence } = mesh;
       const dt = Math.min(0.05, (now - last) / 1000);
       last = now;
       const ease = running.current ? 1 - Math.exp(-dt * 5) : 1;
@@ -111,16 +117,6 @@ export function DepthSurface({ sectors, selected, select }: SurfaceProps) {
         }
       }
       ctx.clearRect(0, 0, width, height);
-      const line = ctx.createLinearGradient(0, 0, width, 0);
-      line.addColorStop(0, "#2865ff");
-      line.addColorStop(0.27, "#69eaff");
-      line.addColorStop(0.54, "#669fff");
-      line.addColorStop(0.82, "#a890ff");
-      line.addColorStop(1, "#5450fc");
-      const water = ctx.createLinearGradient(0, 0, 0, height);
-      water.addColorStop(0.25, "#153aae");
-      water.addColorStop(0.7, "#091d5a");
-      water.addColorStop(1, "#070c1b");
       // One silhouette fill, then two batched line passes. Painting every
       // transparent layer down to the horizon can saturate software renderers.
       ctx.beginPath();
@@ -192,7 +188,21 @@ export function DepthSurface({ sectors, selected, select }: SurfaceProps) {
       element.width = Math.round(width * dpr);
       element.height = Math.round(height * dpr);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      schedule();
+      const compact = width < 500;
+      if (mesh?.compact !== compact) mesh = createMesh(compact);
+      line = ctx.createLinearGradient(0, 0, width, 0);
+      line.addColorStop(0, "#2865ff");
+      line.addColorStop(0.27, "#69eaff");
+      line.addColorStop(0.54, "#669fff");
+      line.addColorStop(0.82, "#a890ff");
+      line.addColorStop(1, "#5450fc");
+      water = ctx.createLinearGradient(0, 0, 0, height);
+      water.addColorStop(0.25, "#153aae");
+      water.addColorStop(0.7, "#091d5a");
+      water.addColorStop(1, "#070c1b");
+      // Resizing clears the bitmap. Repaint before the browser presents this frame.
+      cancelAnimationFrame(raf);
+      draw(performance.now());
     });
     const observer = new IntersectionObserver(([entry]) => {
       visible = entry.isIntersecting;

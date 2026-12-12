@@ -41,6 +41,18 @@ try {
   await button("Pause motion").waitFor();
   await page.emulateMedia({reducedMotion:"reduce"});
   await button("Play motion").waitFor();
+  // A resize clears the canvas. Even a paused scene must redraw before paint.
+  for (const size of ["375px", ""]) {
+    const painted = await surface.locator("canvas").evaluate((canvas, size) => new Promise(resolve => {
+      const check = new ResizeObserver(() => {
+        check.disconnect();
+        resolve(canvas.getContext("2d").getImageData(canvas.width >> 1, canvas.height - 1, 1, 1).data[3] > 0);
+      });
+      canvas.style.width = size;
+      check.observe(canvas);
+    }), size);
+    assert(painted, "Resized surface must remain visible");
+  }
   await page.emulateMedia({reducedMotion:"no-preference"});
   await button("Pause motion").waitFor();
   const sectors = page.getByRole("region", {name:"Sector indices"});
