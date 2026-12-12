@@ -56,7 +56,7 @@ These results come from local runs on 10–12 Dec 2026. The live data checks rea
 | Concentrated pools valued from their liquidity on chain: Orca Whirlpools, Raydium CLMM and Meteora DLMM | `cargo test -p depthmarkd onchain`: 14 tests, the walks against hand calculations, the decoders on fixtures in the real layouts with invented values, the real tick- and bin-array addresses, an RPC answering fewer accounts than asked refused rather than panicking; `-- --ignored the_sol_usdc`: the SOL/USDC pools of all three programs read from mainnet through the public RPC, decoded and walked |
 | Live market data | The four `depthmarkd live` tests passed on 12 Dec. They cover CoinGecko coins, categories, DEX ids, markets, token and pool batches, trades, candles and one Jupiter quote. The tests retain no responses. |
 | **The depth method against an aggregator, on live data** | `depthmarkd audit --jupiter` over three sectors, 11 Dec: **16 of 20 tokens within 2x of Jupiter** (12 of 17 on 10 Dec, before concentrated pools were read from chain); every xStock Jupiter could quote is within 2x. Two tokens sold through private market makers read low and one reads high because of its pools' fees, so the gate as 10 Dec read it (every token within 2x) is still not met. Numbers and the four failures in [`docs/depth-audit.md`](docs/depth-audit.md) |
-| The service and recovery | 83 offline tests passed on 12 Dec. They cover the read API, preview authentication and activation, delegated payer funding, crank replacement and reseeding at the last fresh levels after a full wipe. The recovery test decodes signed transactions sent to a mock RPC. LiteSVM separately checks page replacement and refusals. |
+| The service and recovery | 84 offline tests passed on 12 Dec. They cover the read API, preview authentication and activation, delegated payer funding, crank replacement and reseeding at the last fresh levels after a full wipe. The recovery test decodes signed transactions sent to a mock RPC. LiteSVM separately checks page replacement and refusals. |
 | `/healthz` does not flap | It did: feed-kit's route answered 503 after 30 s without a landed post while the service posts once a minute, so a healthy reporter read as down for half of every minute. The service served its own copy (round 4); feed-kit's router now takes the silence (rollup-kit round 5), and the service builds it with the price age the indices accept (two intervals) and nests its API under it, its copy deleted: `run::tests::health_holds_between_two_price_ticks` failed on the old wiring and passes on this one |
 | The relay, note guard, Privy token checks, rule form, embed and attribution | `pnpm typecheck` and 58 tests passed on 12 Dec. Disposable keys sign and co-sign the exact previewed rule. A mock RPC confirms the signature after an ambiguous relay response. Worker tests include concurrent submissions and 50 structured notes with a mocked provider. |
 | Production web build and browser flow | Next 16.3.5 on Node, `scripts/smoke-app.mjs --demo`, 38 checks on 12 Dec. Playwright covered all three sectors, search and sorting, chart navigation, venue and pool scenarios, draft links, pinned comparisons, invalid previews, embeds and layouts from 320 to 1336 px. |
@@ -131,7 +131,7 @@ npm i -g @magicblock-labs/ephemeral-validator@2.0.3
 
 cargo test -p indexmath                                       # 35
 REQUIRE_REAL_DLP=1 cargo test -p depthmark --features runtime-tests   # 92
-cargo test -p depthmarkd                                      # 83 (6 live tests ignored)
+cargo test -p depthmarkd                                      # 84 (6 live tests ignored)
 pnpm test && pnpm typecheck                                   # 58
 
 # The method on the sample sector, and its audit against sample quotes
@@ -242,7 +242,7 @@ Everything in this repository was written in the hackathon window: the first com
 * 11 Dec: the kit's round-4 changes adopted (its crank start slot and cancel, refusals by error code, `InitRegistry` only by the upgrade authority, `@solana/kit` 8.6.0); `/healthz` no longer flaps; depth method version 4 (Orca, Raydium CLMM and Meteora DLMM pools read from chain) and the live audit re-run; the local rollup runs repeated at the new code.
 * 11 Dec, late: the kit's round-5 changes adopted (feed-kit's status router with the service's own silence, a Jupiter client named as such); a LiteSVM test showed every rollup-only account and both cranks blockable by a stranger's lamports, and all of them moved to a nonce their parent keeps; the local rollup runs repeated, once with a stranger funding the old addresses.
 
-* 12 Dec. Added page recovery with proof, eight-second reconciliation, authenticated preview reuse, a signing-free fixture demo, responsive charts and the optional Claude note writer. CI checks out rollup-kit at `4c217c6`.
+* 12 Dec. Added page recovery with proof, eight-second reconciliation, authenticated preview reuse, a signing-free fixture demo, responsive charts and the optional Claude note writer. CI checks out rollup-kit at `8ee6af9`.
 
 ## Web app and Worker
 
@@ -292,4 +292,4 @@ toolchain/runtime.env    .github/workflows/ci.yml   .env.example
 
 ### Private CI
 
-GitHub Actions checks out [rollup-kit](https://github.com/Ansh-699/rollup-kit) as a sibling directory at `4c217c6103290fd692b6999d3050cae23ed1667e`. The repository secret `ROLLUP_KIT_SSH_KEY` holds a dedicated read-only key. To reproduce locally, clone the kit beside this project, check out the pinned revision and run `pnpm install --frozen-lockfile` in the kit first.
+GitHub Actions checks out [rollup-kit](https://github.com/Ansh-699/rollup-kit) as a sibling directory at `8ee6af97ba10b9f2fcca111fc0630cd52971e1ca`. The repository secret `ROLLUP_KIT_SSH_KEY` holds a dedicated read-only key. To reproduce locally, clone the kit beside this project, check out the pinned revision and run `pnpm install --frozen-lockfile` in the kit first.

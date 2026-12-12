@@ -34,6 +34,8 @@ DEPTHMARK_PROGRAM_ID=<id> node scripts/init.mjs --validator <rollup validator> -
 
 ## The service
 
+Use invented prices on a single ledger. For live data, `depthmarkd run` verifies that the registry names a nonzero validator and the separate rollup RPC returns that identity from `getIdentity`. A mismatch stops startup before polling, funding or posting. Use `depthmarkd demo` for the sample sectors without a wallet or validator.
+
 ```sh
 depthmarkd run          # every variable in .env.example's depthmarkd section
 ```

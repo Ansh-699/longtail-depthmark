@@ -1015,20 +1015,17 @@ pub async fn run(config: Config, app: Arc<App>, budget: &Budget) -> Result<()> {
         .await?
         .and_then(|bytes| read(&bytes))
         .ok_or_else(|| anyhow!("no registry: is the program initialised?"))?;
-    // In local mode the payer is an ordinary account: nothing tops it up.
-    let rollup = registry.validator != [0; 32];
+    // In single-ledger mode even failed posts could persist the price data.
+    config.er.require_rollup(&registry.validator).await?;
+    if config.er_url == config.l1_url || config.er_url == config.send_url {
+        bail!("ER_RPC_URL must be separate from the Solana read and send endpoints");
+    }
     *app.payer.write().expect("payer lock") = Some(PayerStatus {
         address: b58(&config.program.payer()),
-        min_lamports: if rollup {
-            (config.payer_min_sol * LAMPORTS_PER_SOL) as u64
-        } else {
-            0
-        },
+        min_lamports: (config.payer_min_sol * LAMPORTS_PER_SOL) as u64,
         ..PayerStatus::default()
     });
-    if rollup {
-        tokio::spawn(Arc::new(config.topup()?).run(TOPUP_EVERY));
-    }
+    tokio::spawn(Arc::new(config.topup()?).run(TOPUP_EVERY));
     let config = Arc::new(config);
     let server = tokio::spawn(feed_kit::status::serve(
         config.bind,
@@ -1568,6 +1565,37 @@ mod tests {
         let budget = Budget::new(500, 500_000);
         assert!(run(config(&url, &url), app.clone(), &budget).await.is_err());
         assert_eq!(app.previews_per_hour.load(Ordering::Relaxed), 1);
+    }
+
+    #[tokio::test]
+    async fn live_service_stops_before_funding_or_posting_to_the_wrong_ledger() {
+        use crate::chain::tests::{fixture, unhex};
+        let bytes = unhex(fixture()["samples"]["registry"]["hex"].as_str().unwrap());
+        let mut registry = read::<Registry>(&bytes).unwrap();
+        let chain = Arc::new(Mutex::new(Chain::default()));
+        let l1 = chain_server([9; 32], chain.clone()).await;
+        let (er, seen) =
+            rpc_server(vec![("getIdentity", json!({"identity": b58(&[8; 32])}))]).await;
+        for validator in [[0; 32], [7; 32]] {
+            registry.validator = validator;
+            let config = config(&l1, &er);
+            chain
+                .lock()
+                .unwrap()
+                .accounts
+                .insert(config.program.registry(), raw(&registry));
+            let app = App::new(crate::source::Source::Dir("/nowhere".into()), None);
+            let budget = Budget::new(500, 500_000);
+            let result = run(config, app.clone(), &budget);
+            let error = tokio::time::timeout(Duration::from_secs(3), result)
+                .await
+                .unwrap()
+                .unwrap_err();
+            assert!(error.to_string().contains("validator"));
+            assert!(app.payer.read().unwrap().is_none());
+        }
+        assert!(chain.lock().unwrap().sent.is_empty());
+        assert_eq!(methods(&seen), ["getIdentity"]);
     }
 
     /// What a chain server holds: accounts by address, the transactions
