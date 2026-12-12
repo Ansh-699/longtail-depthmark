@@ -18,6 +18,9 @@ try {
     }
   };
   await page.goto(site, { waitUntil: "networkidle" });
+  const sectors = page.getByRole("region", {name:"Sector indices"});
+  const desktop = await sectors.locator("tbody tr").first().locator("td").allInnerTexts();
+  assert.equal(desktop.length, 6);
   const sort = page.getByRole("button", { name: "Level", exact: true });
   await sort.click();
   assert.equal(await sort.evaluate((button) => button.parentElement.getAttribute("aria-sort")), "descending");
@@ -103,7 +106,33 @@ try {
   await page.setViewportSize({ width: 375, height: 800 });
   for (const route of ["/", "/i/1", tokenPath.pathname + tokenPath.search, "/create", "/methodology"]) {
     await page.goto(site + route, { waitUntil: "networkidle" });
-    if (route === "/") await capture("mobile");
+    if (route === "/") {
+      await capture("mobile");
+      const field = sectors.getByRole("combobox", {name:"Sort by"});
+      assert.equal(await field.inputValue(), "sellableShare");
+      assert.equal(await field.getByRole("option").count(), 6);
+      const row = sectors.locator("tbody tr").first();
+      for (const width of [375, 320, 768]) {
+        await page.setViewportSize({ width, height: 800 });
+        const labels = await row.innerText();
+        for (const value of [...desktop, "Level", "7D backtest", "Sellable share", "Gap vs cap", "tokens"]) {
+          assert(labels.includes(value), width + "px is missing " + value);
+        }
+        assert(await sectors.evaluate((region) => {
+          const {left, right} = region.getBoundingClientRect();
+          return [...region.querySelectorAll("tbody td")].every(cell => {
+            const rect = cell.getBoundingClientRect();
+            return rect.left >= left && rect.right <= right && rect.width > 0 && cell.clientWidth >= cell.scrollWidth;
+          });
+        }), width + "px sector values must fit without scrolling");
+      }
+      await field.selectOption("gap");
+      await sectors.getByRole("button", {name:/Sort ascending/}).press("Enter");
+      await sectors.getByRole("button", {name:/Sort descending/}).waitFor();
+      await page.setViewportSize({ width: 1336, height: 960 });
+      assert.equal(await sectors.getByRole("columnheader", {name:/Gap vs cap/}).getAttribute("aria-sort"), "ascending");
+      await page.setViewportSize({ width: 375, height: 800 });
+    }
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), route + " overflows");
   }
   assert.deepEqual(errors, []);

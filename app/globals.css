@@ -149,6 +149,29 @@ fieldset { border:1px solid var(--line); border-radius:8px }
 .method li { margin-block:12px }
 footer { margin-top:46px; justify-content:space-between; padding:22px 0 32px; border-top:1px solid var(--line); font-size:13px; color:var(--muted) }
 footer p, footer .attribution { margin:0 }
+/* Keep linked credits adjacent to the figures. The footer supplies a fallback on text-only pages. */
+main:has(.attribution) ~ footer .attribution { display:none }
+.sector-sort,.sectors td span:not(.badge) { display:none }
+@media (max-width:860px) {
+  .sector-sort { display:flex; align-items:center; gap:10px; margin-bottom:12px; font-size:14px; color:var(--muted) }
+  .sector-sort select { flex:1; min-width:0; padding:0 8px; border:1px solid #c9d4e7; background:white; color:var(--ink); font:inherit; border-radius:7px }
+  .sector-sort button,.sector-sort select { height:44px }
+  .sector-sort button { min-width:74px; padding:6px 8px }
+  .sector-sort button span { font-size:18px }
+  .sectors .search { width:100%; margin-bottom:10px }
+  .sectors .table-scroll { overflow:visible; border:none }
+  .sectors table,.sectors tbody { display:block; white-space:normal }
+  .sectors thead { display:none }
+  .sectors tr { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; padding:16px; margin-bottom:12px; align-items:center; background:white; border:1px solid var(--line); border-radius:11px }
+  .sectors tbody tr:hover td { background:transparent }
+  .sectors td { padding:0; border:none; background:transparent; text-align:left; font-size:16px; font-weight:600; overflow-wrap:anywhere }
+  .sectors td.sector-name { position:static; grid-area:1/1/2/-1; border-bottom:1px solid var(--line); max-width:none; padding:0 68px 11px 0 }
+  .sectors td span:not(.badge) { display:block; font-size:13px; font-weight:400; color:var(--muted) }
+  .sectors .sector-count { grid-area:1/2; justify-self:end; color:var(--muted); padding-bottom:11px; font-size:13px; font-weight:400 }
+  .sectors .sector-count span:not(.badge) { display:inline }
+  .sectors .sector-share { grid-area:2/1 }
+  .sectors .sector-level { grid-area:2/2 }
+}
 @media (max-width:970px) {
   .composer { grid-template-columns:minmax(0,1fr) }
   .editor { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); column-gap:24px }
@@ -201,7 +224,6 @@ footer p, footer .attribution { margin:0 }
   table { font-size:14px }
   th,td { padding:12px }
   td:first-child, th:first-child { max-width:122px; min-width:80px }
-  [aria-label="Sector indices"] td:first-child { min-width:132px }
   .level { gap:8px }
   footer { margin-top:30px; gap:8px }
 }
