@@ -46,7 +46,9 @@ The Rust service computes all three from the same selection rule, pool measureme
 
 ## What is verified and what is not
 
-These results come from local runs on 10–12 Dec 2026. The live data checks read public pool accounts and market APIs. No devnet or mainnet transactions were submitted. The local rollup uses `rollup-kit/scripts/local-rollup.sh`, a Solana test validator with MagicBlock's programs, `@magicblock-labs/ephemeral-validator` 2.0.3 and, for the crank tests, Hydra's runner.
+On 13 December 2026, [Depthmark deployed on devnet](https://explorer.solana.com/tx/35d3XqbHNESBouY8QXAAbRshRkkJdtHMh8je69qthY1m3iqS2LZFkQ32WxX83fhwqHCWhAUyY52HSa4aFrHF7Ecq?cluster=devnet) after 91 deployment-specific checks. The downloaded binary matched the local build. On MagicBlock devnet-as the lifecycle passed 17 checks with five controlled prices. The script [created the index](https://explorer.solana.com/tx/5qitEgsbm4X2K8Upr5HMawtsmpVCh6hJC8vAzfn1irYzgRLrbHFzA1S5ZUy27JUw6LrvVUpXhe1V329ywJSyQpeQ?cluster=devnet), read the ephemeral level, [rebalanced it](https://explorer.solana.com/tx/5qRHt1p1emtsFGUV4UUiRYWZwba2x5RWZf8xM9zgNyNmu8fp4d6jmjv6JVkcgY5HwrHmi4tUZnQsbPAxRdtbTX8r?cluster=devnet), retired it and [closed it](https://explorer.solana.com/tx/4QJPjf1uQ3qYsFQYwpNLEjfcdoHgGLzjt56yyF1CJEWN27p7ykSFCo6NfNJfYqmNk2mB8RpyDoGcPKNDnK6UcCUT?cluster=devnet). It verified that the level page never existed on Solana. The public site remains read-only and uses live market data.
+
+The following results come from local runs on 10–12 Dec 2026. The live data checks read public pool accounts and market APIs. Those local runs submitted no devnet or mainnet transactions. The local rollup uses `rollup-kit/scripts/local-rollup.sh`, a Solana test validator with MagicBlock's programs, `@magicblock-labs/ephemeral-validator` 2.0.3 and, for the crank tests, Hydra's runner.
 
 | Claim | How it was checked |
 | --- | --- |
@@ -67,11 +69,11 @@ These results come from local runs on 10–12 Dec 2026. The live data checks rea
 | The relay, note guard, Privy token checks, rule form, embed and attribution | `pnpm typecheck` and 58 tests passed on 12 Dec. Disposable keys sign and co-sign the exact previewed rule. A mock RPC confirms the signature after an ambiguous relay response. Worker tests include concurrent submissions and 50 structured notes with a mocked provider. |
 | Production web build and browser flow | Next 16.3.5 on Node, `scripts/smoke-app.mjs --demo`, 38 checks on 12 Dec. Playwright covered all three sectors, search and sorting, chart navigation, venue and pool scenarios, draft links, pinned comparisons, invalid previews, embeds and layouts from 320 to 1336 px. |
 | No secret in the built app | `bash scripts/check-bundle.sh` (see "Verification" below) |
-| The other scripts build their instructions | dry runs of `init.mjs` (local and rollup mode, with the payer's top-up) and `devnet-e2e.mjs`; neither was sent anywhere |
+| The other scripts build their instructions | dry runs of `init.mjs` (local and rollup mode, with the payer's top-up) and `devnet-e2e.mjs`; both were subsequently exercised on devnet |
 
 Not verified:
 
-* **Devnet and the TEE endpoint.** Every rollup fact here is from the local rollup. Not known for devnet: its slot time, how long a top-up takes to reach the payer there, and whether MagicBlock's devnet crank runner parks a failing crank as the local one does.
+* **Public validator behavior.** A full-day crank, recovery after a hosted restart and behavior on a private TEE remain unverified.
 * **`Roll` run by its crank.** A Roll crank is created and cancelled on the local rollup, but its first run is a day and an hour of slots after it is made (`Roll` refuses less than a day), longer than any local run. `Roll` itself runs in LiteSVM.
 * **A real rollup restart.** Both full reset cases now have local tests. A retained payer can replace a missing page only with proof at the previous address. The service refuses partial loss with surviving state references. Actual MagicBlock restart behavior remains unobserved.
 * **The depth gate.** 16 of 20 tokens within 2x, not all. Liquidity at private market makers (Archer, BisonFi, GoonFi, Scorch) is not in CoinGecko's pool data, so tokens traded mostly there are underestimated; pools of programs the service cannot walk still rest on their trades; fees are left out, which flatters pools whose fee is far above the cheapest venue's (one overestimate). Two audits ten minutes apart on one day, 15 coins a sector.
