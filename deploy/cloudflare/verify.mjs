@@ -62,7 +62,33 @@ try {
   const chart=page.getByRole("slider",{name:"Inspect daily closes"});
   await chart.press("Home");
   assert.equal(await chart.getAttribute("aria-valuenow"),"0");
+  const indexRead = page.waitForResponse(r => new URL(r.url()).pathname.startsWith("/api/index/"));
   await page.locator(".feature h2 a").click();
+  const { index: { snapshot } } = await (await indexRead).json();
+  const size = page.getByLabel("Exit target · USD");
+  await size.fill("1000000000");
+  const coverage = (key, off) => snapshot.selection.constituents.reduce((sum, c) => {
+    const pools = snapshot.tokens.find(t=>t.mint===c.mint).pools;
+    const available = pools.filter(p=>p.dex!==off && p.sellableUsd>0).reduce((s,p)=>s+p.sellableUsd,0);
+    return sum + Math.min(1e9*c[key]/10000,available);
+  },0);
+  const check = async off => {
+    for(const [name,key] of [["Sellable weights","wSellBps"],["Cap weights","wCapBps"]]) {
+      const meter = page.getByRole("meter",{name:name+" covered"});
+      const percent = Number(await meter.getAttribute("aria-valuenow"));
+      assert.ok(Math.abs(percent - 100*coverage(key,off)/1e9)<.00001);
+    }
+  };
+  await check();
+  const worst = page.getByRole("button",{name:/Test worst single outage/});
+  const venueName = (await worst.innerText()).split(" · ").at(-1);
+  for(const t of snapshot.tokens) for(const p of t.pools) {
+    assert.ok(coverage("wSellBps",venueName) <= coverage("wSellBps",p.dex)+.001);
+  }
+  await worst.click();
+  await check(venueName);
+  await click("Restore all venues");
+  await size.fill("100000");
   await page.getByText("What if a trading venue goes offline?").click();
   const venues=page.locator(".venue-test");
   await page.waitForLoadState("networkidle");

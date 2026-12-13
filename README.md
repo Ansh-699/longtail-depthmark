@@ -1,8 +1,17 @@
-# Depthmark
+# Depthmark · Long Tail Analytics, Data & Media
 
-[Explore meme coins, Solana DeFi and xStocks](https://depthmark.ansht.in) with real prices, caps and pool reserves from CoinGecko and GeckoTerminal. The public site tracks 28 tokens and 60 Solana pools. It runs the Rust rule engine in WebAssembly. Depth estimates assume constant-product pools. Concentrated liquidity and fees can change actual proceeds. The read-only site supports custom comparisons and embeds. [Watch the surface shift between sample sectors · 6 seconds](docs/preview.mp4?raw=1) · [Cloudflare build and verification](deploy/cloudflare/README.md)
+**How much of a $100,000 sector basket could you sell before a pool moves 2%?** Depthmark builds two portfolios from the same Solana tokens. One weights tokens by market cap. The other weights them by modeled exit liquidity. A thin constituent can constrain the whole portfolio even when the sector looks deep.
 
-Sector indices for long-tail Solana tokens, weighted by **sellable value**: the dollars a holder might receive selling into a token's seasoned on-chain liquidity before the price falls 2%. Every index has a cap-weighted twin, and the gap between the two, what a sector is worth on paper against what could be sold, is the headline number.
+[Explore the sectors](https://depthmark.ansht.in) · [Test a basket](https://depthmark.ansht.in/i/1) · [Read the method](https://depthmark.ansht.in/methodology) · [Cloudflare build](deploy/cloudflare/README.md)
+
+## Try a venue outage
+
+1. Pick a sector on the animated surface. Compare the charts and weight changes. Both charts apply current weights to past closes. They cannot show what a historical investor would have earned with different weights.
+2. Enter a dollar amount in **Can the whole basket exit?** Each token can cover at most its own share. The two meters show how much can be covered if partial exits are allowed. **First limit** names the token that would run out first if you kept the portfolio in exact proportions.
+3. Select **Test worst single outage**. Depthmark removes each exchange in turn and shows which would add the largest shortfall for the liquidity-weighted portfolio. If none adds a shortfall, try a larger amount. Remove multiple venues manually, then follow the limiting token to inspect individual pools.
+4. Adjust the weighting rule, pin the result and compare turnover before sharing a script-free chart.
+
+The read-only site measures meme coins, Solana DeFi and xStocks from live CoinGecko and GeckoTerminal data. Rust compiled to WebAssembly applies the selection rules. The site uses constant-product reserve estimates. Concentrated liquidity, fees, routing, other orders and private liquidity can change actual proceeds. These numbers are estimates, never executable quotes.
 
 The separate program and service support publishing an index from a rule. Solana holds the rule and the weights Depthmark chose. Prices and levels live in a MagicBlock ephemeral rollup, where the level is computed on chain from a token price board and can be read by other rollup programs through a small reader crate.
 
@@ -12,20 +21,14 @@ To exercise publishing with live CoinGecko measurements, follow the [signed brow
 
 The interactive 3D surface highlights up to three active sectors with the lowest sellable shares. Select a marker to compare its cash estimate, market cap and backtest. The percentages come from each snapshot. The moving waves illustrate the comparison, and the chart below applies today’s weights to historical daily closes. The controls work by keyboard, and motion pauses when the surface is offscreen or the tab is hidden. Reduced motion starts the scene paused.
 
-[One-minute walkthrough](docs/depthmark.mp4) · [English captions](docs/depthmark.srt)
+## Screenshots
 
-The narrated video shows an earlier interface with invented market data. The screenshots below show the current app.
+The local Rust demo generates synthetic snapshots for reproducible screenshots. The deployed reader requires fresh market data and has no sample fallback.
 
-| | |
+| Live interface with sample sectors | Basket coverage at both weights |
 | --- | --- |
-| ![The leaderboard](docs/screenshots/leaderboard.png) | ![An index page](docs/screenshots/index-page.png) |
-| The leaderboard compares three invented sectors from `services/depthmarkd/fixtures` over the same 30 days. | An index page: the level, the two-line backtest with the gap shaded, what the sector is worth against what could be sold, and the constituents. **Sample data.** |
-| ![A token's exit ratio](docs/screenshots/token.png) | ![The embed](docs/screenshots/embed.png) |
-| A token's exit ratio and how each of its pools was valued. **Sample data.** | The embed: one HTML document, an inline SVG and the attribution, no script. **Sample data.** |
-
-[Mobile view](docs/screenshots/mobile.png) · [Rule editor](docs/screenshots/create.png) · [Compare weights](docs/screenshots/comparison.png) · [Compare sectors](docs/screenshots/sectors.png) · [Venue outage](docs/screenshots/venues.png)
-
-All nine screenshots use invented data from the local Rust demo, captured in Chrome with Playwright.
+| ![Sector comparison and animated surface](docs/screenshots/leaderboard.png) | ![Both basket exit estimates](docs/screenshots/index-page.png) |
+| ![Combined venue outages](docs/screenshots/venues.png) | ![Rule comparison and turnover](docs/screenshots/comparison.png) |
 
 ## Try the demo
 
@@ -63,7 +66,7 @@ The following results come from local runs on 10–12 Dec 2026. The live data ch
 | The depth method, capped weights and the rule language | `cargo test -p indexmath`: 35 tests, including simulated trade tapes with a 0.25% fee on which the regression recovers the depth within 10% |
 | Concentrated pools valued from their liquidity on chain: Orca Whirlpools, Raydium CLMM and Meteora DLMM | `cargo test -p depthmarkd onchain`: 14 tests, the walks against hand calculations, the decoders on fixtures in the real layouts with invented values, the real tick- and bin-array addresses, an RPC answering fewer accounts than asked refused rather than panicking; `-- --ignored the_sol_usdc`: the SOL/USDC pools of all three programs read from mainnet through the public RPC, decoded and walked |
 | Live market data | The four `depthmarkd live` tests passed on 12 Dec. They cover CoinGecko coins, categories, DEX ids, markets, token and pool batches, trades, candles and one Jupiter quote. The tests retain no responses. |
-| **The depth method against an aggregator, on live data** | `depthmarkd audit --jupiter` over three sectors, 11 Dec: **16 of 20 tokens within 2x of Jupiter** (12 of 17 on 10 Dec, before concentrated pools were read from chain); every xStock Jupiter could quote is within 2x. Two tokens sold through private market makers read low and one reads high because of its pools' fees, so the gate as 10 Dec read it (every token within 2x) is still not met. Numbers and the four failures in [`docs/depth-audit.md`](docs/depth-audit.md) |
+| Comparing depth with Jupiter | The Rust service was tested against read-only aggregator quotes. Several tokens were outside the factor-of-two target. [Reproduction instructions and model limits](docs/depth-audit.md). |
 | The service and recovery | 84 offline tests passed on 12 Dec. They cover the read API, preview authentication and activation, delegated payer funding, crank replacement and reseeding at the last fresh levels after a full wipe. The recovery test decodes signed transactions sent to a mock RPC. LiteSVM separately checks page replacement and refusals. |
 | `/healthz` does not flap | It did: feed-kit's route answered 503 after 30 s without a landed post while the service posts once a minute, so a healthy reporter read as down for half of every minute. The service served its own copy (round 4); feed-kit's router now takes the silence (rollup-kit round 5), and the service builds it with the price age the indices accept (two intervals) and nests its API under it, its copy deleted: `run::tests::health_holds_between_two_price_ticks` failed on the old wiring and passes on this one |
 | The relay, note guard, Privy token checks, rule form, embed and attribution | `pnpm typecheck` and 58 tests passed on 12 Dec. Disposable keys sign and co-sign the exact previewed rule. A mock RPC confirms the signature after an ambiguous relay response. Worker tests include concurrent submissions and 50 structured notes with a mocked provider. |
@@ -76,7 +79,7 @@ Not verified:
 * **Public validator behavior.** A full-day crank, recovery after a hosted restart and behavior on a private TEE remain unverified.
 * **`Roll` run by its crank.** A Roll crank is created and cancelled on the local rollup, but its first run is a day and an hour of slots after it is made (`Roll` refuses less than a day), longer than any local run. `Roll` itself runs in LiteSVM.
 * **A real rollup restart.** Both full reset cases now have local tests. A retained payer can replace a missing page only with proof at the previous address. The service refuses partial loss with surviving state references. Actual MagicBlock restart behavior remains unobserved.
-* **The depth gate.** 16 of 20 tokens within 2x, not all. Liquidity at private market makers (Archer, BisonFi, GoonFi, Scorch) is not in CoinGecko's pool data, so tokens traded mostly there are underestimated; pools of programs the service cannot walk still rest on their trades; fees are left out, which flatters pools whose fee is far above the cheapest venue's (one overestimate). Two audits ten minutes apart on one day, 15 coins a sector.
+* **Depth accuracy.** The deployed constant-product reader and the native on-chain tick reader are different estimators. Neither can observe all private liquidity. Repeat the [audit](docs/depth-audit.md) before using either estimate for a decision.
 * **The publication Worker in production.** Public publishing needs a funded relayer, an initialized registry and production D1. The signed rehearsal uses a local Worker and local D1. The note providers still need live checks.
 * **Privy sign-in.** Chrome loaded the real application configuration and email form. The signing rehearsal uses a separate test identity. Email verification and production wallet creation still need a human login.
 * **The vinext (Workers) build of the app.** The app was built and served with Next on Node only.
@@ -120,6 +123,15 @@ Not verified:
 | `Roll`'s crank period | 86,400 s of 50 ms slots (1,728,000) lands up to two minutes either side of a day at the measured slot times. When early, `Roll` refuses (less than a day) and the runner parks the crank after 10 failures in about 13 s, so it does not roll again until a reseed schedules a new one. **Fixed** in the service: a day and an hour (1,800,000 slots) |
 
 ## Setup
+
+Clone into sibling directories. The [environment example](.env.example) lists optional settings for connected services.
+
+```sh
+git clone https://github.com/Ansh-699/longtail-rollup-kit.git rollup-kit
+git -C rollup-kit checkout 393ccc8f37169e34152902b6f7e5bac47e758cb0
+git clone https://github.com/Ansh-699/longtail-depthmark.git depthmark
+cd depthmark
+```
 
 From a clean clone. Prerequisites: Rust (stable, with rustfmt and clippy), an Agave release that provides `cargo-build-sbf` (`toolchain/runtime.env` has the pins and what was used), Node 24 and pnpm 10.
 
@@ -242,7 +254,7 @@ One Pinocchio program (`programs/depthmark`), 17 instructions, built on rollup-k
 
 ## Built from 1 Dec 2026
 
-Everything in this repository was written in the hackathon window: the first commit is `4078a4a` on 9 Dec 2026 and the work in this README is from 9 to 12 Dec 2026. It depends on rollup-kit, a separate repository also started on 9 Dec 2026 (`d834c5a`), whose README says it was extracted from Equinox v2.
+Between 9 and 13 December we built the Pinocchio index, measurement engine, live reader, animated sector surface, rule comparisons, basket coverage and venue outage tests. This submission is a source snapshot. The common rollup client is a separate pinned dependency.
 
 * 9 Dec: the depth maths, capped weights and the rule language; the program and its LiteSVM suites, the reader crate and a consumer program; the TypeScript client with Rust-written ABI fixtures; the service (snapshot, audit, reporter, rebalance, read API, loops); the Worker; the web app pages.
 * 10 Dec, evening: the runs on the local rollup, and what they showed fixed: `ScheduleCrank`'s first run, `CancelCrank` with the payer as the cranks' authority, the service cancelling replaced cranks, `Roll`'s crank period.

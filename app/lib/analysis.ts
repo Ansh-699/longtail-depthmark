@@ -39,3 +39,32 @@ export function venues(rows: Pick<Chosen, "mint">[], tokens: Pick<TokenRow, "min
   }
   return [...totals].sort((a, b) => b[1] - a[1]);
 }
+
+/** Each token must cover its own slice. Extra depth in a different token cannot cover a shortfall. */
+export function basketExit(rows: Chosen[], tokens: TokenRow[], excluded: string[], target: number, key: "wSellBps" | "wCapBps") {
+  if (!Number.isFinite(target) || target <= 0 || rows.some(r => !Number.isInteger(r[key]) || r[key] < 0)
+    || rows.reduce((sum,r) => sum + r[key],0) !== 10000 || new Set(rows.map(r => r.mint)).size !== rows.length) return null;
+  const byMint = new Map(tokens.map(t => [t.mint,t]));
+  let capacity = Infinity, shortfall = 0, limited = 0;
+  let first: Chosen | undefined;
+  for (const row of rows) {
+    if (!row[key]) continue;
+    const token = byMint.get(row.mint);
+    if (!token) return null;
+    const weight = row[key] / 10000;
+    const available = token.pools.reduce((sum,p) =>
+      sum + (excluded.includes(p.dex) || p.sellableUsd <= 0 ? 0 : p.sellableUsd), 0);
+    if (!Number.isFinite(available)) return null;
+    if (available / weight < capacity) {
+      capacity = available / weight;
+      first = row;
+    }
+    const gap = target * weight - available;
+    if (gap > 0.000001) {
+      shortfall += gap;
+      limited++;
+    }
+  }
+  if (!first) return null;
+  return { capacity, first, shortfall: Math.min(shortfall,target), limited };
+}

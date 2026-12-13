@@ -28,6 +28,9 @@ export default function Methodology() {
       <p>The backtest applies the current weights to up to 30 daily closes. Each date needs a price for every constituent. A seven-day change needs a close exactly seven calendar days earlier. The chart window changes which dates you see and keeps the original starting level.</p>
       <h2>Reading a comparison</h2>
       <p>The gap compares the sellable-weighted level to the cap-weighted level. Active share is half the sum of absolute weight differences. The shift for one token is its sellable weight minus its cap weight, expressed in percentage points.</p>
+      <h2>Testing a basket exit</h2>
+      <p>For a target of $100,000 and a 5% weight, that token must supply $5,000. If its pools can supply $3,000, the shortfall is $2,000. Total covered dollars sum the smaller of each allocation and its available depth. The first limit divides each token’s depth by its weight and takes the smallest result. A token with zero weight imposes no limit.</p>
+      <p>The outage test removes each venue in turn. It chooses the largest increase in uncovered dollars for the sellable-weighted basket. The checkboxes let you combine outages. We keep weights fixed and assume independent pools, with no replacement trades, fees or price updates between legs.</p>
       <p>Pin a preview to compare two rules. Turnover is the portion of the sellable-weighted portfolio that would need to change. On an index page you can remove a trading venue from every constituent at once. On a token page you can remove individual pools. Both calculations keep other liquidity fixed and exclude tokens outside the selected sector.</p>
       <p><a href="/create">Try the rule editor</a></p>
     </article>

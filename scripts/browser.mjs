@@ -103,6 +103,16 @@ try {
   await page.waitForLoadState("networkidle");
   await page.getByText("Sample closing level").waitFor();
   await page.getByText("Sample confidence ±0.12%", {exact:true}).waitFor();
+  const size = page.getByLabel("Exit target · USD");
+  await size.fill("-2");
+  await page.getByText(/Enter a positive whole dollar/).waitFor();
+  await size.fill("1000000000");
+  const meters = page.getByRole("meter");
+  assert.equal(await meters.count(),2);
+  await page.getByRole("button",{name:/Test worst single outage/}).click();
+  await page.getByText(/^Offline ·/).waitFor();
+  await page.getByRole("button",{name:"Restore all venues"}).click();
+  await size.fill("100000");
   await capture("index-page");
   await page.getByText("What if a trading venue goes offline?").click();
   const venues = page.locator(".venue-test");
@@ -115,7 +125,9 @@ try {
   await capture("venues");
   for (const venue of await included.all()) await venue.uncheck();
   assert.match(await venues.locator("strong").innerText(), /100.00% lost/);
+  for (const m of await meters.all()) assert.equal(await m.getAttribute("aria-valuenow"),"0");
   await venues.getByRole("button", {name:"Reset venues"}).click();
+  for (const m of await meters.all()) assert.ok(Number(await m.getAttribute("aria-valuenow"))>0);
   assert.equal(await venues.locator("strong").innerText(), total);
   await page.getByRole("button", {name:"Exit ratio"}).click();
   assert.equal(await page.locator("tbody a").first().innerText(), "III");

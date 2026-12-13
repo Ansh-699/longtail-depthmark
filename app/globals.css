@@ -343,3 +343,19 @@ code,pre { font-family:var(--mono),monospace; font-size:.9em }
 }
 
 .market-time { font-size: 0.82rem; font-variant-numeric: tabular-nums; margin: 0 0 0.75rem; }
+
+.basket { margin:32px 0 0; padding:clamp(16px,3vw,32px); background:var(--panel); border:1px solid var(--line); border-radius:18px }
+.basket .headline { gap:16px; flex-wrap:wrap; margin:0 }
+.basket label { color:var(--muted); font-size:13px }
+.basket input { margin-left:12px; width:9rem; padding:9px 12px; color:var(--ink); background:#080f1e; border:1px solid #405378; border-radius:8px; font:inherit }
+.basket h2,.basket h3 { margin:0 }
+.basket p { margin:10px 0; overflow-wrap:anywhere }
+.baskets { display:grid; grid-template-columns:1fr 1fr; gap:16px; margin:22px 0 10px }
+.basket-result { background:#0a1121; border-radius:12px; padding:20px; min-width:0 }
+.basket-result h3 { font-size:15px; color:var(--accent) }
+.basket-result + div h3 { color:var(--twin) }
+.basket-result .liquidity { display:block; margin-top:12px }
+.basket-result + div .liquidity i { background:var(--twin) }
+.basket-amount { display:block; font-size:clamp(28px,3.6vw,42px); font-weight:550; letter-spacing:-.04em }
+.basket-amount small { font-size:14px; letter-spacing:0; color:var(--muted) }
+@media (max-width:740px) { .baskets { grid-template-columns:minmax(0,1fr) } .basket-result {padding:15px} }

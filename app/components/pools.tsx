@@ -1,8 +1,8 @@
 "use client";
 import { Attribution } from "./attribution";
 import { useState } from "react";
-import { scenario } from "../lib/analysis";
-import type { TokenRow } from "../lib/api";
+import { basketExit, scenario } from "../lib/analysis";
+import type { Chosen, TokenRow } from "../lib/api";
 import { pct, short, usd } from "../lib/format";
 
 export function Pools({ row, impact }: { row: TokenRow; impact: string }) {
@@ -67,13 +67,58 @@ export function Pools({ row, impact }: { row: TokenRow; impact: string }) {
   );
 }
 
-export function Venues({ amounts }: { amounts: [string, number][] }) {
+export function Venues({ amounts, rows, tokens, indexId, impact }: {
+  amounts: [string, number][]; rows: Chosen[]; tokens: TokenRow[]; indexId: number; impact: string;
+}) {
+  const [size, setSize] = useState("100000");
+  const target = /^\d{1,10}$/.test(size) ? Number(size) : 0;
   const [excluded, setExcluded] = useState<string[]>([]);
   const total = amounts.reduce((sum, [, amount]) => sum + amount, 0);
   const active = amounts.filter(([dex]) => !excluded.includes(dex));
   const remaining = active.reduce((sum, [, amount]) => sum + amount, 0);
   if (!total) return null;
-  return (
+  const methods = [["wSellBps","Sellable weights"],["wCapBps","Cap weights"]] as const;
+  const loss = (key: typeof methods[number][0], off: string[]) => basketExit(rows, tokens, off, target, key);
+  const worst = target ? amounts.map(([venue]) => ({ venue, gap: loss("wSellBps",[venue])?.shortfall ?? 0 }))
+    .sort((a,b) => b.gap-a.gap)[0] : null;
+  const baseGap = loss("wSellBps",[])?.shortfall;
+  return <>
+    <section className="basket" aria-label="Basket exit test">
+      <div className="headline">
+        <h2>Can the whole basket exit?</h2>
+        <label>Exit target · USD
+          <input inputMode="numeric" value={size} aria-invalid={!target} onChange={e => setSize(e.target.value)} />
+        </label>
+      </div>
+      <p className="muted">Each token must cover its own share of the sale at {impact} modeled impact. Spare capacity in another token cannot fill the gap.</p>
+      {!target ? <p role="alert">Enter a positive whole dollar amount of up to ten digits.</p> :
+        <div className="baskets" aria-live="polite">
+          {methods.map(([key,name]) => {
+            const exit = loss(key,excluded);
+            if (!exit) return <div key={key}>{name} · Incomplete weights or pool data</div>;
+            const { first, capacity, shortfall, limited } = exit;
+            const covered = Math.max(0,1-shortfall/target);
+            return <div key={key} className="basket-result">
+              <h3>{name}</h3>
+              <span className="basket-amount">{usd(target-shortfall)} <small>covered</small></span>
+              <div role="meter" aria-label={name + " covered"} aria-valuemin={0} aria-valuemax={100}
+                aria-valuenow={Number((covered*100).toFixed(5))} className="liquidity"><i style={{width:covered*100+"%"}} /></div>
+              <p>{limited ? (shortfall < 1 ? "Under $1" : usd(shortfall)) + " short across " + limited + (limited === 1 ? " token" : " tokens") : "Every allocation fits"}</p>
+              <p className="muted">First limit · <a href={`/token/${first.mint}?index=${indexId}`}>{first.symbol || short(first.mint)}</a> at a basket size of {usd(capacity)}</p>
+            </div>;
+          })}
+        </div>}
+      <div className="headline">
+        {excluded.length ? <>
+          <p>Offline · {excluded.join(", ")}</p>
+          <button className="text-button" onClick={() => setExcluded([])}>Restore all venues</button>
+        </> : worst && baseGap !== undefined && worst.gap > baseGap + .000001 ?
+          <button className="text-button" onClick={() => setExcluded([worst.venue])}>Test worst single outage · {worst.venue}</button> :
+          target && baseGap !== undefined && <p>Removing any one venue adds no sellable-weighted shortfall at this size.</p>}
+      </div>
+      <p className="muted">Covered dollars sum partial exits. The first limit is where selling in exact weights stops working. Estimates omit fees, rerouting and other orders. No swap is submitted.</p>
+      <Attribution />
+    </section>
     <details className="venue-test">
       <summary>What if a trading venue goes offline?</summary>
       <div className="headline">
@@ -91,5 +136,5 @@ export function Venues({ amounts }: { amounts: [string, number][] }) {
       ))}
       <Attribution />
     </details>
-  );
+  </>;
 }

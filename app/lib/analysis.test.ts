@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { Chosen, PoolRow } from "./api";
-import { compareWeights, scenario, shift, venues } from "./analysis";
+import type { Chosen, PoolRow, TokenRow } from "./api";
+import { basketExit, compareWeights, scenario, shift, venues } from "./analysis";
 import { candleDate, nearestIndex, windowPoints } from "./chart";
 import { canonical, DEFAULT_RULE, editableRule } from "./rule";
 
@@ -48,4 +48,15 @@ it("groups the counted pools of current constituents only", () => {
     {mint:"b", pools:[pool("first", 25)]},
     {mint:"outside", pools:[pool("third", 700)]},
   ])).toEqual([["first", 70], ["second", 50]]);
+});
+
+it("limits a proportional sale at the first exhausted constituent even when total liquidity exceeds the order", () => {
+  const rows = [{mint:"a",wSellBps:8000,wCapBps:5000},{mint:"b",wSellBps:2000,wCapBps:5000}] as Chosen[];
+  const tokens = [{mint:"a",pools:[{dex:"X",sellableUsd:200}]},{mint:"b",pools:[{dex:"Y",sellableUsd:30}]}] as TokenRow[];
+  expect(basketExit(rows,tokens,[],100,"wSellBps")).toMatchObject({capacity:150,shortfall:0,limited:0});
+  expect(basketExit(rows,tokens,[],100,"wCapBps")).toMatchObject({capacity:60,shortfall:20,first:rows[1]});
+  expect(basketExit(rows,tokens,["Y"],100,"wSellBps")).toMatchObject({capacity:0,shortfall:20,limited:1});
+  expect(basketExit(rows,tokens,["Y","X"],100,"wSellBps")?.shortfall).toBe(100);
+  expect(basketExit(rows,tokens.slice(1),[],100,"wSellBps")).toBeNull();
+  expect(basketExit(rows.slice(1),tokens,[],100,"wSellBps")).toBeNull();
 });

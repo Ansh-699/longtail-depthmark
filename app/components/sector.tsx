@@ -52,13 +52,14 @@ export function Sector({ view, weekly }: { view: IndexView; weekly: Note | null 
           </aside>
         )}
       </div>
+      {view.snapshot && <Venues key={id} amounts={venues(rows, view.snapshot.tokens)} rows={rows}
+        tokens={view.snapshot.tokens} indexId={id} impact={impact} />}
       <h2>Constituents</h2>
       {!rows.length ? <p className="muted">No weights yet.</p> : <>
         <p className="muted">Shift is the sellable weight minus the cap weight, in percentage points. Select a token to test how losing a pool would affect its exit ratio.</p>
         <Weights rows={rows} indexId={id} pools={pools} />
         <Attribution />
       </>}
-      <Venues amounts={venues(rows, view.snapshot?.tokens ?? [])} />
       {selection && selection.dropped.length > 0 && (
         <details>
           <summary>Excluded tokens ({selection.dropped.length})</summary>
