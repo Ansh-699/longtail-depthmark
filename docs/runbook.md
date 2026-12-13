@@ -1,6 +1,6 @@
 # Runbook
 
-How to deploy and operate Depthmark. None of this has been done on a cluster yet: the steps are written from the scripts and the service as they stand, and each says what checks it. Every script is a dry run unless given `--send`.
+Deployment and initialization default to a dry run. The signed browser rehearsal below sends transactions only to two disposable local validators. The public market dashboard remains read-only.
 
 ## Before anything
 
@@ -21,6 +21,14 @@ DEPTHMARK_PROGRAM_ID=$ID cargo build-sbf --manifest-path programs/depthmark/Carg
 The program is loaded as upgradeable with another throwaway keypair as its upgrade authority, the only key `InitRegistry` accepts; the script signs as it.
 
 `local-rollup.sh` needs fixed ports (8899, 7799), so one run at a time on a machine: a second caller waits on its lock, in the order callers came (exit 75 if it gives up). It wants 8.1 GB free for the rollup's ledger plus 0.17 GB a minute of the run and a 0.3 GB floor (`LOCAL_ROLLUP_MINUTES`, default 2: this script takes under a minute or two once it holds the lock): it exits 73 without starting when the disk has less, 74 when free space falls under the floor during the run, and 70 when a validator or helper does not come up. Those four are the launcher's outcomes, not failed checks. The script exits 1 on any failed check. With the two validators alone it runs 52 checks; with Hydra's crank runner (`LOCAL_ROLLUP_CRANKER=1 ../rollup-kit/scripts/local-rollup.sh ... --send --require-crank`) 55, adding that the crank runs `UpdateLevel` by itself once an interval and that the crank a rebalance replaced stops. Without the runner, the run that a crank would make is sent by hand. `--squat` adds a stranger who funds every address the program used before the nonces and, before each page, the state and the first crank are made, the address of the nonce about to be sent (78 checks with the runner): each such make must be refused with `AddressTaken` and succeed at the next nonce, and nothing may be made at an old address. All three passed on 11 Dec 2026, late, at `0c128ec` (47 and 50 checks earlier that day, before the nonces); what they measured is in the README.
+
+## Publish from Chrome on an isolated rollup
+
+From the repository root run `bash scripts/publish-e2e.sh` with `COINGECKO_API_KEY` set to a Pro key. Allow for a sector measurement of up to 300 CoinGecko requests plus candles and subsequent price polls. The service reads Solana pool accounts through `POOLS_RPC_URL` if set. Use a read-only mainnet endpoint for those reads.
+
+Use Node 24, Chrome, pnpm, the Solana CLI with SBF tools, Rust, local MagicBlock validators with Hydra, Wrangler 4 and the sibling rollup-kit checkout. Set `WRANGLER` to the binary path if needed. Install the project and kit dependencies first. Allow at least 10 GB of free disk for the ledgers plus build space. Keep loopback ports 18171 through 18173 free.
+
+The test builds a temporary copy of the app with a local identity issuer. Chrome signs the rule with a new Ed25519 key. The local Worker checks authentication, co-signs and records the relay in local D1. The test replays the signed request and verifies the same signature, checks the active specification on the base validator and waits for an independent update of the ephemeral level on MagicBlock. It never attempts an email login or a public deployment. A cold measurement can take over 30 seconds. Leave the browser open during preview and wait for the first level after confirmation.
 
 ## Deploy and initialise
 

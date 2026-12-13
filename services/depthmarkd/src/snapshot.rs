@@ -182,16 +182,17 @@ async fn multi(
     query: &[(&str, &str)],
     calls: &mut usize,
 ) -> Result<Vec<Value>> {
-    let mut documents = vec![];
-    for chunk in addresses.chunks(MULTI) {
-        let path = format!(
-            "onchain/networks/{NETWORK}/{kind}/multi/{}",
-            chunk.join(",")
-        );
-        documents.push(source.get(&path, query).await?);
-        *calls += 1;
-    }
-    Ok(documents)
+    let paths: Vec<_> = addresses
+        .chunks(MULTI)
+        .map(|chunk| {
+            format!(
+                "onchain/networks/{NETWORK}/{kind}/multi/{}",
+                chunk.join(",")
+            )
+        })
+        .collect();
+    *calls += paths.len();
+    source.get_many(paths, query).await
 }
 
 /// Runs `rule` against `source` at `now_s`. `members` are the mints in the
@@ -296,9 +297,13 @@ pub async fn build_with(
     // USDC, USDT or SOL, then their composition.
     let mut listed: HashMap<&str, Vec<String>> = HashMap::new();
     let mut wanted: Vec<String> = vec![];
-    for mint in &mints {
-        let path = format!("onchain/networks/{NETWORK}/tokens/{mint}/pools");
-        let mut found: Vec<PoolInfo> = cg::pools(&source.get(&path, &[("page", "1")]).await?)?
+    let paths = mints
+        .iter()
+        .map(|mint| format!("onchain/networks/{NETWORK}/tokens/{mint}/pools"))
+        .collect();
+    let listings = source.get_many(paths, &[("page", "1")]).await?;
+    for (mint, document) in mints.iter().zip(listings) {
+        let mut found: Vec<PoolInfo> = cg::pools(&document)?
             .into_iter()
             .filter(|pool| {
                 (pool.base_mint == *mint && depth::is_quote(&pool.quote_mint))
@@ -387,7 +392,8 @@ pub async fn build_with(
     for (coin, bare) in universe.iter().zip(ranked) {
         let token = tokens.get(&coin.mint);
         let mut seen_pools = vec![];
-        for (i, (info, pool)) in bare.into_iter().enumerate() {
+        let mut tapes = vec![];
+        for (i, (info, mut pool)) in bare.into_iter().enumerate() {
             // The walk in dollars at the quote token's price in this pool,
             // as the quote reserve that would pay the same.
             let walked_depth_usd = walks
@@ -398,21 +404,22 @@ pub async fn build_with(
             let needs_tape = i < MAX_POOLS
                 && seasoned_quote(&pool).is_ok()
                 && ((pool.concentrated && walked_depth_usd.is_none()) || extra.control_tapes);
-            let tape = if needs_tape {
-                let path = format!("onchain/networks/{NETWORK}/pools/{}/trades", info.address);
-                calls += 1;
-                cg::trades(&source.get(&path, &[]).await?, &coin.mint)?
-            } else {
-                vec![]
-            };
-            seen_pools.push((
-                info,
-                depth::Pool {
-                    tape,
-                    walked_depth_usd,
-                    ..pool
-                },
-            ));
+            if needs_tape {
+                tapes.push((
+                    i,
+                    format!("onchain/networks/{NETWORK}/pools/{}/trades", info.address),
+                ));
+            }
+            pool.walked_depth_usd = walked_depth_usd;
+            seen_pools.push((info, pool));
+        }
+        calls += tapes.len();
+        let (positions, paths): (Vec<_>, _) = tapes.into_iter().unzip();
+        for (i, document) in positions
+            .into_iter()
+            .zip(source.get_many(paths, &[]).await?)
+        {
+            seen_pools[i].1.tape = cg::trades(&document, &coin.mint)?;
         }
         let depth_pools: Vec<_> = seen_pools.iter().map(|(_, pool)| pool.clone()).collect();
         let sellable = sellable_value(&depth_pools, rule.impact_bps);

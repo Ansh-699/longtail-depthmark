@@ -9,7 +9,6 @@
  * | `POST /api/preview` | the service's preview, for signed-in users |
  * | `GET /api/note/{id}` | today's note for an index, if one passed its checks |
  *
- * Never deployed in this round: no account, no keys.
  */
 import { createKeyPairSignerFromBytes, getSignatureFromTransaction, getTransactionDecoder, type Address } from "@solana/kit";
 import { coSign } from "rollup-kit-web";
@@ -49,7 +48,7 @@ export interface Env {
   ANTHROPIC_MODEL?: string;
 }
 
-export const ATTRIBUTION = "Data by CoinGecko API. On-chain data provided by GeckoTerminal.";
+const ATTRIBUTION = "Data by CoinGecko API. On-chain data provided by GeckoTerminal.";
 const MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
 
 const reply = (body: unknown, status = 200, headers: Record<string, string> = {}) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
@@ -127,10 +126,11 @@ async function relay(request: Request, env: Env): Promise<Response> {
     const old = await env.DB.prepare("SELECT signature FROM relays WHERE privy_user = ? AND signature = ?").bind(who, signature).first();
     return old ? reply({ signature, spec: check.spec }) : reply({ error: `The relay publishes up to ${MAX_PER_USER} indices per account.` }, 429);
   }
+  // Match the commitment used by Kit when the browser requested this blockhash.
   const sent = await fetch(env.L1_RPC_URL, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "sendTransaction", params: [btoa(Array.from(signed, (b) => String.fromCharCode(b)).join("")), { encoding: "base64" }] }),
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "sendTransaction", params: [btoa(Array.from(signed, (b) => String.fromCharCode(b)).join("")), { encoding: "base64", preflightCommitment: "confirmed" }] }),
   }).catch(() => null);
   const answer = await sent?.json().catch(() => null) as { result?: string; error?: { message?: string } } | null;
   if (answer?.error) {

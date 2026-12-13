@@ -1,7 +1,8 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
-  experimental: { cpus: 2 },
+  // Cold sector previews can exceed the default 30s rewrite timeout.
+  experimental: { cpus: 2, proxyTimeout: 210_000 },
   // Browser requests stay same-origin, including Privy-authorized POSTs.
   async rewrites() {
     const api = process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, "");

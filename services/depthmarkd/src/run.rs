@@ -1287,9 +1287,11 @@ mod tests {
         }
     }
 
+    type DecodedInstruction = (usize, Vec<usize>, Vec<u8>);
+
     /// The account keys and the instructions `(program, accounts, data)`
     /// of a legacy wire transaction, as the kit signs them.
-    fn decode(wire: &[u8]) -> (Vec<Pubkey>, Vec<(usize, Vec<usize>, Vec<u8>)>) {
+    fn decode(wire: &[u8]) -> (Vec<Pubkey>, Vec<DecodedInstruction>) {
         let short = |at: &mut usize| {
             let (mut value, mut shift) = (0usize, 0);
             loop {

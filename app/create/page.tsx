@@ -268,6 +268,7 @@ function Composer() {
           </button>
         )}
         </fieldset>
+        {!DEMO && session.signedIn && !session.wallet.address && <p role="status">Finish setting up your Solana wallet to publish.</p>}
         {state.error && (
           <p className="error" role="alert">
             {state.error}

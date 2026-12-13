@@ -218,7 +218,9 @@ describe("Privy tokens", () => {
     };
     let sent = 0;
     vi.stubGlobal("fetch", async (_url: string, options: RequestInit) => {
-      const wire = Buffer.from(JSON.parse(String(options.body)).params[0], "base64");
+      const [encoded, config] = JSON.parse(String(options.body)).params;
+      expect(config).toEqual({ encoding: "base64", preflightCommitment: "confirmed" });
+      const wire = Buffer.from(encoded, "base64");
       const signature = getSignatureFromTransaction(getTransactionDecoder().decode(wire));
       sent++;
       return Response.json(sent === 1 ? { error: { message: "preflight" } } : { result: signature });

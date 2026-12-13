@@ -8,6 +8,8 @@ The separate program and service support publishing an index from a rule. Solana
 
 Built for the Analytics, Data & Media track.
 
+To exercise publishing with live CoinGecko measurements, follow the [signed browser rehearsal](docs/runbook.md#publish-from-chrome-on-an-isolated-rollup). It uses local Solana, MagicBlock, Hydra, Wrangler and D1. The disposable identity is confined to a temporary build. The normal login is email through Privy and the creator signs with the linked embedded Solana wallet.
+
 The interactive 3D surface highlights up to three active sectors with the lowest sellable shares. Select a marker to compare its cash estimate, market cap and backtest. The percentages come from each snapshot. The moving waves illustrate the comparison, and the chart below applies today’s weights to historical daily closes. The controls work by keyboard, and motion pauses when the surface is offscreen or the tab is hidden. Reduced motion starts the scene paused.
 
 [One-minute walkthrough](docs/depthmark.mp4) · [English captions](docs/depthmark.srt)
@@ -73,10 +75,10 @@ Not verified:
 * **`Roll` run by its crank.** A Roll crank is created and cancelled on the local rollup, but its first run is a day and an hour of slots after it is made (`Roll` refuses less than a day), longer than any local run. `Roll` itself runs in LiteSVM.
 * **A real rollup restart.** Both full reset cases now have local tests. A retained payer can replace a missing page only with proof at the previous address. The service refuses partial loss with surviving state references. Actual MagicBlock restart behavior remains unobserved.
 * **The depth gate.** 16 of 20 tokens within 2x, not all. Liquidity at private market makers (Archer, BisonFi, GoonFi, Scorch) is not in CoinGecko's pool data, so tokens traded mostly there are underestimated; pools of programs the service cannot walk still rest on their trades; fees are left out, which flatters pools whose fee is far above the cheapest venue's (one overestimate). Two audits ten minutes apart on one day, 15 coins a sector.
-* **The publication Worker in production.** The separate publication service, D1, KV and both model providers still need a live check. The local tests use SQLite and mock network calls.
-* **Privy sign-in.** The browser rehearsal used the fixture mode with signing off. A live app id, Solana-enabled wallet and funded relayer are required for the signed flow.
+* **The publication Worker in production.** Public publishing needs a funded relayer, an initialized registry and production D1. The signed rehearsal uses a local Worker and local D1. The note providers still need live checks.
+* **Privy sign-in.** Chrome loaded the real application configuration and email form. The signing rehearsal uses a separate test identity. Email verification and production wallet creation still need a human login.
 * **The vinext (Workers) build of the app.** The app was built and served with Next on Node only.
-* **The service's loops against a cluster** (`depthmarkd run`): every decision in them is a tested pure function and the top-up job ran against mocks, but no transaction was sent and no live price was posted. The instructions it sends are byte-checked against the program's fixtures, and the same calls (top-up, pages, reseed, schedule and cancel cranks) passed on the local rollup from `local-e2e.mjs`, not from the service.
+* **Public service operation.** The rehearsal starts the actual daemon on isolated validators. Continuous operation against public validators, a full day of cranks and a public rollup restart remain unverified.
 * A deployable program id: the program builds with a placeholder address nobody holds a key for. Hosted CI is separate from the local results listed here.
 
 ### What the local rollup measured
@@ -296,4 +298,4 @@ toolchain/runtime.env    .github/workflows/ci.yml   .env.example
 
 ### Private CI
 
-GitHub Actions checks out [rollup-kit](https://github.com/Ansh-699/rollup-kit) as a sibling directory at `8ee6af97ba10b9f2fcca111fc0630cd52971e1ca`. The repository secret `ROLLUP_KIT_SSH_KEY` holds a dedicated read-only key. To reproduce locally, clone the kit beside this project, check out the pinned revision and run `pnpm install --frozen-lockfile` in the kit first.
+GitHub Actions checks out [rollup-kit](https://github.com/Ansh-699/rollup-kit) as a sibling directory at `be1a8d137b97467d72805eb9e292a1bfe6c7ac2d`. The repository secret `ROLLUP_KIT_SSH_KEY` holds a dedicated read-only key. To reproduce locally, clone the kit beside this project, check out the pinned revision and run `pnpm install --frozen-lockfile` in the kit first.

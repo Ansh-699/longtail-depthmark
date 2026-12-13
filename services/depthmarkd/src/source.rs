@@ -12,6 +12,7 @@ use feed_kit::{
     rpc::Rpc,
     solana::{b58, Pubkey},
 };
+use futures_util::{stream, StreamExt, TryStreamExt};
 use serde_json::{json, Value};
 
 use crate::onchain::{self, Account};
@@ -76,6 +77,15 @@ impl Source {
                 })
                 .collect(),
         }
+    }
+
+    /// Keep independent reads in order and leave request pacing to feed-kit's shared budget.
+    pub async fn get_many(&self, paths: Vec<String>, query: &[(&str, &str)]) -> Result<Vec<Value>> {
+        stream::iter(paths)
+            .map(|path| async move { self.get(&path, query).await })
+            .buffered(4)
+            .try_collect()
+            .await
     }
 
     /// `GET path?query`, as JSON.
