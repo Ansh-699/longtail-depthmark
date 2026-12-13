@@ -23,7 +23,7 @@ export interface Session {
 const SIGNED_OUT: Session = { ready: false, enabled: false, signedIn: false, wallet: noSigner, login() {}, token: async () => null };
 export const SessionContext = createContext<Session>(SIGNED_OUT);
 
-// The fixture-only bundle has no login path and ships no wallet SDK.
+// The read-only bundle has no login path and ships no wallet SDK.
 const Provider = process.env.NEXT_PUBLIC_DEMO === "1" ? null : lazy(() => import("./privy-provider"));
 
 export function Auth({ children }: { children: ReactNode }) {

@@ -8,7 +8,9 @@ import { DepthSurface } from "./surface";
 import { type Sector, title } from "../lib/landscape";
 
 export function Landscape({ sectors }: { sectors: Sector[] }) {
-  const [selected, setSelected] = useState(0);
+  const [choice, choose] = useState<number | undefined>();
+  const selected = Math.max(0, sectors.findIndex(s => s.id === choice));
+  const setSelected = (i: number) => choose(sectors[i]?.id);
   const current = sectors[selected];
   const impact = current && bps(current.impactBps);
   return (
@@ -22,7 +24,7 @@ export function Landscape({ sectors }: { sectors: Sector[] }) {
             Solana liquidity indices
           </div>
           <h1 id="title">What a sector is worth</h1>
-          <p className="lede">Compare market cap with the cash a seller could actually take out of Solana liquidity pools.</p>
+          <p className="lede">Compare market cap with estimated proceeds from selling into Solana liquidity pools.</p>
         </div>
         {current && <DepthSurface sectors={sectors} selected={selected} select={setSelected}/>}
       </section>
@@ -44,7 +46,7 @@ export function Landscape({ sectors }: { sectors: Sector[] }) {
             <div aria-live="polite" key={current.id} className="readout">
               <p>Sellable at {impact} price impact</p>
               <strong className="big">{usd(current.sellableUsd)}</strong>
-              <p className="explain">A seller could access <b>{pct(current.sellableShare)}</b> of the sector’s market cap before prices fall {impact}.</p>
+              <p className="explain">We estimate a seller could access <b>{pct(current.sellableShare)}</b> of the sector’s market cap before prices fall {impact}.</p>
             </div>
             <dl className="metrics">
               <div><dt>Market cap</dt><dd>{usd(current.marketCapUsd)}</dd></div>

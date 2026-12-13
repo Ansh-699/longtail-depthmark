@@ -12,6 +12,7 @@ export const metadata = {
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {
+  const market = process.env.NEXT_PUBLIC_MARKET_DATA === "1";
   const demo = process.env.NEXT_PUBLIC_DEMO === "1";
   return (
     <html lang="en" className={`${geist.variable} ${mono.variable}`}>
@@ -27,13 +28,13 @@ export default function RootLayout({ children }: { children: ReactNode }) {
               <a href="/#sectors">Sectors</a>
               <a href="/methodology">Methodology</a>
             </nav>
-            {demo && <span className="demo-flag">Sample data</span>}
+            {demo && <span className="demo-flag">{market ? "Market data" : "Sample data"}</span>}
             <a className="primary" href="/create"><span aria-hidden="true">+</span> Create index</a>
           </div>
         </header>
         <main className="frame">{children}</main>
         <footer className="frame">
-          <p>{demo ? "Invented prices and pools. Signing is disabled." : "Levels computed on MagicBlock. Estimates exclude fees and private quotes."}</p>
+          <p>{market ? "Pool reserve estimates exclude fees and private quotes. Read-only." : demo ? "Invented prices and pools. Signing is disabled." : "Levels computed on MagicBlock. Estimates exclude fees and private quotes."}</p>
           <Attribution />
         </footer>
       </body>

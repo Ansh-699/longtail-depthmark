@@ -96,6 +96,14 @@ export function LiveLevel({ id, initial }: { id: number; initial: LevelView | nu
     };
   }, [id]);
 
+  if (process.env.NEXT_PUBLIC_MARKET_DATA === "1") {
+    return initial && <div className="level" aria-live="polite">
+      <strong>{printLevel(initial.level)}</strong>
+      <span className="muted">cap-weighted {printLevel(initial.capLevel)}</span>
+      <span className="chip">gap {signedPct(initial.level / initial.capLevel - 1)}</span>
+      <span className="muted">Backtest close · {new Date(initial.publishTime * 1000).toISOString().slice(0, 10)} UTC</span>
+    </div>;
+  }
   if (!view || (now && now - view.publishTime >= 86_400)) return <p className="muted">Waiting for a current level.</p>;
   const stale = now && now - view.publishTime > 120;
   return (

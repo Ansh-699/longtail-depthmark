@@ -2,6 +2,7 @@
 import type { Point } from "./chart.js";
 
 export const API = typeof window === "undefined" ? (process.env.NEXT_PUBLIC_API_URL ?? "").replace(/\/$/, "") : "";
+export const MARKET = process.env.NEXT_PUBLIC_MARKET_DATA === "1";
 export const DEMO = process.env.NEXT_PUBLIC_DEMO === "1";
 
 export interface LevelView {

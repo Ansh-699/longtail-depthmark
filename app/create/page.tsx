@@ -6,7 +6,7 @@ import { CopyButton } from "../components/copy-button";
 import { Weights } from "../components/weights";
 import { compareWeights } from "../lib/analysis";
 import { IndexChart } from "../components/index-chart";
-import { DEMO, type Preview } from "../lib/api";
+import { DEMO, MARKET, type Preview } from "../lib/api";
 import { bps, pct, short, usd } from "../lib/format";
 import { Auth, useSession } from "../lib/privy";
 import { publish, type Published } from "../lib/publish";
@@ -14,13 +14,17 @@ import { canonical, DEFAULT_RULE, editableRule, minConstituents, problems, type 
 
 const CATEGORIES = ["artificial-intelligence", "ai-agents", "solana-meme-coins", "xstocks-ecosystem", "depin", "real-world-assets-rwa"];
 
-const SAMPLE_SECTORS = new Map([
+const SECTORS = new Map(MARKET ? [
+  ["solana-meme-coins", "Meme coins"],
+  ["solana-defi", "Solana DeFi"],
+  ["xstocks-ecosystem", "xStocks"],
+] : [
   ["artificial-intelligence", "AI agents"],
   ["sample-cloud-compute", "Cloud compute"],
   ["sample-data-networks", "Data networks"],
 ]);
 
-const initial: RuleForm = { ...DEFAULT_RULE, categories: [CATEGORIES[0]] };
+const initial: RuleForm = { ...DEFAULT_RULE, categories: [MARKET ? "solana-meme-coins" : CATEGORIES[0]] };
 
 function Composer() {
   const session = useSession();
@@ -31,7 +35,7 @@ function Composer() {
     const text = new URLSearchParams(location.hash.slice(1)).get("rule");
     if (text === null) return;
     const draft = editableRule(text);
-    if (!draft || (DEMO && (!SAMPLE_SECTORS.has(draft.categories.join()) || draft.include.length))) {
+    if (!draft || (DEMO && (!SECTORS.has(draft.categories.join()) || draft.include.length))) {
       setRestoreError("This rule uses settings unavailable here. Showing the default rule.");
       return;
     }
@@ -41,6 +45,7 @@ function Composer() {
   const [preview, setPreview] = useState<Preview | null>(null);
   const [previewError, setPreviewError] = useState("");
   const [requested, setRequested] = useState("");
+  const [revision, refresh] = useState(0);
   const [live, setLive] = useState(false);
   const [state, setState] = useState<{ busy?: boolean; error?: string; done?: Published }>({});
   const refused = useMemo(() => problems(form), [form]);
@@ -65,22 +70,32 @@ function Composer() {
   }
 
   useEffect(() => {
-    if (!baseline || DEMO) return;
-    const expiry = setTimeout(() => setBaseline(null), (baseline.snapshot.asOf + 600) * 1000 - Date.now());
+    if (!baseline || (DEMO && !MARKET)) return;
+    const expiry = setTimeout(() => setBaseline(null), (baseline.snapshot.asOf + (MARKET ? 900 : 600)) * 1000 - Date.now());
     return () => clearTimeout(expiry);
   }, [baseline]);
 
   useEffect(() => {
-    if (DEMO || !preview) return;
+    if ((DEMO && !MARKET) || !preview) return;
     const expiry = setTimeout(() => {
       setRequested("");
       setPreview(null);
-      if (!state.done) setPreviewError("The ten-minute preview expired. Preview the rule again to refresh the weights.");
-    }, (preview.snapshot.asOf + 600) * 1000 - Date.now());
+      if (MARKET) refresh(n => n + 1);
+      else if (!state.done) setPreviewError("The ten-minute preview expired. Preview the rule again to refresh the weights.");
+    }, (preview.snapshot.asOf + (MARKET ? 900 : 600)) * 1000 - Date.now());
     return () => clearTimeout(expiry);
   }, [preview, state.done]);
 
-  // Rerun freely on the sample. A live measurement spends a limited budget.
+  useEffect(() => {
+    if (!MARKET) return;
+    const update = () => { if (!document.hidden) refresh(n => n + 1); };
+    const timer = setInterval(update, 180000);
+    document.addEventListener("visibilitychange", update);
+    return () => { clearInterval(timer); document.removeEventListener("visibilitychange", update); };
+  }, []);
+
+  // Hosted previews share the same bounded market feed as the index pages.
+  const pinned = MARKET ? baseline?.canonicalRule : undefined;
   const measuring = !refused.length && (DEMO || (session.signedIn && requested === rule));
   useEffect(() => {
     if (!measuring || state.done) return;
@@ -92,12 +107,18 @@ function Composer() {
         const response = await fetch("/api/preview", {
           method: "POST", signal: controller.signal,
           headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
-          body: JSON.stringify({ rule }),
+          body: JSON.stringify({ rule, pinned }),
         });
         const result = await response.json();
         if (!response.ok) throw new Error(result.error || "Preview failed. Please retry.");
         if (result.canonicalRule !== rule) throw new Error("The preview returned a different rule.");
-        if (!controller.signal.aborted) setPreview(result);
+        if (MARKET && !((result.snapshot?.asOf + 900) * 1000 > Date.now())) throw new Error("Market snapshot expired.");
+        if (pinned && (result.baseline?.canonicalRule !== pinned || result.baseline.snapshot.asOf !== result.snapshot.asOf)) throw new Error("Unable to match both rules to one measurement.");
+        if (!controller.signal.aborted) {
+          if (pinned) setBaseline(result.baseline);
+          setPreviewError("");
+          setPreview(result);
+        }
       } catch (error) {
         if (!controller.signal.aborted) {
           setPreviewError(error instanceof Error ? error.message : "Preview failed.");
@@ -107,7 +128,7 @@ function Composer() {
       }
     }, 250);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [rule, measuring, state.done]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [rule, measuring, state.done, revision, pinned]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     const done = state.done;
@@ -147,7 +168,7 @@ function Composer() {
 
   const selection = !refused.length && preview?.canonicalRule === rule ? preview.snapshot.selection : null;
   const reference = baseline?.snapshot.selection;
-  const pinnedSector = DEMO && baseline ? SAMPLE_SECTORS.get(editableRule(baseline.canonicalRule)?.categories[0] ?? "") : null;
+  const pinnedSector = DEMO && baseline ? SECTORS.get(editableRule(baseline.canonicalRule)?.categories[0] ?? "") : null;
   const delta = reference && selection?.active ? compareWeights(reference.constituents, selection.constituents) : null;
   const nameTooLong = new TextEncoder().encode(name.trim()).length > 32;
   return (
@@ -166,10 +187,10 @@ function Composer() {
         </label>
         )}
         {DEMO ? <>
-          <p className="sample">Invented prices and pools. Change sectors to compare the same rule across markets.</p>
-          <label>Sample sector
+          <p className="sample">{MARKET ? "Compare current pool reserves and market caps across three Solana sectors." : "Invented prices and pools. Change sectors to compare the same rule across markets."}</p>
+          <label>{MARKET ? "Sector" : "Sample sector"}
             <select value={form.categories[0]} onChange={event => set("categories", [event.target.value])}>
-              {[...SAMPLE_SECTORS].map(([key, name]) => <option key={key} value={key}>{name}</option>)}
+              {[...SECTORS].map(([key, name]) => <option key={key} value={key}>{name}</option>)}
             </select>
           </label>
         </> : (
@@ -259,7 +280,7 @@ function Composer() {
         )}
       </form>
       <aside>
-        {previewError && <p role="alert" className="error">{previewError}</p>}
+        {previewError && <p role="alert" className="error">{previewError} {MARKET && <button type="button" className="text-button" onClick={() => refresh(n => n + 1)}>Retry</button>}</p>}
         {!selection || !preview ? (
           <p className="muted" role="status">{state.done ? "The signed rule is recorded on Solana." : previewError ? "Adjust the rule or retry the preview." : measuring ? "Measuring the sector…" : "Preview the rule to see constituent weights."}</p>
         ) : (
@@ -270,11 +291,13 @@ function Composer() {
                 {baseline ? "Clear comparison" : "Pin for comparison"}
               </button>}
             </div>
+            {MARKET && <p className="muted">Reserve estimate · {new Date(preview.snapshot.asOf * 1000).toISOString().slice(11,19)} UTC</p>}
             <p className="muted">{usd(selection.sellableUsd)} sellable of {usd(selection.marketCapUsd)} ({pct(selection.sellableShare)}).</p>
             {!selection.active && <p role="alert" className="error">Too few tokens to allocate 100%. Raise the cap or loosen the filters.</p>}
             {reference && delta && baseline && <section className="comparison" aria-live="polite">
               <strong>{pinnedSector ? `Pinned · ${pinnedSector}` : "Pinned rule"}</strong> · Top {baseline.params.topN}, {bps(baseline.params.capBps)} cap, {bps(baseline.params.impactBps)} impact
-              <p>{usd(reference.sellableUsd)} originally sellable. The new rule adds {delta.added.length} and removes {delta.removed.length}. {bps(delta.turnoverBps)} of the allocation changes.</p>
+              {MARKET && <p>Both rules use the same market snapshot.</p>}
+              <p>{usd(reference.sellableUsd)} {MARKET ? "sellable under the pinned rule" : "originally sellable"}. The new rule adds {delta.added.length} and removes {delta.removed.length}. {bps(delta.turnoverBps)} of the allocation changes.</p>
               {delta.added.length > 0 && <p>Added · {delta.added.map(c => c.symbol || short(c.mint)).join(", ")}</p>}
               {delta.removed.length > 0 && <p>Removed · {delta.removed.map(c => c.symbol || short(c.mint)).join(", ")}</p>}
             </section>}

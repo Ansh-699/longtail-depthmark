@@ -16,7 +16,7 @@ export function Pools({ row, impact }: { row: TokenRow; impact: string }) {
           <strong className="big">{pct(ratio)}</strong>
           <p className="explain">{usd(available)} sellable at {impact} impact</p>
           <dl className="metrics">
-            <div><dt>Pools included</dt><dd>{counted.length - excluded.size} of {counted.length}</dd></div>
+            <div><dt>Pools included</dt><dd>{counted.filter(p => !excluded.has(p.address)).length} of {counted.length}</dd></div>
             <div><dt>Depth lost</dt><dd>{pct(lost)}</dd></div>
           </dl>
         </div>
@@ -48,12 +48,12 @@ export function Pools({ row, impact }: { row: TokenRow; impact: string }) {
       <h2>Pool measurements</h2>
       <div className="table-scroll" role="region" tabIndex={0} aria-label="Pools"><table>
         <thead>
-          <tr><th>Pool</th><th>DEX</th><th>Depth method</th><th>Seasoned quote side</th><th>Depth</th><th>Sellable</th></tr>
+          <tr><th>Pool</th><th>DEX</th><th>Depth method</th><th>{process.env.NEXT_PUBLIC_MARKET_DATA === "1" ? "Eligible quote reserve" : "Seasoned quote side"}</th><th>Depth</th><th>Sellable</th></tr>
         </thead>
         <tbody>
           {row.pools.map((pool) => (
             <tr key={pool.address}>
-              <td><code title={pool.address}>{short(pool.address)}</code></td>
+              <td>{process.env.NEXT_PUBLIC_MARKET_DATA === "1" ? <a title={pool.address} href={`https://www.geckoterminal.com/solana/pools/${pool.address}`}>{short(pool.address)}</a> : <code title={pool.address}>{short(pool.address)}</code>}</td>
               <td>{pool.dex}</td>
               <td>{pool.method === "measured" ? `Measured from ${pool.trades} trades` : pool.method}</td>
               <td className="num">{usd(pool.seasonedUsd)}</td>

@@ -1,22 +1,17 @@
-// The Worker instantiates one isolated module per preview. All responses
-// use the synthetic sectors shipped with the offline Depthmark release.
+// The Worker supplies a fixed market universe. Reuse the native service's
+// selection and history calculations without bundling a fixture or an API key.
 #![allow(dead_code)]
-mod cg;
-mod client;
 mod history;
 mod rebalance;
 mod reporter;
-mod snapshot;
-mod source;
-use history::{backtest, Point};
-use indexmath::rules::Rule;
-use serde_json::{json, Value};
-use snapshot::Snapshot;
-use source::Source;
-use std::{
-    future::Future,
-    task::{Context, Poll, Waker},
+use indexmath::{
+    depth::{self, Measure},
+    rules::Rule,
 };
+use rebalance::Candidate;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::HashMap;
 
 type Pubkey = [u8; 32];
 fn pubkey(key: &str) -> Result<Pubkey, ()> {
@@ -26,60 +21,135 @@ fn pubkey(key: &str) -> Result<Pubkey, ()> {
         .try_into()
         .map_err(|_| ())
 }
-mod onchain {
-    use super::*;
-    pub struct Want {
-        pub pool: String,
-        pub mint: String,
-        pub quote_mint: String,
-    }
-    pub struct Walk {
-        pub quote: f64,
-    }
-    // No RPC calls. Just as in the Linux demo, the fixture directory has
-    // no pool accounts, so the calculation uses the recorded trade tapes.
-    pub async fn read(
-        _: &Source,
-        _: &[Want],
-        _: u16,
-    ) -> anyhow::Result<std::collections::HashMap<(String, String), Walk>> {
-        Ok(Default::default())
-    }
-}
-include!("build_history.rs");
 
-async fn evaluate(bytes: &[u8]) -> anyhow::Result<Value> {
-    let body: Value = serde_json::from_slice(bytes)?;
-    let text = match &body["rule"] {
-        Value::String(text) => text.clone(),
-        Value::Object(_) => body["rule"].to_string(),
-        _ => anyhow::bail!("rule: a JSON object or its text"),
-    };
-    let rule = Rule::parse(&text).map_err(|e| anyhow::anyhow!("rule: {e:?}"))?;
-    if !rule.filter.checks.is_empty() || rule.universe.megafilter.is_some() {
-        anyhow::bail!("This service cannot verify megafilter or token checks.")
+#[derive(Deserialize)]
+struct Market {
+    rule: String,
+    category: String,
+    as_of: u64,
+    tokens: Vec<Token>,
+    closes: HashMap<String, Vec<(u64, f64)>>,
+}
+#[derive(Deserialize)]
+struct Token {
+    mint: String,
+    name: String,
+    symbol: String,
+    price: f64,
+    cap: f64,
+    fdv: Option<f64>,
+    pools: Vec<Reserve>,
+}
+#[derive(Deserialize)]
+struct Reserve {
+    address: String,
+    dex: String,
+    quote: String,
+    created: u64,
+    liquidity: f64,
+    volume: f64,
+    price: f64,
+}
+
+fn evaluate(bytes: &[u8]) -> anyhow::Result<Value> {
+    let market: Market = serde_json::from_slice(bytes)?;
+    let rule = Rule::parse(&market.rule).map_err(|err| anyhow::anyhow!("Invalid rule: {err:?}"))?;
+    if rule.universe.categories != [market.category]
+        || !rule.universe.include.is_empty()
+        || !rule.filter.checks.is_empty()
+        || rule.universe.megafilter.is_some()
+    {
+        anyhow::bail!(
+            "Choose one of the listed sectors. Custom mints and screening are unavailable."
+        );
     }
-    let source = Source;
-    let snapshot = snapshot::build(&source, &rule, &[], 1_796_817_600).await?;
-    let history = history_of(&source, &snapshot).await.unwrap_or_default();
+    let mut candidates = vec![];
+    let mut tokens = vec![];
+    for token in market.tokens {
+        let pools: Vec<_> = token
+            .pools
+            .iter()
+            .map(|row| {
+                let hours = market.as_of.saturating_sub(row.created) as f64 / 3600.;
+                depth::Pool {
+                    address: row.address.clone(),
+                    quote_mint: row.quote.clone(),
+                    age_hours: (hours >= rule.filter.pool_age_h_min as f64).then_some(hours),
+                    quote_usd: Some(row.liquidity),
+                    volume_24h_usd: row.volume,
+                    concentrated: true,
+                    recent_adds_usd: 0.,
+                    walked_depth_usd: None,
+                    tape: vec![],
+                }
+            })
+            .collect();
+        let sold = depth::sellable_value_with(&pools, rule.impact_bps, Measure::Composition);
+        let mut prices = vec![];
+        let mut rows = vec![];
+        for row in &token.pools {
+            let counted = sold.pools.iter().find(|p| p.address == row.address);
+            if counted.is_some() {
+                prices.push(row.price);
+            }
+            let method = sold
+                .skipped
+                .iter()
+                .find(|p| p.0 == row.address)
+                .map_or_else(
+                    || "Reserve estimate".to_string(),
+                    |p| format!("Excluded · {:?}", p.1),
+                );
+            rows.push(
+                json!({"address":row.address,"dex":row.dex,"method":method,"trades":0,
+                "seasonedUsd":counted.map_or(0., |p|p.seasoned_usd),
+                "depthUsd":counted.map_or(0., |p|p.depth_usd),
+                "sellableUsd":counted.map_or(0.,|p|p.usd)}),
+            );
+        }
+        tokens.push(
+            json!({"mint":token.mint,"symbol":token.symbol,"name":token.name,"priceUsd":token.price,
+            "marketCapUsd":token.cap,"fdvAsCap":false,"sellableUsd":sold.usd,"pools":rows}),
+        );
+        candidates.push(Candidate {
+            mint: token.mint,
+            symbol: token.symbol,
+            sellable_usd: sold.usd,
+            market_cap_usd: Some(token.cap),
+            fdv_usd: token.fdv,
+            was_member: false,
+            priceable: reporter::priceable(Some(token.price), reporter::dispersion_bps(&prices)),
+        });
+    }
+    let selection = rebalance::select(&rule, &candidates);
+    let weights: Vec<_> = selection
+        .constituents
+        .iter()
+        .map(|c| (c.mint.clone(), c.w_sell_bps, c.w_cap_bps))
+        .collect();
+    let history = if selection.active {
+        history::backtest(&weights, &market.closes)
+    } else {
+        vec![]
+    };
     let p = rule.params();
     Ok(json!({"canonicalRule":rule.canonical(),
-              "params":{"minN":p.min_n,"topN":p.top_n,"capBps":p.cap_bps,"impactBps":p.impact_bps},
-              "snapshot":snapshot,"history":history,"attribution":cg::ATTRIBUTION}))
+       "params":{"minN":p.min_n,"topN":p.top_n,"capBps":p.cap_bps,"impactBps":p.impact_bps},
+       "snapshot":{"asOf":market.as_of,"impactBps":rule.impact_bps,"tokens":tokens,"selection":selection,
+           "notes":["Constant-product reserve estimate. Concentrated liquidity, fees and private quotes may change execution."]},
+       "change7d":history::change(&history,7).map(|change|change.0),"history":history,
+       "attribution":"Data by CoinGecko API. On-chain data provided by GeckoTerminal."}))
 }
+
+const LIMIT: usize = 131072;
 #[no_mangle]
 pub fn input() -> *mut u8 {
-    vec![0u8; 16384].leak().as_mut_ptr()
+    vec![0u8; LIMIT].leak().as_mut_ptr()
 }
 #[no_mangle]
 pub unsafe fn preview(ptr: *mut u8, len: usize) -> u64 {
-    let request = std::slice::from_raw_parts(ptr, len.min(16384));
-    let response =
-        match std::pin::pin!(evaluate(request)).poll(&mut Context::from_waker(Waker::noop())) {
-            Poll::Ready(Ok(value)) => value,
-            Poll::Ready(Err(error)) => json!({"error":error.to_string()}),
-            Poll::Pending => json!({"error":"Sample unavailable."}),
-        };
+    let request = std::slice::from_raw_parts(ptr, len.min(LIMIT));
+    let response = evaluate(request).unwrap_or_else(|e| json!({"error":e.to_string()}));
     let bytes = response.to_string().into_bytes().leak();
     ((bytes.len() as u64) << 32) | bytes.as_ptr() as u64
 }

@@ -1,14 +1,14 @@
 # Depthmark
 
-[Explore three sample sectors](https://depthmark.ansht.in) and compare custom rules. The demo uses invented markets and runs the Rust calculations in WebAssembly. [Watch the surface shift between sample sectors · 6 seconds](docs/preview.mp4?raw=1) · [Cloudflare build and verification](deploy/cloudflare/README.md)
+[Explore meme coins, Solana DeFi and xStocks](https://depthmark.ansht.in) with real prices, caps and pool reserves from CoinGecko and GeckoTerminal. The public site tracks 28 tokens and 60 Solana pools. It runs the Rust rule engine in WebAssembly. Depth estimates assume constant-product pools. Concentrated liquidity and fees can change actual proceeds. The read-only site supports custom comparisons and embeds. [Watch the surface shift between sample sectors · 6 seconds](docs/preview.mp4?raw=1) · [Cloudflare build and verification](deploy/cloudflare/README.md)
 
-Sector indices for long-tail Solana tokens, weighted by **sellable value**: the dollars a holder would actually receive selling into a token's seasoned on-chain liquidity before the price falls 2%. Every index has a cap-weighted twin, and the gap between the two, what a sector is worth on paper against what could be sold, is the headline number.
+Sector indices for long-tail Solana tokens, weighted by **sellable value**: the dollars a holder might receive selling into a token's seasoned on-chain liquidity before the price falls 2%. Every index has a cap-weighted twin, and the gap between the two, what a sector is worth on paper against what could be sold, is the headline number.
 
-Anyone can publish an index from a rule. Solana holds the rule and the weights Depthmark chose. Prices and levels live in a MagicBlock ephemeral rollup, where the level is computed on chain from a token price board and can be read by other rollup programs through a small reader crate.
+The separate program and service support publishing an index from a rule. Solana holds the rule and the weights Depthmark chose. Prices and levels live in a MagicBlock ephemeral rollup, where the level is computed on chain from a token price board and can be read by other rollup programs through a small reader crate.
 
 Built for the Analytics, Data & Media track.
 
-The interactive 3D surface highlights up to three active sectors with the lowest sellable shares. Select a marker to compare its cash estimate, market cap and backtest. The percentages come from each snapshot. The moving waves illustrate the comparison, and the chart below plots the simulated daily closes. The controls work by keyboard, and motion pauses when the surface is offscreen or the tab is hidden. Reduced motion starts the scene paused.
+The interactive 3D surface highlights up to three active sectors with the lowest sellable shares. Select a marker to compare its cash estimate, market cap and backtest. The percentages come from each snapshot. The moving waves illustrate the comparison, and the chart below applies today’s weights to historical daily closes. The controls work by keyboard, and motion pauses when the surface is offscreen or the tab is hidden. Reduced motion starts the scene paused.
 
 [One-minute walkthrough](docs/depthmark.mp4) · [English captions](docs/depthmark.srt)
 
@@ -73,7 +73,7 @@ Not verified:
 * **`Roll` run by its crank.** A Roll crank is created and cancelled on the local rollup, but its first run is a day and an hour of slots after it is made (`Roll` refuses less than a day), longer than any local run. `Roll` itself runs in LiteSVM.
 * **A real rollup restart.** Both full reset cases now have local tests. A retained payer can replace a missing page only with proof at the previous address. The service refuses partial loss with surviving state references. Actual MagicBlock restart behavior remains unobserved.
 * **The depth gate.** 16 of 20 tokens within 2x, not all. Liquidity at private market makers (Archer, BisonFi, GoonFi, Scorch) is not in CoinGecko's pool data, so tokens traded mostly there are underestimated; pools of programs the service cannot walk still rest on their trades; fees are left out, which flatters pools whose fee is far above the cheapest venue's (one overestimate). Two audits ten minutes apart on one day, 15 coins a sector.
-* **The Worker in production.** Cloudflare deployment, D1, KV and both model providers still need a live check. The local tests use SQLite and mock network calls.
+* **The publication Worker in production.** The separate publication service, D1, KV and both model providers still need a live check. The local tests use SQLite and mock network calls.
 * **Privy sign-in.** The browser rehearsal used the fixture mode with signing off. A live app id, Solana-enabled wallet and funded relayer are required for the signed flow.
 * **The vinext (Workers) build of the app.** The app was built and served with Next on Node only.
 * **The service's loops against a cluster** (`depthmarkd run`): every decision in them is a tested pure function and the top-up job ran against mocks, but no transaction was sent and no live price was posted. The instructions it sends are byte-checked against the program's fixtures, and the same calls (top-up, pages, reseed, schedule and cancel cranks) passed on the local rollup from `local-e2e.mjs`, not from the service.
