@@ -2,12 +2,15 @@
 import { useMemo, useState } from "react";
 
 import type { Summary } from "../lib/api";
+import { DEMO } from "../lib/mode";
 import { level, pct, signedPct } from "../lib/format";
 import { sortSectors, type SectorColumn } from "../lib/sectors";
 
+// The fixture demo has no chain: its level is a sample close.
+const LEVEL = DEMO ? "Level" : "On-chain level";
 const COLUMNS: [SectorColumn, string][] = [
   ["name", "Index"],
-  ["level", "Level"],
+  ["level", LEVEL],
   ["change7d", "7D backtest"],
   ["sellableShare", "Sellable share"],
   ["gap", "Gap vs cap"],
@@ -16,12 +19,35 @@ const COLUMNS: [SectorColumn, string][] = [
 
 const colour = (value: number | null) => value === null ? "" : value < 0 ? "negative" : "positive";
 
-export function Leaderboard({ rows }: { rows: Summary[] }) {
+const HINTS: Partial<Record<SectorColumn, string>> = DEMO ? {} : {
+  level: "The level the program computed in the MagicBlock rollup, as the service last read it. An index page reads it live.",
+  change7d: "Seven-day change of a backtest over daily closes. Not the on-chain level history.",
+  sellableShare: "Estimate from the latest depth measurement.",
+};
+
+const waits = (row: Summary) => row.status === "draft" ? "draft" : row.status === "suspended" ? "suspended" : row.status === "retired" ? "retired" : "not served";
+
+/** `all` is every index on chain; the table holds the ones the service prices. */
+export function Leaderboard({ rows: all }: { rows: Summary[] }) {
+  const rows = useMemo(() => all.filter((row) => row.served !== false), [all]);
+  const others = all.filter((row) => row.served === false);
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<{ by: SectorColumn; down: boolean }>({ by: "sellableShare", down: true });
   const sorted = useMemo(() => sortSectors(rows, query, sort.by, sort.down), [rows, sort, query]);
   const changeSort = (by: SectorColumn) => setSort({ by, down: sort.by === by ? !sort.down : by !== "name" });
-  if (!rows.length) return <p className="muted">No sector data is available. Try reloading or <a href="/create">preview a rule</a>.</p>;
+  const rest = others.length > 0 && (
+    <details>
+      <summary>Other indices on chain ({others.length})</summary>
+      <p className="muted">On Solana, but the service is not pricing them: drafts, suspended and retired indices.</p>
+      <ul>{others.map((row) => (
+        <li key={row.id}><a href={`/i/${row.slug}`}>{row.name || `Index ${row.id}`}</a> <span className="badge">{waits(row)}</span></li>
+      ))}</ul>
+    </details>
+  );
+  if (!rows.length) return <>
+    <p className="muted" id="sectors">{DEMO ? "No sector data is available." : "No index is being priced right now."} Try reloading or <a href="/create">preview a rule</a>.</p>
+    {rest}
+  </>;
   return (
     <section aria-label="Sector indices" className="sectors" id="sectors">
       <div className="headline">
@@ -43,7 +69,7 @@ export function Leaderboard({ rows }: { rows: Summary[] }) {
           <thead>
             <tr>
               {COLUMNS.map(([column, label]) => (
-                <th key={column} scope="col" aria-sort={sort.by === column ? (sort.down ? "descending" : "ascending") : "none"}>
+                <th key={column} scope="col" title={HINTS[column]} aria-sort={sort.by === column ? (sort.down ? "descending" : "ascending") : "none"}>
                   <button type="button" onClick={() => changeSort(column)}>
                     {label} {sort.by === column && <span aria-hidden="true">{sort.down ? "↓" : "↑"}</span>}
                   </button>
@@ -58,7 +84,7 @@ export function Leaderboard({ rows }: { rows: Summary[] }) {
                   <a href={`/i/${row.slug}`}>{row.name}</a> {row.status !== "active" && <span className="badge">{row.status}</span>}
                   {row.state && row.state !== "live" && <span className="badge warn">{row.state}</span>}
                 </td>
-                <td className="sector-level"><span>Level</span>{level(row.level)}</td>
+                <td className="sector-level"><span>{LEVEL}</span>{level(row.level)}</td>
                 <td className={colour(row.change7d)}><span>7D backtest</span>{signedPct(row.change7d)}</td>
                 <td className="sector-share"><span>Sellable share</span>{pct(row.sellableShare)}</td>
                 <td className={colour(row.gap)}><span>Gap vs cap</span>{signedPct(row.gap)}</td>
@@ -69,6 +95,7 @@ export function Leaderboard({ rows }: { rows: Summary[] }) {
         </table>
       </div>
       {!sorted.length && <p className="muted" role="status">No matching sector. <button onClick={() => setQuery("")} className="text-button">Clear search</button></p>}
+      {rest}
     </section>
   );
 }

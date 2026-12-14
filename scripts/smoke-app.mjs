@@ -31,27 +31,53 @@ const first = indices.indices?.[0];
 check("the API serves an index", first?.slug, first?.slug);
 const view = (await (await fetch(`${api}/api/index/${first.id}`)).json()).index;
 const mint = view.snapshot.selection.constituents[0].mint;
+const demo = process.argv.includes("--demo");
+
+// What the token page prints for each way a pool's depth was found (app/lib/analysis.ts, `methodLabel`).
+const methodLabel = ({ method, trades }) =>
+  method === "composition" ? "Constant-product formula"
+  : method === "walked" ? "Walked on chain (ticks/bins)"
+  : method === "measured" ? `Measured from ${trades} trades`
+  : method === "bounded" ? `Measured from ${trades} trades, capped at the quote-side bound`
+  : method.replace(/^not counted:\s*/, "Not counted: ");
+const methods = [...new Set(view.snapshot.tokens.find((token) => token.mint === mint).pools.map(methodLabel))];
+check("the first constituent has measured pools", methods.length > 0, methods.join("; "));
 
 const routes = [
-  ["/", ["What a sector is worth", first.name]],
-  [`/i/${first.slug}`, [first.name, "Constituents", "Sellable-weighted"]],
-  [`/token/${mint}`, ["exit ratio"]],
-  ["/create", [process.argv.includes("--demo") ? "Preview an index" : "Publish an index"]],
-  ["/methodology", ["Sellable value"]],
+  ["/", ["What a sector is worth", first.name, 'aria-label="Select a sector by sellable share"', "Sellable share of market cap"]],
+  [`/i/${first.slug}`, [first.name, "Sellable-weighted",
+    ...(demo ? ["Constituents", "Sample closing level", "Sample rule. No index was published on Solana."]
+      : ["Weights on Solana", "Computed on chain in a MagicBlock rollup", "Not the on-chain level history", "Tokens are mainnet tokens"])]],
+  [`/token/${mint}`, ["exit ratio", "Pool measurements", ...methods, ...(demo ? [] : ["Solana mainnet mint"])]],
+  ["/create", [demo ? "Preview an index" : "Selection rule"]],
+  ["/methodology", ["Sellable value", "Constant-product formula", "Walked on chain", "Measured from trades",
+    "16 of 20 tokens", "posted to a MagicBlock rollup once a minute", "It is not the on-chain level history"]],
   [`/embed/${first.id}`, [first.name, "<svg"]],
 ];
+// The estimator mode and the drawn terrain are gone, and each build says which data it shows.
+const absent = ["Market data", "Reserve estimate", "Read-only", "<canvas", ...(demo ? [] : ["Sample data", "Invented prices"])];
+const footer = demo ? "Invented prices and pools. Signing is disabled." : "Levels computed on MagicBlock devnet. Depth figures are estimates";
 for (const [path, expected] of routes) {
   const response = await fetch(`${app}${path}`);
   const html = await response.text();
   check(`${path} answers 200`, response.status === 200, String(response.status));
-  for (const text of expected) check(`${path} shows "${text.replace(/<.*/, "an svg")}"`, html.includes(text));
+  for (const text of expected) check(`${path} shows "${text.replace(/^<.*/, "an svg")}"`, html.includes(text));
+  for (const text of absent) check(`${path} has no "${text}"`, !html.includes(text));
+  if (!path.startsWith("/embed/")) {
+    check(`${path} says which data it shows`, html.includes(footer) && html.includes("Sample data") === demo);
+    // Only a build with a relayer can publish: the sample build never offers to create an index.
+    const creates = html.includes("Create index");
+    check(`${path} names what /create does`, demo ? html.includes("Preview a rule") && !creates : html.includes("Preview a rule") !== creates);
+    // /create publishes exactly where the header offers to create an index.
+    if (path === "/create") check("/create is titled for what this build can do", html.includes("Publish an index") === creates && html.includes("Preview an index") !== creates);
+  }
   check(`${path} credits the CoinGecko API, linked`, html.includes(DATA_BY) && html.includes("Data by CoinGecko API"));
   check(`${path} credits GeckoTerminal, linked`, html.includes(ONCHAIN_BY) && html.includes("On-chain data provided by GeckoTerminal"));
   if (path.startsWith("/embed/")) check(`${path} has no script`, !/<script/i.test(html));
 }
 const missing = await fetch(`${app}/embed/999999`);
 check("an unknown embed is 404", missing.status === 404, String(missing.status));
-if (process.argv.includes("--demo")) {
+if (demo) {
   check("three sample sectors with independent measurements", indices.indices.length === 3 &&
     new Set(indices.indices.map(row => row.sellableShare)).size === 3);
   for (const row of indices.indices.slice(1)) {

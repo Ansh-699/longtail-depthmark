@@ -1,8 +1,9 @@
 "use client";
 import { Attribution } from "./attribution";
 import { useState } from "react";
-import { basketExit, scenario } from "../lib/analysis";
-import type { Chosen, TokenRow } from "../lib/api";
+import { basketExit, methodLabel, scenario } from "../lib/analysis";
+import type { Holding, TokenRow } from "../lib/api";
+import { DEMO } from "../lib/mode";
 import { pct, short, usd } from "../lib/format";
 
 export function Pools({ row, impact }: { row: TokenRow; impact: string }) {
@@ -48,14 +49,15 @@ export function Pools({ row, impact }: { row: TokenRow; impact: string }) {
       <h2>Pool measurements</h2>
       <div className="table-scroll" role="region" tabIndex={0} aria-label="Pools"><table>
         <thead>
-          <tr><th>Pool</th><th>DEX</th><th>Depth method</th><th>{process.env.NEXT_PUBLIC_MARKET_DATA === "1" ? "Eligible quote reserve" : "Seasoned quote side"}</th><th>Depth</th><th>Sellable</th></tr>
+          <tr><th>Pool</th><th>DEX</th><th>Depth method</th><th>Seasoned quote side</th><th>Depth</th><th>Sellable</th></tr>
         </thead>
         <tbody>
           {row.pools.map((pool) => (
             <tr key={pool.address}>
-              <td>{process.env.NEXT_PUBLIC_MARKET_DATA === "1" ? <a title={pool.address} href={`https://www.geckoterminal.com/solana/pools/${pool.address}`}>{short(pool.address)}</a> : <code title={pool.address}>{short(pool.address)}</code>}</td>
+              <td>{DEMO ? <code title={pool.address}>{short(pool.address)}</code>
+                : <a title={pool.address} href={`https://www.geckoterminal.com/solana/pools/${pool.address}`}>{short(pool.address)}</a>}</td>
               <td>{pool.dex}</td>
-              <td>{pool.method === "measured" ? `Measured from ${pool.trades} trades` : pool.method}</td>
+              <td>{methodLabel(pool)}</td>
               <td className="num">{usd(pool.seasonedUsd)}</td>
               <td className="num">{usd(pool.depthUsd)}</td>
               <td className="num">{usd(pool.sellableUsd)}</td>
@@ -68,7 +70,7 @@ export function Pools({ row, impact }: { row: TokenRow; impact: string }) {
 }
 
 export function Venues({ amounts, rows, tokens, indexId, impact }: {
-  amounts: [string, number][]; rows: Chosen[]; tokens: TokenRow[]; indexId: number; impact: string;
+  amounts: [string, number][]; rows: Holding[]; tokens: TokenRow[]; indexId: number; impact: string;
 }) {
   const [size, setSize] = useState("100000");
   const target = /^\d{1,10}$/.test(size) ? Number(size) : 0;

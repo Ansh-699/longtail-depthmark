@@ -2,6 +2,7 @@
   "name": "longtail-depthmark",
   "main": "./worker.mjs",
   "compatibility_date": "2026-09-22",
+  "compatibility_flags": ["nodejs_compat"],
   "workers_dev": false,
   "preview_urls": false,
   "assets": {
@@ -10,6 +11,24 @@
     "html_handling": "none",
     "not_found_handling": "none",
     "run_worker_first": true
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "longtail-depthmark",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "../../workers/migrations"
+    }
+  ],
+  "vars": {
+    "DEPTHMARK_API_URL": "https://api.ansht.in/depthmark",
+    "DEPTHMARK_PROGRAM_ID": "4n32ENpsAYucUnNH61Gq7Xuac2tde23iZ9f1rUZkcpvb",
+    "L1_RPC_URL": "https://api.devnet.solana.com",
+    "ER_RPC_URL": "https://devnet-as.magicblock.app",
+    "RELAY_MAX_PER_DAY": "5",
+    "RELAY_MAX_PER_WALLET": "2",
+    "RELAY_MIN_LAMPORTS": "20000000",
+    "PREVIEWS_PER_HOUR_PER_IP": "12"
   },
   "routes": [
     {

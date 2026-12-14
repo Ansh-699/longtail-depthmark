@@ -50,4 +50,15 @@ describe("attribution", () => {
     expect(html).not.toMatch(/<script/i);
     expect(html).toContain("AI &#60;agents&#62;");
   });
+
+  it("has no estimator mode, no drawn terrain and no creator limit", () => {
+    // Spelled in pieces so that a search of app/ for these words finds only an offender.
+    // The registry stores a per-creator maximum that the program does not enforce: never a limit on the site.
+    const terrain = ["sur", "face"].join("");
+    const banned = [["MARKET", "DATA"].join("_"), ["Reserve", "estimate"].join(" "), ["Read", "only"].join("-"), ["max", "PerCreator"].join(""), ["max", "per", "creator"].join("_"), terrain];
+    for (const path of files(APP).filter((path) => /\.(tsx?|css)$/.test(path))) {
+      for (const word of banned) expect(source(path).includes(word), `${path} has "${word}"`).toBe(false);
+    }
+    expect(files(APP).filter((path) => path.includes(terrain) || path.endsWith("market.tsx"))).toEqual([]);
+  });
 });

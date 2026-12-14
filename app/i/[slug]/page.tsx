@@ -1,10 +1,10 @@
 import { Attribution } from "../../components/attribution";
-import { Market } from "../../components/market";
+import { ClientData } from "../../components/client-data";
 import { Sector } from "../../components/sector";
-import { DEMO, MARKET, idOf, index, note } from "../../lib/api";
+import { CLIENT, DEMO, idOf, index, note } from "../../lib/api";
 
 export default async function IndexPage({ params }: { params: Promise<{ slug: string }> }) {
-  if (MARKET) return <Market />;
+  if (CLIENT) return <ClientData />;
   const id = idOf((await params).slug);
   const view = id === null ? null : await index(id);
   if (!view || id === null) return <><p>Index unavailable. <a href="/">Browse all indices</a></p><Attribution /></>;

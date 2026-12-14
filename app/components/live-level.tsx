@@ -1,33 +1,42 @@
 "use client";
 /**
- * The level, read straight from the rollup every two seconds: the level
- * page is a public account and `readLevel` applies the same checks the
- * reader crate gives a program. Its address ends with the nonce the
- * program's payer keeps for it. Re-read the nonce after a missing page.
- * Without a browser rollup endpoint use the same-origin read API instead.
+ * The level, read by the browser straight from the rollup every two
+ * seconds: the level page is a public account and `readLevel` applies the
+ * same checks the reader crate gives a program. Its address ends with the
+ * nonce the program's payer keeps for it. Re-read the nonce after a missing
+ * page. A build without a rollup endpoint asks the service, which reads
+ * the same account. The fixture demo has no chain and shows its sample.
  */
 import { address, createSolanaRpc, type Address } from "@solana/kit";
 import { useEffect, useState } from "react";
 import { fetchAccounts } from "rollup-kit-web";
 
 import { decodeLevelBoard, decodePayer, levelBadge, levelPagePda, pageOf, payerPda, readLevel, LEVEL_SCALE } from "../../clients/depthmark/src/index.js";
-import type { LevelView } from "../lib/api";
-import { ago, level as printLevel, signedPct } from "../lib/format";
+import type { Accounts, LevelView } from "../lib/api";
+import { DEMO } from "../lib/mode";
+import { ago, level as printLevel, onDevnet, onRollup, signedPct } from "../lib/format";
 
 const points = (atoms: bigint) => Number(atoms) / Number(LEVEL_SCALE);
 
-export function LiveLevel({ id, initial }: { id: number; initial: LevelView | null }) {
+const ROLLUP = process.env.NEXT_PUBLIC_ER_RPC_URL;
+const PROGRAM = process.env.NEXT_PUBLIC_DEPTHMARK_PROGRAM_ID;
+/** Whether this build's browser reads the rollup itself. */
+const DIRECT = !!(ROLLUP && PROGRAM);
+
+export function LiveLevel({ id, initial, accounts }: { id: number; initial: LevelView | null; accounts?: Accounts }) {
   const [view, setView] = useState(initial);
+  // The level page this browser last read, which is the one to link.
+  const [read, setRead] = useState<string | null>(null);
   const [now, setNow] = useState<number | null>(null);
   useEffect(() => {
-    const url = process.env.NEXT_PUBLIC_ER_RPC_URL;
-    const program = process.env.NEXT_PUBLIC_DEPTHMARK_PROGRAM_ID;
-    if (process.env.NEXT_PUBLIC_DEMO === "1") return;
+    const url = ROLLUP;
+    const program = PROGRAM;
+    if (DEMO) return;
     const rpc = url && program ? createSolanaRpc(url) : null;
     // A stalled request must not stop the age indicator or hold a stale level on screen.
     const refreshAge = () => setNow(Date.now() / 1000);
     refreshAge();
-    const clock = setInterval(refreshAge, 5_000);
+    const clock = setInterval(refreshAge, 1_000);
     let stopped = false;
     let timer: ReturnType<typeof setTimeout>;
     // The page's address, once the payer names it.
@@ -60,9 +69,10 @@ export function LiveLevel({ id, initial }: { id: number; initial: LevelView | nu
           return;
         }
         // The age and confidence limits are the page's to show, not to hide: read with wide ones.
-        const read = readLevel(decodeLevelBoard(page.data), id, Date.now() / 1000, 86_400, 10_000);
-        const slot = read.level;
-        if (!slot || "refused" in read && read.refused === "Stale") {
+        setRead(levels);
+        const answer = readLevel(decodeLevelBoard(page.data), id, Date.now() / 1000, 86_400, 10_000);
+        const slot = answer.level;
+        if (!slot || "refused" in answer && answer.refused === "Stale") {
           setView(null);
           return;
         }
@@ -96,32 +106,46 @@ export function LiveLevel({ id, initial }: { id: number; initial: LevelView | nu
     };
   }, [id]);
 
-  if (process.env.NEXT_PUBLIC_MARKET_DATA === "1") {
-    return initial && <div className="level" aria-live="polite">
-      <strong>{printLevel(initial.level)}</strong>
-      <span className="muted">cap-weighted {printLevel(initial.capLevel)}</span>
-      <span className="chip">gap {signedPct(initial.level / initial.capLevel - 1)}</span>
-      <span className="muted">Backtest close · {new Date(initial.publishTime * 1000).toISOString().slice(0, 10)} UTC</span>
-    </div>;
-  }
-  if (!view || (now && now - view.publishTime >= 86_400)) return <p className="muted">Waiting for a current level.</p>;
-  const stale = now && now - view.publishTime > 120;
+  const current = view && !(now && now - view.publishTime >= 86_400) ? view : null;
+  const stale = current && now && now - current.publishTime > 120;
+  // The announced line moves in five-second steps; the line under it counts every second and is not announced.
+  const coarse = now && Math.floor(now / 5) * 5;
+  const levelPage = read ?? accounts?.levelPage;
+  // `null` from the service is an account that does not exist yet; an absent field is a service that does not say.
+  const links = [
+    accounts?.spec && <a href={onDevnet(accounts.spec)}>IndexSpec on Solana devnet</a>,
+    levelPage ? <a href={onRollup(levelPage)}>Level page in the rollup</a> : accounts?.levelPage === null && "Level page not created yet",
+    accounts?.state ? <a href={onRollup(accounts.state)}>Index state in the rollup</a> : accounts?.state === null && "Index state not created yet",
+  ].filter(Boolean);
   return (
-    <div className="level" aria-live="polite">
-      <strong>{printLevel(view.level)}</strong>
-      <span className="muted"> cap-weighted {printLevel(view.capLevel)}</span>
-      <span className="chip">gap {signedPct(view.level / view.capLevel - 1)}</span>
-      <span className="chip" title={process.env.NEXT_PUBLIC_DEMO === "1"
-        ? "Illustrative confidence for the sample data."
-        : "Confidence weighted by sellable value. Stale prices widen the range."}>
-        {process.env.NEXT_PUBLIC_DEMO === "1" ? "Sample confidence" : "Confidence"} ±{(view.confBps / 100).toFixed(2)}%
-      </span>
-      {view.state !== "live" && <span className="badge warn">{view.state}</span>}
-      {stale && <span className="badge warn">stale</span>}
-      <span className="muted">
-        {" "}
-        {process.env.NEXT_PUBLIC_DEMO === "1" ? "Sample closing level" : now && `${view.live} of ${view.n} fresh at update, oldest ${ago(view.publishTime, now)} ago`}
-      </span>
-    </div>
+    <>
+      {!current ? <p className="muted">Waiting for a current level.</p> : (
+        <div className="level" aria-live="polite">
+          <strong>{printLevel(current.level)}</strong>
+          <span className="muted"> cap-weighted {printLevel(current.capLevel)}</span>
+          <span className="chip">gap {signedPct(current.level / current.capLevel - 1)}</span>
+          <span className="chip" title={DEMO
+            ? "Illustrative confidence for the sample data."
+            : "Confidence weighted by sellable value. Stale prices widen the range."}>
+            {DEMO ? "Sample confidence" : "Confidence"} ±{(current.confBps / 100).toFixed(2)}%
+          </span>
+          {current.state !== "live" && <span className="badge warn">{current.state}</span>}
+          {stale && <span className="badge warn">stale</span>}
+          <span className="muted">
+            {" "}
+            {DEMO ? "Sample closing level" : coarse && `${current.live} of ${current.n} fresh at update, oldest ${ago(current.publishTime, coarse)} ago`}
+          </span>
+        </div>
+      )}
+      {!DEMO && (
+        <p className="muted provenance">
+          {current && <>seq {current.seq.toLocaleString("en-US")}{now && <> · updated {ago(current.updatedAt, now)} ago</>}</>}
+          {links.map((link, i) => <span key={i}>{(i > 0 || current) && " · "}{link}</span>)}
+          <br />
+          Computed on chain in a MagicBlock rollup from prices posted every minute. Starts at 1,000 when the index is activated.
+          {" "}{DIRECT ? "Your browser reads the level page from the rollup every 2 s." : "The Depthmark service reads the level page from the rollup."}
+        </p>
+      )}
+    </>
   );
 }

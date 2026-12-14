@@ -18,43 +18,51 @@ try {
     }
   };
   await page.goto(site, { waitUntil: "networkidle" });
-  const surface = page.getByRole("group", {name:"Select a sector by sellable share"});
+  const shares = page.getByRole("group", {name:"Select a sector by sellable share"});
   const button = name => page.getByRole("button", {name, exact:true});
-  await button("Pause motion").click();
-  await button("Play motion").waitFor();
+  // Nothing on the page is drawn from anything but a measurement: no canvas and no motion to control.
+  assert.equal(await page.locator("canvas").count(), 0);
+  assert.equal(await page.getByRole("button", {name:/motion/i}).count(), 0);
+  // Each sector's bar is its measured sellable share against the largest of the three.
+  const measured = [];
+  for (const id of [1, 2, 3]) {
+    const {index} = await (await fetch(`${site}/api/index/${id}`)).json();
+    measured.push({name: index.name.replace(/ \(sample data\)$/, ""), share: index.snapshot.selection.sellableShare});
+  }
+  const largest = Math.max(...measured.map(sector => sector.share));
+  assert(largest > 0);
+  const bars = await shares.getByRole("button").evaluateAll(buttons => buttons.map(node => ({
+    name: node.querySelector("span").innerText,
+    width: parseFloat(node.querySelector(".liquidity i").style.width),
+    drawn: node.querySelector(".liquidity i").getBoundingClientRect().width / node.querySelector(".liquidity").getBoundingClientRect().width * 100,
+    pressed: node.getAttribute("aria-pressed"),
+  })));
+  assert.equal(bars.length, 3);
+  assert.deepEqual(bars.map(bar => bar.pressed), ["true", "false", "false"]);
+  for (const bar of bars) {
+    const sector = measured.find(sector => sector.name === bar.name);
+    assert(sector, "No measurement for the bar of " + bar.name);
+    // Chrome keeps about six significant digits of an inline percentage.
+    assert(Math.abs(bar.width - sector.share / largest * 100) < 1e-3, `${bar.name} bar is ${bar.width}%, its measured share is ${sector.share / largest * 100}%`);
+    assert(Math.abs(bar.drawn - bar.width) < 1, bar.name + " bar is not drawn at its width");
+  }
   const value = page.locator(".feature .big");
   const initial = await value.innerText();
   const chartValue = page.getByRole("slider", {name:"Inspect daily closes"});
   const initialLevel = await chartValue.getAttribute("aria-valuetext");
-  await surface.getByRole("button", {name:/Cloud compute/}).click();
+  await shares.getByRole("button", {name:/Cloud compute/}).click();
   assert.notEqual(await value.innerText(), initial);
   assert.notEqual(await chartValue.getAttribute("aria-valuetext"), initialLevel);
   assert.match(await page.locator(".feature h2 a").getAttribute("href"), /-2$/);
   await button("Next sector").click();
-  assert.equal(await surface.getByRole("button", {name:/Data networks/}).getAttribute("aria-pressed"), "true");
+  assert.equal(await shares.getByRole("button", {name:/Data networks/}).getAttribute("aria-pressed"), "true");
   await button("Next sector").click();
   assert.equal(await value.innerText(), initial);
   await button("Previous sector").click();
-  await surface.getByRole("button", {name:/AI agents/}).press("Enter");
+  await shares.getByRole("button", {name:/AI agents/}).press("Enter");
   assert.equal(await value.innerText(), initial);
-  await button("Play motion").click();
-  await button("Pause motion").waitFor();
-  await page.emulateMedia({reducedMotion:"reduce"});
-  await button("Play motion").waitFor();
-  // A resize clears the canvas. Even a paused scene must redraw before paint.
-  for (const size of ["375px", ""]) {
-    const painted = await surface.locator("canvas").evaluate((canvas, size) => new Promise(resolve => {
-      const check = new ResizeObserver(() => {
-        check.disconnect();
-        resolve(canvas.getContext("2d").getImageData(canvas.width >> 1, canvas.height - 1, 1, 1).data[3] > 0);
-      });
-      canvas.style.width = size;
-      check.observe(canvas);
-    }), size);
-    assert(painted, "Resized surface must remain visible");
-  }
-  await page.emulateMedia({reducedMotion:"no-preference"});
-  await button("Pause motion").waitFor();
+  assert.equal(await shares.getByRole("button", {name:/AI agents/}).getAttribute("aria-pressed"), "true");
+  assert.equal(await shares.locator('[aria-pressed="true"]').count(), 1);
   const sectors = page.getByRole("region", {name:"Sector indices"});
   const desktop = await sectors.locator("tbody tr").evaluateAll(rows => rows.map(row => [...row.cells].map(cell => cell.innerText)));
   assert.equal(desktop.length, 3);
@@ -241,7 +249,7 @@ try {
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), route + " overflows");
   }
   assert.deepEqual(errors, []);
-  console.log("Passed 3D sector selection and motion controls, chart windows and keyboard input, three-sector sorting, search, shared token context, pool and venue scenarios, draft round-trip, rule editing, comparison, invalidation, embed and mobile widths.");
+  console.log("Passed sector selection by measured share bars, chart windows and keyboard input, three-sector sorting, search, shared token context, pool and venue scenarios, draft round-trip, rule editing, comparison, invalidation, embed and mobile widths.");
 } finally {
   await browser.close();
 }

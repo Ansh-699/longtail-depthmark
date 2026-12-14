@@ -8,8 +8,6 @@ import {
   createTransactionMessage,
   generateKeyPairSigner,
   getTransactionDecoder,
-  getSignatureFromTransaction,
-  createKeyPairSignerFromBytes,
   getTransactionEncoder,
   partiallySignTransaction,
   setTransactionMessageFeePayer,
@@ -20,14 +18,11 @@ import {
   type KeyPairSigner,
 } from "@solana/kit";
 import { COMPUTE_BUDGET_PROGRAM_ID, SYSTEM_PROGRAM_ID, coSign, computeUnitLimit, computeUnitPrice, decodeRelayRequest } from "rollup-kit-web";
-import { readFileSync } from "node:fs";
-import { DatabaseSync, type SQLInputValue } from "node:sqlite";
-import { describe, expect, it, vi } from "vitest";
-import worker, { type Env } from "../src/index.js";
+import { describe, expect, it } from "vitest";
 
 import { createIndex, PLACEHOLDER_PROGRAM_ID, setPause, specPda } from "../../clients/depthmark/src/index.js";
 import { importVerificationKey, verifyPrivyToken } from "../src/auth.js";
-import { MAX_MICRO_LAMPORTS_PER_CU, checkRelay } from "../src/relay.js";
+import { MAX_MICRO_LAMPORTS_PER_CU, checkRelay, decodeCreateIndex, readRelay } from "../src/relay.js";
 
 const program = PLACEHOLDER_PROGRAM_ID;
 const relayerKey = await generateKeyPairSigner();
@@ -161,6 +156,40 @@ describe("the relay's check", () => {
     expect(await reason(new Uint8Array())).toBe("not a transaction");
   });
 
+  it("reads back every field of the CreateIndex it accepted", async () => {
+    const fields = { minN: 5, topN: 20, capBps: 2500, impactBps: 200, name: "AI agents", rule: '{"v":1}' };
+    const create = await createIndex(program, { payer: relayer, creator, ...index });
+    expect(decodeCreateIndex(new Uint8Array(create.data!))).toEqual(fields);
+    expect(await readRelay(await wire(relayer, [computeLimit, create]), { program, relayer })).toEqual({ ok: true, creator, spec: await specPda(program, 1), fields });
+    // A name that fills all 32 bytes has no terminator; one in another script is still text.
+    const long = await createIndex(program, { payer: relayer, creator, ...index, name: "é".repeat(16), rule: '{"v":1,"note":"ü"}' });
+    expect(decodeCreateIndex(new Uint8Array(long.data!))).toMatchObject({ name: "é".repeat(16), rule: '{"v":1,"note":"ü"}' });
+    // The refusals of the check come through unchanged.
+    expect(await readRelay(await wire(relayer, [create, drain]), { program, relayer })).toEqual({ ok: false, reason: "an instruction for another program" });
+    expect(await readRelay(new Uint8Array([1, 2, 3]), { program, relayer })).toEqual({ ok: false, reason: "not a transaction" });
+  });
+
+  it("refuses CreateIndex data the program could not parse", async () => {
+    const data = new Uint8Array((await createIndex(program, { payer: relayer, creator, ...index })).data!);
+    const changed = (edit: (bytes: Uint8Array) => Uint8Array | void) => {
+      const copy = data.slice();
+      return decodeCreateIndex(edit(copy) ?? copy);
+    };
+    // Bytes after the rule, a rule shorter than its length, no rule, no name, text that is not UTF-8.
+    expect(changed((bytes) => Uint8Array.from([...bytes, 0]))).toBeNull();
+    expect(changed((bytes) => bytes.subarray(0, bytes.length - 1))).toBeNull();
+    expect(changed((bytes) => { bytes[39] = 0; return bytes.subarray(0, 41); })).toBeNull();
+    expect(changed((bytes) => { bytes[7] = 0; })).toBeNull();
+    expect(changed((bytes) => { bytes[41] = 0xff; })).toBeNull();
+    expect(changed((bytes) => { bytes[8] = 0xff; })).toBeNull();
+    expect(changed((bytes) => { bytes[0] = 5; })).toBeNull();
+    expect(decodeCreateIndex(new Uint8Array())).toBeNull();
+    // Refused by the relay too, with the reason.
+    const create = await createIndex(program, { payer: relayer, creator, ...index });
+    const padded: Instruction = { ...create, data: Uint8Array.from([...data, 0]) };
+    expect(await readRelay(await wire(relayer, [padded]), { program, relayer })).toEqual({ ok: false, reason: "CreateIndex data is malformed" });
+  });
+
   it("co-signs a checked transaction into a complete one, and nothing less", async () => {
     const create = await createIndex(program, { payer: relayer, creator, ...index });
     const signed = await coSign(await wire(relayer, [create]), relayerKey);
@@ -186,58 +215,10 @@ describe("Privy tokens", () => {
       const signature = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, key, new TextEncoder().encode(body));
       return `${body}.${b64url(new Uint8Array(signature))}`;
     };
-    return { key: await importVerificationKey(pem), sign, pem };
+    return { key: await importVerificationKey(pem), sign };
   }
 
   const claims = { iss: "privy.io", aud: "app-123", sub: "did:privy:alice", exp: 2_000 };
-
-  it("only broadcasts three concurrent requests, releases preflight refusals and deduplicates retries", async () => {
-    const db = new DatabaseSync(":memory:");
-    db.exec(readFileSync(new URL("../migrations/0001_init.sql", import.meta.url), "utf8"));
-    const { pem, sign } = await setup();
-    const token = await sign({ ...claims, exp: Math.floor(Date.now() / 1000) + 300 });
-    const pair = await crypto.subtle.generateKey("Ed25519", true, ["sign", "verify"]);
-    const jwk = await crypto.subtle.exportKey("jwk", pair.privateKey);
-    const bytes = Buffer.from(jwk.d! + "==", "base64url");
-    const secret = Buffer.concat([bytes, Buffer.from(jwk.x!, "base64url")]);
-    const payer = (await createKeyPairSignerFromBytes(secret)).address;
-    const env = {
-      PRIVY_APP_ID: claims.aud, PRIVY_VERIFICATION_KEY: pem, RELAYER_KEYPAIR_JSON: JSON.stringify([...secret]),
-      DEPTHMARK_PROGRAM_ID: program, L1_RPC_URL: "http://rpc.invalid",
-      DB: { prepare: (sql: string) => ({ bind: (...args: SQLInputValue[]) => ({
-        first: async () => db.prepare(sql).get(...args),
-        run: async () => db.prepare(sql).run(...args),
-      }) }) },
-    } as unknown as Env;
-    const send = async (id: number) => {
-      const ix = await createIndex(program, { ...index, id, payer, creator });
-      const transaction = Buffer.from(await wire(payer, [ix])).toString("base64");
-      return worker.fetch(new Request("https://worker.invalid/api/relay", {
-        method: "POST", headers: { authorization: `Bearer ${token}` }, body: JSON.stringify({ transaction }),
-      }), env);
-    };
-    let sent = 0;
-    vi.stubGlobal("fetch", async (_url: string, options: RequestInit) => {
-      const [encoded, config] = JSON.parse(String(options.body)).params;
-      expect(config).toEqual({ encoding: "base64", preflightCommitment: "confirmed" });
-      const wire = Buffer.from(encoded, "base64");
-      const signature = getSignatureFromTransaction(getTransactionDecoder().decode(wire));
-      sent++;
-      return Response.json(sent === 1 ? { error: { message: "preflight" } } : { result: signature });
-    });
-    try {
-      expect((await send(1)).status).toBe(502);
-      expect((await send(1)).status).toBe(200);
-      expect((await send(1)).status).toBe(200);
-      const batch = await Promise.all([2, 3, 4, 5].map(send));
-      expect(batch.map((r) => r.status).sort()).toEqual([200, 200, 429, 429]);
-      expect(sent).toBe(4);
-      expect(db.prepare("SELECT COUNT(*) AS n FROM relays").get()?.n).toBe(3);
-    } finally {
-      vi.unstubAllGlobals();
-      db.close();
-    }
-  });
 
   it("returns the user of a valid token", async () => {
     const { key, sign } = await setup();

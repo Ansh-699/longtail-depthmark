@@ -2,8 +2,7 @@
 import type { Point } from "./chart.js";
 
 export const API = typeof window === "undefined" ? (process.env.NEXT_PUBLIC_API_URL ?? "").replace(/\/$/, "") : "";
-export const MARKET = process.env.NEXT_PUBLIC_MARKET_DATA === "1";
-export const DEMO = process.env.NEXT_PUBLIC_DEMO === "1";
+export { CLIENT, DEMO } from "./mode.js";
 
 export interface LevelView {
   level: number;
@@ -34,16 +33,45 @@ export interface Summary {
   impactBps: number | null;
   activeShare: number | null;
   constituents: number | null;
+  /** Whether the service prices and measures this index. Absent from an older service. */
+  served?: boolean;
+  /** One of the operator's persistent indices. */
+  pinned?: boolean;
+  createdAt?: number;
+  /** When the depth behind this row was measured. */
+  asOf?: number | null;
 }
 
-export interface Chosen {
+/** One constituent as the IndexSpec stores it. */
+export interface Weight {
   mint: string;
+  wSellBps: number;
+  wCapBps: number;
+}
+
+/** A constituent's weights beside what a depth measurement says of its token, where it says anything. */
+export interface Holding extends Weight {
   symbol: string;
+  sellableUsd: number | null;
+  marketCapUsd: number | null;
+  exitRatio: number | null;
+}
+
+/** A constituent the latest depth measurement chose. */
+export interface Chosen extends Holding {
   sellableUsd: number;
   marketCapUsd: number;
   exitRatio: number;
-  wSellBps: number;
-  wCapBps: number;
+}
+
+/** Where an index lives. The spec and registry are on Solana, the rest in the rollup. */
+export interface Accounts {
+  registry?: string;
+  spec?: string;
+  payer?: string;
+  /** `null` until the rollup holds them. */
+  levelPage?: string | null;
+  state?: string | null;
 }
 
 export interface PoolRow {
@@ -96,8 +124,23 @@ export interface IndexView {
   rule: string;
   rebalancedAt: number;
   level: LevelView | null;
+  /** The latest depth measurement. Its selection can differ from `weights` between rebalances. */
   snapshot: Snapshot | null;
-  history: { time: number; level: number; capLevel: number }[];
+  /** A backtest of the snapshot's weights over daily closes: not the level's own past. */
+  history: Point[];
+  // What follows is absent from the fixture demo and from an older service.
+  /** The weights stored in the IndexSpec. */
+  weights?: Weight[];
+  createdAt?: number;
+  minN?: number;
+  topN?: number;
+  capBps?: number;
+  impactBps?: number;
+  served?: boolean;
+  pinned?: boolean;
+  /** Why a draft has no weights yet: `capacity`. */
+  waiting?: string | null;
+  accounts?: Accounts;
 }
 
 export interface Note {
@@ -134,6 +177,8 @@ export interface TokenContext {
   asOf: number;
   indexId: number;
   indexName: string;
+  /** Whether that index is measured again on a schedule; unknown for a token looked up on its own. */
+  pinned?: boolean;
 }
 
 /** An index link must keep its own impact and pool filters, even when the
@@ -141,12 +186,21 @@ export interface TokenContext {
 export async function token(mint: string, fromIndex?: string): Promise<TokenContext | null> {
   if (fromIndex === undefined) return get<TokenContext>(`/token/${encodeURIComponent(mint)}`);
   if (!/^[1-9]\d{0,3}$/.test(fromIndex)) return null;
-  const view = await index(Number(fromIndex));
+  return tokenIn(await index(Number(fromIndex)), mint);
+}
+
+/** A token as one index measured it. */
+export function tokenIn(view: IndexView | null, mint: string): TokenContext | null {
   const row = view?.snapshot?.tokens.find((t) => t.mint === mint);
   return view?.snapshot && row ? {
-    token: row, impactBps: view.snapshot.impactBps, asOf: view.snapshot.asOf, indexId: view.id, indexName: view.name,
+    token: row, impactBps: view.snapshot.impactBps, asOf: view.snapshot.asOf, indexId: view.id, indexName: view.name, pinned: view.pinned,
   } : null;
 }
+
+/** The indices the home page compares: the three with the thinnest liquidity for their size. */
+export const thinnest = (rows: Summary[]) => rows
+  .filter((row) => row.served !== false && row.status === "active" && row.sellableShare !== null)
+  .sort((a, b) => (a.sellableShare ?? 0) - (b.sellableShare ?? 0)).slice(0, 3);
 
 /** `ai-agents-3` is index 3. */
 export function idOf(slug: string): number | null {

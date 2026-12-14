@@ -10,6 +10,8 @@ export interface Sector {
   marketCapUsd: number;
   count: number;
   history: Point[];
+  /** What `history` backtests: see `IndexChart`. */
+  weights?: "onchain" | "measured";
 }
 
 export const title = (name: string) => name.replace(/ \(sample data\)$/, "");

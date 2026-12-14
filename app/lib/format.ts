@@ -37,3 +37,34 @@ export function ago(unixSeconds: number, now = Date.now() / 1000): string {
   if (elapsed < 5_400) return `${Math.round(elapsed / 60)} min`;
   return `${Math.round(elapsed / 3_600)} h`;
 }
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** `14 Dec 2026`, in UTC. */
+export function utcDate(unixSeconds: number): string {
+  const date = new Date(unixSeconds * 1000);
+  return `${date.getUTCDate()} ${MONTHS[date.getUTCMonth()]} ${date.getUTCFullYear()}`;
+}
+
+/** `08:14:02 UTC`, with the date in front once it is not today's. */
+export function utcTime(unixSeconds: number, now = Date.now() / 1000): string {
+  const time = `${new Date(unixSeconds * 1000).toISOString().slice(11, 19)} UTC`;
+  return Math.floor(unixSeconds / 86_400) === Math.floor(now / 86_400) ? time : `${utcDate(unixSeconds)} ${time}`;
+}
+
+/** The service measures a pinned index again this long after the last pass (its `DEPTH_EVERY_S`). */
+export const DEPTH_EVERY_S = Number(process.env.NEXT_PUBLIC_DEPTH_EVERY_S) || 14_400;
+
+/** `next pass in 37 min`, or that it is due. */
+export function nextPass(asOf: number, now: number, every = DEPTH_EVERY_S): string {
+  const left = asOf + every - now;
+  return left > 0 ? `next pass in ${Math.ceil(left / 60)} min` : "next pass due";
+}
+
+const EXPLORER = "https://explorer.solana.com/address/";
+const ROLLUP_RPC = process.env.NEXT_PUBLIC_ER_RPC_URL || "https://devnet-as.magicblock.app";
+
+/** Explorer pages: an account on Solana devnet, an account in the rollup, a mint on mainnet. */
+export const onDevnet = (account: string) => `${EXPLORER}${account}?cluster=devnet`;
+export const onRollup = (account: string, rpc = ROLLUP_RPC) => `${EXPLORER}${account}?cluster=custom&customUrl=${encodeURIComponent(rpc)}`;
+export const onMainnet = (mint: string) => `${EXPLORER}${mint}`;

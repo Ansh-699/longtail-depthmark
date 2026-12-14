@@ -1,14 +1,12 @@
 import { Attribution } from "./components/attribution";
-import { Market } from "./components/market";
+import { ClientData } from "./components/client-data";
 import { Overview } from "./components/overview";
-import { MARKET, index, indices } from "./lib/api";
+import { CLIENT, index, indices, thinnest } from "./lib/api";
 
 export default async function Home() {
-  if (MARKET) return <Market />;
+  if (CLIENT) return <ClientData />;
   const rows = await indices();
   // Keep the comparison bounded even as more indices are published.
-  const candidates = rows.filter((row) => row.status === "active" && row.sellableShare !== null)
-    .sort((a, b) => (a.sellableShare ?? 0) - (b.sellableShare ?? 0)).slice(0, 3);
-  const views = await Promise.all(candidates.map((row) => index(row.id)));
+  const views = await Promise.all(thinnest(rows).map((row) => index(row.id)));
   return <><Overview rows={rows} views={views} />{!rows.length && <Attribution />}</>;
 }

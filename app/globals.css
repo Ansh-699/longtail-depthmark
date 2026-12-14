@@ -54,7 +54,7 @@ h3,.chart-top strong { font-size:17px; letter-spacing:-.022em; font-weight:540 }
 .muted, .sample { color:var(--muted); font-size:14px; line-height:1.5 }
 .landscape { isolation:isolate; position:relative; min-height:clamp(380px,32vw,445px); display:flex; align-items:center }
 .introduction { padding:44px 0; width:39%; position:relative; z-index:1 }
-.eyebrow, .surface-controls {
+.eyebrow {
   display:flex; align-items:center; gap:10px; font:500 11px/1.3 var(--mono),monospace;
   text-transform:uppercase; letter-spacing:.13em; color:#84d9fc;
 }
@@ -64,34 +64,21 @@ h3,.chart-top strong { font-size:17px; letter-spacing:-.022em; font-weight:540 }
   background:linear-gradient(115deg,#fcfcff 36%,#bbdfff 88%); background-clip:text; color:transparent;
 }
 .landscape .lede { max-width:390px; margin:0; line-height:1.56; letter-spacing:-.01em }
-.surface { position:absolute; inset:0 -3% 0 36%; user-select:none }
-.surface::before {
-  content:""; position:absolute; inset:0;
-  background:radial-gradient(ellipse 41% 52% at 42% 56%,#093ea05c,transparent),
-    radial-gradient(ellipse 39% 51% at 79% 56%,#3f28be52,transparent);
+.shares { flex:1; min-width:0; margin-left:8%; max-width:520px; display:grid; gap:10px }
+.shares .eyebrow { margin:0 0 4px; color:var(--muted) }
+.shares button {
+  display:grid; grid-template-columns:minmax(0,1fr) auto; gap:8px 16px; align-items:baseline; padding:14px 16px; text-align:left;
+  color:#c9ddff; background:#0d1b36; box-shadow:inset 0 0 0 1px #7095d74d; font-weight:480;
 }
-.surface canvas {
-  position:absolute; inset:0; width:100%; height:100%;
-  mask-image:linear-gradient(90deg,transparent,#000 21%,#000 91%,transparent),linear-gradient(0deg,transparent,#000 24%);
-  mask-composite:intersect;
-}
-.marker {
-  position:absolute; top:0; left:0; padding:7px 12px; min-width:110px; max-width:31%; transform:translate(-50%, -50%);
-  color:#c9ddff; font-size:13px; text-align:left;
-  box-shadow:0 8px 24px #03091755,inset 0 0 0 1px #7095d74d;
-  background:#0d1b36f7;
-}
-.marker b, .marker span { display:block; overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
-.marker span { font-weight:480 }
-.marker b { margin-top:2px; font:530 15px/1.3 var(--mono),monospace; color:white; letter-spacing:-.04em }
-.marker[aria-pressed="true"], .marker:hover { background:#123861ed; box-shadow:0 0 25px #3ca3ff30,inset 0 0 0 1px #66daff }
-.marker[aria-pressed="true"] span, .marker:hover span { color:#82efff }
-.surface-controls { color:var(--muted); position:absolute; bottom:16px; right:5.8%; font-size:10px; letter-spacing:.09em; gap:13px }
-.surface-controls button,.stepper button {
+.shares button > span:first-child { overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+.shares b { font:530 15px/1.3 var(--mono),monospace; color:white; letter-spacing:-.04em }
+.shares .liquidity { grid-column:1 / -1 }
+.shares button[aria-pressed="true"], .shares button:hover { background:#123861; box-shadow:inset 0 0 0 1px #66daff }
+.stepper button {
   display:grid; place-items:center; width:32px; height:32px; padding:0; border:1px solid #324566;
   background:#101e36a8; color:#c2d3ed; border-radius:50%;
 }
-.surface-controls button:hover,.stepper button:hover { border-color:#7599c4; background:#203761; color:white }
+.stepper button:hover { border-color:#7599c4; background:#203761; color:white }
 .stepper { display:flex; gap:7px }
 .feature,.split,.stress { display:grid; align-items:stretch; grid-template-columns:minmax(0, 34%) minmax(0,1fr); gap:26px }
 .feature,.stress,.overview { border-radius:18px; background:var(--panel); border:1px solid #273651; gap:0; box-shadow:0 10px 40px #0306123d }
@@ -142,6 +129,7 @@ figcaption { font-size:13px; color:var(--muted) }
 .attribution a:hover { color:var(--accent) }
 .chart .attribution { margin-top:4px }
 .level { margin:12px 0 20px; gap:12px }
+.provenance { margin:-8px 0 20px; max-width:96ch; overflow-wrap:anywhere }
 .level strong { font-size:30px }
 .level > .muted:last-child { margin-left:auto }
 .chip,.badge { color:#afe1ff; background:#183555; padding:4px 9px; font-size:13px; font-weight:500; letter-spacing:0; border-radius:5px; display:inline-block }
@@ -183,7 +171,7 @@ details[open] summary { margin-bottom:14px }
 pre { padding:14px; background:var(--wash); border-radius:6px; white-space:pre-wrap; font-size:13px; overflow-wrap:anywhere }
 .simulator { padding:clamp(20px,3vw,40px) }
 .contribution { display:grid; grid-template-columns:22px minmax(0,1fr) auto; gap:10px; padding:13px 0; align-items:center; font-weight:550; cursor:pointer }
-.contribution input,.check input { margin:0; width:18px; height:18px }
+.contribution input { margin:0; width:18px; height:18px }
 .contribution span:nth-child(2) { overflow-wrap:anywhere }
 .contribution small { margin-left:6px; color:var(--muted); font-weight:400 }
 .liquidity { grid-column:2 / 4; width:100%; margin:0; height:9px }
@@ -203,7 +191,14 @@ textarea { font-size:13px; resize:vertical }
 .search { width:min(100%,320px); margin:0 }
 form input[type="range"] { display:block; width:100%; margin:9px 0; cursor:pointer }
 fieldset { border:1px solid var(--line); border-radius:8px }
-.check { display:flex; gap:8px; margin:9px 0; align-items:center; overflow-wrap:anywhere }
+.sector-picker { margin:20px 0; padding:6px 16px 10px }
+.sector-picker label { margin:12px 0 }
+.chosen,.matches,.wallets ul { list-style:none; margin:0; padding:0 }
+.chosen li { display:flex; justify-content:space-between; align-items:baseline; gap:12px; overflow-wrap:anywhere }
+.matches button { text-align:left; overflow-wrap:anywhere }
+.wallets h3 { margin:20px 0 12px }
+.wallets ul { display:flex; flex-wrap:wrap; gap:10px }
+.wallets button { display:inline-flex; align-items:center; gap:8px }
 .error { overflow-wrap:anywhere }
 .method { max-width:71ch; margin:auto; font-size:17px; line-height:1.75; color:#b5c7e1 }
 .method li { margin-block:12px }
@@ -269,7 +264,6 @@ main:has(.attribution) ~ footer .attribution { display:none }
   h2 { font-size:21px }
   .editor { display:block }
   .editor label { margin:19px 0 }
-  .editor .check { margin:10px 0 }
   .summary,form,.composer aside { padding:20px }
   .chart { padding:17px }
   .legend { gap:14px }
@@ -306,7 +300,6 @@ code,pre { font-family:var(--mono),monospace; font-size:.9em }
   .summary h2 { font-size:21px }
   .summary .headline { margin-bottom:23px }
   .stepper { gap:4px }
-  .marker { font-size:12px; padding:7px 9px; min-width:98px }
   .landscape .lede { font-size:16px }
 }
 @media (max-width:800px) {
@@ -316,9 +309,7 @@ code,pre { font-family:var(--mono),monospace; font-size:.9em }
   .summary h2 { font-size:24px }
   .landscape h1 { max-width:12em; font-size:clamp(43px,7.4vw,56px); margin:14px 0 }
   .landscape .lede { max-width:34em }
-  .surface { position:relative; inset:auto; margin-inline:-16px; width:calc(100% + 32px); height:clamp(245px,43vw,326px) }
-  .surface-controls { right:16px; bottom:11px }
-  .surface canvas { mask-image:linear-gradient(0deg,transparent,#000 28%) }
+  .shares { margin:24px 0 32px; max-width:none }
   .summary { border-radius:17px 17px 0 0 }
 }
 @media (max-width:620px) {
@@ -326,8 +317,6 @@ code,pre { font-family:var(--mono),monospace; font-size:.9em }
   .demo-flag { font-size:11px }
   .landscape h1 { max-width:6.2em; font-size:clamp(42px,12.8vw,56px) }
   .landscape .lede { font-size:15px }
-  .marker { font-size:11px; min-width:0; padding:7px }
-  .marker b { font-size:13px }
   .sectors .headline { margin:28px 0 12px; gap:14px }
   .sectors .search { width:100%; font-size:16px }
   .method { font-size:16px }
@@ -338,11 +327,9 @@ code,pre { font-family:var(--mono),monospace; font-size:.9em }
   .legend { gap:7px }
   .legend span { font-size:11px }
   .summary h2 { font-size:21px }
-  .marker { font-size:10px; padding:6px 5px }
-  .marker b { font-size:12px }
 }
 
-.market-time { font-size: 0.82rem; font-variant-numeric: tabular-nums; margin: 0 0 0.75rem; }
+.measured { font-size:13px; margin:14px 0 0 }
 
 .basket { margin:32px 0 0; padding:clamp(16px,3vw,32px); background:var(--panel); border:1px solid var(--line); border-radius:18px }
 .basket .headline { gap:16px; flex-wrap:wrap; margin:0 }

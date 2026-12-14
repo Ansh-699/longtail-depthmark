@@ -14,8 +14,6 @@ import { COMPUTE_BUDGET_PROGRAM_ID, SYSTEM_PROGRAM_ID, decodeRelayRequest, type 
 
 /** `depthmark::opcode::CREATE_INDEX`. */
 export const CREATE_INDEX = 4;
-/** Indices the relay publishes for one user. */
-export const MAX_PER_USER = 3;
 /**
  * The most the relay pays per compute unit on top of the base fee. The fee
  * payer pays limit x price, so at the runtime's 1.4 million unit ceiling
@@ -23,9 +21,10 @@ export const MAX_PER_USER = 3;
  */
 export const MAX_MICRO_LAMPORTS_PER_CU = 10_000n;
 
-export type RelayCheck = { ok: true; creator: Address; spec: Address } | { ok: false; reason: string };
+type Refused = { ok: false; reason: string };
+export type RelayCheck = { ok: true; creator: Address; spec: Address } | Refused;
 
-const refuse = (reason: string): RelayCheck => ({ ok: false, reason });
+const refuse = (reason: string): Refused => ({ ok: false, reason });
 
 /**
  * Whether `request` is exactly: fee payer the relayer, one `CreateIndex`
@@ -68,14 +67,70 @@ export function checkCreateIndex(request: RelayRequest, expected: { program: Add
   return { ok: true, ...found };
 }
 
-/** `checkCreateIndex` on serialized bytes; bytes that are not a transaction are refused. */
-export async function checkRelay(wire: Uint8Array, expected: { program: Address; relayer: Address }): Promise<RelayCheck> {
-  let request: RelayRequest;
+async function decode(wire: Uint8Array): Promise<RelayRequest | Refused> {
   try {
-    request = await decodeRelayRequest(wire);
+    return await decodeRelayRequest(wire);
   } catch (error) {
     // A lookup table could put any account behind an index.
     return refuse(/lookup table/i.test(String(error)) ? "address lookup tables are not accepted" : "not a transaction");
   }
-  return checkCreateIndex(request, expected);
+}
+
+/** `checkCreateIndex` on serialized bytes; bytes that are not a transaction are refused. */
+export async function checkRelay(wire: Uint8Array, expected: { program: Address; relayer: Address }): Promise<RelayCheck> {
+  const request = await decode(wire);
+  return "ok" in request ? request : checkCreateIndex(request, expected);
+}
+
+/** What a `CreateIndex` asks the program to store. */
+export interface CreateIndexFields {
+  minN: number;
+  topN: number;
+  capBps: number;
+  impactBps: number;
+  name: string;
+  rule: string;
+}
+
+/**
+ * The data of a `CreateIndex`: `opcode u8, min_n u8, top_n u8, cap_bps u16,
+ * impact_bps u16, name [32], rule_len u16, rule [rule_len]`, little endian.
+ * Null for anything the program would refuse to parse: a wrong length, an
+ * empty name or rule, or text that is not UTF-8.
+ */
+export function decodeCreateIndex(data: Uint8Array): CreateIndexFields | null {
+  if (data.length < 41 || data[0] !== CREATE_INDEX) return null;
+  const u16 = (at: number) => data[at] | (data[at + 1] << 8);
+  const length = u16(39);
+  if (length === 0 || data.length !== 41 + length) return null;
+  const padded = data.subarray(7, 39);
+  const end = padded.indexOf(0);
+  if (end === 0) return null;
+  const utf8 = new TextDecoder("utf-8", { fatal: true });
+  try {
+    return {
+      minN: data[1],
+      topN: data[2],
+      capBps: u16(3),
+      impactBps: u16(5),
+      name: utf8.decode(end < 0 ? padded : padded.subarray(0, end)),
+      rule: utf8.decode(data.subarray(41)),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export type RelayOrder = { ok: true; creator: Address; spec: Address; fields: CreateIndexFields } | Refused;
+
+/** `checkRelay`, and what the accepted `CreateIndex` says: the service decides on those fields before the relayer pays. */
+export async function readRelay(wire: Uint8Array, expected: { program: Address; relayer: Address }): Promise<RelayOrder> {
+  const request = await decode(wire);
+  if ("ok" in request) return request;
+  const check = checkCreateIndex(request, expected);
+  if (!check.ok) return check;
+  // The check passed, so exactly one instruction is the program's.
+  const create = request.instructions.find((instruction) => instruction.programAddress === expected.program);
+  const fields = decodeCreateIndex(new Uint8Array(create?.data ?? []));
+  return fields ? { ...check, fields } : refuse("CreateIndex data is malformed");
 }

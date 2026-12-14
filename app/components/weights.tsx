@@ -1,8 +1,9 @@
 "use client";
 import { useState } from "react";
-import type { Chosen } from "../lib/api";
+import type { Holding } from "../lib/api";
+import { DEMO } from "../lib/mode";
 import { shift } from "../lib/analysis";
-import { bps, pct, short, usd } from "../lib/format";
+import { bps, onMainnet, pct, short, usd } from "../lib/format";
 
 type Numeric = "wSellBps" | "wCapBps" | "sellableUsd" | "marketCapUsd" | "exitRatio";
 const labels: Array<[Numeric, string]> = [
@@ -10,9 +11,15 @@ const labels: Array<[Numeric, string]> = [
   ["marketCapUsd", "Market cap"], ["exitRatio", "Exit ratio"],
 ];
 
-export function Weights({ rows, indexId, pools }: { rows: Chosen[]; indexId?: number; pools?: Record<string, number> }) {
+/** A weights table. With `indexId` the rows are an index's constituents and link to their tokens. */
+export function Weights({ rows, indexId, pools }: { rows: Holding[]; indexId?: number; pools?: Record<string, number> }) {
   const [order, setOrder] = useState<{ col: Numeric; down: boolean }>({ col: "wSellBps", down: true });
-  const sorted = [...rows].sort((a, b) => (b[order.col] - a[order.col]) * (order.down ? 1 : -1));
+  // A constituent the measurement did not see has no figure: keep it last either way.
+  const sorted = [...rows].sort((a, b) => {
+    const x = a[order.col], y = b[order.col];
+    if (x === null || y === null) return x === y ? 0 : x === null ? 1 : -1;
+    return (y - x) * (order.down ? 1 : -1);
+  });
   const high = Math.max(1, ...rows.flatMap(row => [row.wCapBps, row.wSellBps]));
   const shown = indexId ? labels : labels.slice(0, 3);
   return (
@@ -27,7 +34,7 @@ export function Weights({ rows, indexId, pools }: { rows: Chosen[]; indexId?: nu
               </button>
             </th>
           ))}
-          {indexId && <><th>Shift (pp)</th><th>Pools</th></>}
+          {indexId && <><th>Shift (pp)</th><th>Pools</th>{!DEMO && <th>Solana mainnet mint</th>}</>}
         </tr></thead>
         <tbody>
           {sorted.map((c) => (
@@ -41,6 +48,7 @@ export function Weights({ rows, indexId, pools }: { rows: Chosen[]; indexId?: nu
                 <td className="num">{pct(c.exitRatio)}</td>
                 <td className={shift(c) > 0 ? "num positive" : shift(c) < 0 ? "num negative" : "num"}>{shift(c) > 0 && "+"}{(shift(c) / 100).toFixed(2)}</td>
                 <td className="num">{pools?.[c.mint] ?? 0}</td>
+                {!DEMO && <td><a href={onMainnet(c.mint)} title={c.mint}>{short(c.mint)}</a></td>}
               </>}
             </tr>
           ))}

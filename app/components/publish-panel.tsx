@@ -1,0 +1,119 @@
+"use client";
+/** What /create shows between an active preview and Publish: who pays, and which wallet signs. */
+import { useEffect, useState } from "react";
+
+import { onDevnet, short } from "../lib/format";
+import type { Session } from "../lib/session";
+
+/** `GET /api/relay`: the sponsor wallet and what is left of today's allowance. Any field may be absent. */
+export interface Sponsor {
+  relayer?: string;
+  lamports?: number;
+  remainingToday?: number;
+  perWallet?: number;
+  perPublishLamports?: number;
+}
+
+const RELAYER = process.env.NEXT_PUBLIC_RELAYER;
+const sol = (lamports: number) => `${(lamports / 1e9).toLocaleString("en-US", { maximumFractionDigits: 4 })} SOL`;
+const count = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
+
+/** Why the relay cannot pay for a publish right now, where its status already says so. */
+export function sponsorRefusal(sponsor: Sponsor | null): string | null {
+  if (!sponsor) return null;
+  if (sponsor.relayer && RELAYER && sponsor.relayer !== RELAYER) return "This site was built for a different sponsor wallet than the relay uses. Publishing is off until the two agree.";
+  if (count(sponsor.remainingToday) && sponsor.remainingToday <= 0) return "No sponsored publishes are left today: the day’s allowance is used, or the sponsor wallet is too low.";
+  if (count(sponsor.lamports) && count(sponsor.perPublishLamports) && sponsor.lamports < sponsor.perPublishLamports) return "The sponsor wallet is empty today.";
+  return null;
+}
+
+/** The relay's status, read when `enabled` turns true and again whenever `revision` changes. */
+export function useSponsor(enabled: boolean, revision: unknown) {
+  const [state, setState] = useState<{ sponsor: Sponsor | null; failed: boolean }>({ sponsor: null, failed: false });
+  useEffect(() => {
+    if (!enabled) return;
+    const controller = new AbortController();
+    fetch("/api/relay", { signal: controller.signal, cache: "no-store" })
+      .then(async (response) => {
+        const body = response.ok ? await response.json() as Sponsor | null : null;
+        if (!body || typeof body !== "object") throw new Error("no status");
+        setState({ sponsor: body, failed: false });
+      })
+      .catch(() => { if (!controller.signal.aborted) setState({ sponsor: null, failed: true }); });
+    return () => controller.abort();
+  }, [enabled, revision]);
+  return state;
+}
+
+export function SponsorLine({ sponsor, failed }: { sponsor: Sponsor | null; failed: boolean }) {
+  if (failed) return <p className="muted" role="status">The relay did not report the sponsor’s status. Publishing may be refused.</p>;
+  if (!sponsor) return <p className="muted" role="status">Checking the sponsor wallet…</p>;
+  const refusal = sponsorRefusal(sponsor);
+  return (
+    <p className={refusal ? "error" : "muted"} role="status">
+      {refusal ?? <>
+        Sponsored on devnet{count(sponsor.remainingToday) && <>: {sponsor.remainingToday} left today</>}.
+        {" "}The sponsor wallet{sponsor.relayer && <> <a href={onDevnet(sponsor.relayer)}>{short(sponsor.relayer)}</a></>}
+        {count(sponsor.lamports) && <> holds {sol(sponsor.lamports)} and</>} pays the rent and fees
+        {count(sponsor.perPublishLamports) && <> ({sol(sponsor.perPublishLamports)} an index)</>}
+        {count(sponsor.perWallet) && <>, for up to {sponsor.perWallet} {sponsor.perWallet === 1 ? "index" : "indices"} per wallet</>}.
+        {" "}Your wallet needs no SOL.
+      </>}
+    </p>
+  );
+}
+
+const INSTALL = [
+  ["Phantom", "https://phantom.com/download"],
+  ["Solflare", "https://solflare.com/download"],
+  ["Backpack", "https://backpack.app/download"],
+] as const;
+
+/** The wallets found in this browser, or where to get one. */
+export function WalletChoice({ session }: { session: Session }) {
+  const [busy, setBusy] = useState("");
+  const [error, setError] = useState("");
+  if (!session.ready) return <p className="muted" role="status">Looking for a connected wallet…</p>;
+  const connect = async (name: string) => {
+    setBusy(name);
+    setError("");
+    try {
+      await session.connect(name);
+    } catch (failure) {
+      setError(`${name} did not connect: ${failure instanceof Error ? failure.message : String(failure)}`);
+    } finally {
+      setBusy("");
+    }
+  };
+  return (
+    <div className="wallets">
+      <h3>Connect wallet</h3>
+      {session.wallets.length ? (
+        <ul>
+          {session.wallets.map(({ name, icon }) => (
+            <li key={name}>
+              <button type="button" className="secondary" disabled={!!busy} onClick={() => connect(name)}>
+                {/* An extension supplies its icon: show it only as an inline image. */}
+                {icon.startsWith("data:image/") && <img src={icon} alt="" width="20" height="20" />}
+                {busy === name ? `Waiting for ${name}…` : name}
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p>
+          No Solana wallet was found in this browser. Install{" "}
+          {INSTALL.map(([name, url], i) => <span key={name}>{i > 0 && (i === INSTALL.length - 1 ? " or " : ", ")}<a href={url} target="_blank" rel="noreferrer">{name}</a></span>)}
+          , then reload this page.
+        </p>
+      )}
+      <p className="muted">Set the wallet to Solana devnet first. The index is published there, and the wallet signs as its creator.</p>
+      {session.privy.enabled && (
+        session.privy.signedIn
+          ? <p role="status">Setting up your Solana wallet…</p>
+          : <button type="button" className="secondary" disabled={!session.privy.ready || !!busy} onClick={session.privy.login}>Continue with email</button>
+      )}
+      {error && <p className="error" role="alert">{error}</p>}
+    </div>
+  );
+}

@@ -4,8 +4,11 @@ import { candleDate, chart, nearestIndex, windowPoints, type Point } from "../li
 import { level, signedPct } from "../lib/format";
 import { Attribution } from "./attribution";
 
-/** HTML labels stay readable when the inner SVG scales to a phone. */
-export function IndexChart({ points }: { points: Point[] }) {
+/** HTML labels stay readable when the inner SVG scales to a phone. `weights`
+ * names what was backtested: the weights an index holds on Solana, or those
+ * of its latest measurement while the two differ. A preview and the fixture
+ * demo have neither. */
+export function IndexChart({ points, weights }: { points: Point[]; weights?: "onchain" | "measured" }) {
   const [days, setDays] = useState(30);
   const [hover, setHover] = useState<number | null>(null);
   const all = windowPoints(points, 30);
@@ -74,7 +77,9 @@ export function IndexChart({ points }: { points: Point[] }) {
           {[0, 1, 2, 3, 4].map((part) => <span key={part}>{candleDate(selected[0].time + span * part / 4)}</span>)}
         </div>
       </div>
-      <figcaption>{selected.length} UTC closes with current weights. Past performance is simulated.</figcaption>
+      <figcaption>{weights
+        ? `Backtest: ${weights === "onchain" ? "today’s on-chain weights" : "the latest measured weights"} over ${selected.length} daily closes. Not the on-chain level history.`
+        : `${selected.length} UTC closes with current weights. Past performance is simulated.`}</figcaption>
       <Attribution />
     </figure>
   );

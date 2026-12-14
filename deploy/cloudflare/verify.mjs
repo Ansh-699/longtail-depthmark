@@ -1,132 +1,120 @@
+// Checks a running Worker against what it is meant to serve:
+//
+//   node verify.mjs [origin] [--read-only]
+//
+// origin defaults to a local `wrangler dev` on port 8923. --read-only is for
+// a deployment without the D1 database and the relayer's key: the relay
+// must then say that publishing is closed, and everything else must hold.
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
 
-// Speed Brain can decline speculative requests for pages marked no-store.
-const refusedPrefetch = r => r.status() === 503 && r.headers()["cf-speculation-refused"] !== undefined
-    && r.request().headers()["sec-purpose"] === "prefetch";
-const origin = process.argv[2] || "http://127.0.0.1:8923";
-const post = (rule, site=origin) => fetch(origin+"/api/preview", {
-  method:"POST", headers: {"Content-Type":"application/json", origin:site},
-  body: JSON.stringify({rule})
-});
-const response = await fetch(origin + "/api/indices");
-assert.equal(response.status, 200);
-assert.match(response.headers.get("cache-control"), /no-store/);
-const {indices, views, asOf} = await response.json();
-assert(asOf >= Date.now()/1000-900 && asOf <= Date.now()/1000+60);
-assert.deepEqual(views.map(v=>v.name), ["Meme coins","Solana DeFi","xStocks"]);
-assert.equal(indices.length,3);
-for (const {id} of indices) {
-  const {index} = await (await fetch(origin+"/api/index/"+id)).json();
-  const data = await (await post(index.rule)).json();
-  assert.equal(data.canonicalRule, index.rule);
-  if (data.snapshot.asOf === index.snapshot.asOf) {
-    assert.deepEqual(data.snapshot, index.snapshot);
-    assert.deepEqual(data.history, index.history);
-  }
-  assert(data.snapshot.tokens.length && data.snapshot.tokens.every(t=>t.priceUsd>0 && t.marketCapUsd>0));
-  assert(data.snapshot.tokens.some(t=>t.pools.some(p=>p.sellableUsd>0)));
-  if (data.snapshot.selection.active) {
-    assert(data.history.length >= 2 && data.history.length <= 30);
-    assert(data.history.every(p=>p.time % 86400 === 0 && p.level > 0 && p.capLevel > 0));
-  }
-  const embed = await fetch(origin+"/embed/"+id);
-  assert.equal(embed.status,200);
-  assert.doesNotMatch(embed.headers.get('content-security-policy'),/frame-ancestors 'none'/);
-  assert.doesNotMatch(await embed.text(), /<script/i);
-  console.log("PASS", index.name, data.history.length, "closes and embedded chart");
-}
-assert.equal((await post({})).status,422);
-assert.equal((await post("x".repeat(17000))).status,413);
-assert.equal((await post({}, "https://external.invalid")).status,403);
-assert.equal((await fetch(origin+"/api/relay", {method:"POST"})).status,405);
-assert.equal((await fetch(origin+"/worker.mjs")).status,404);
-assert.equal((await fetch(origin+"/i/1", {headers:{RSC:"1"}})).headers.get("content-type").split(";")[0],"text/x-component");
+const args = process.argv.slice(2);
+const readOnly = args.includes("--read-only");
+const origin = (args.find((arg) => !arg.startsWith("--")) || "http://127.0.0.1:8923").replace(/\/$/, "");
+const RPCS = ["https://api.devnet.solana.com", "https://devnet-as.magicblock.app"];
+const BASE58 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+const FORBIDDEN = /sample|invented|read-only|reserve estimate/i;
+const now = () => Date.now() / 1000;
 
-const browser=await chromium.launch({channel:"chrome"});
-try {
-  const page=await browser.newPage();
-  const errors=[];
-  page.on("requestfailed",r=>console.log("Failed",r.url(),r.failure()));
-  page.on("console",m=>{if(m.type()==="error") console.log(m.text().slice(0,200))});
-  page.setDefaultTimeout(60000);
-  page.on("pageerror",e=>errors.push(e.message));
-  page.on("response",r=>{if (r.status()>=400 && !refusedPrefetch(r)) errors.push(r.status()+" "+r.url())});
-  page.on("request",r=>{if(/^https?:/.test(r.url()) && new URL(r.url()).origin!==origin) errors.push(r.url())});
-  await page.goto(origin, {waitUntil:"networkidle"});
-  const click=name=>page.getByRole("button",{name,exact:true}).click();
-  const text=name=>page.getByText(name,{exact:true}).waitFor();
-  await page.locator(".market-time").waitFor();
-  assert.doesNotMatch(await page.locator("body").innerText(),/sample data|invented prices/i);
-  await click("7D");
-  const chart=page.getByRole("slider",{name:"Inspect daily closes"});
-  await chart.press("Home");
-  assert.equal(await chart.getAttribute("aria-valuenow"),"0");
-  const indexRead = page.waitForResponse(r => new URL(r.url()).pathname.startsWith("/api/index/"));
-  await page.locator(".feature h2 a").click();
-  const { index: { snapshot } } = await (await indexRead).json();
-  const size = page.getByLabel("Exit target · USD");
-  await size.fill("1000000000");
-  const coverage = (key, off) => snapshot.selection.constituents.reduce((sum, c) => {
-    const pools = snapshot.tokens.find(t=>t.mint===c.mint).pools;
-    const available = pools.filter(p=>p.dex!==off && p.sellableUsd>0).reduce((s,p)=>s+p.sellableUsd,0);
-    return sum + Math.min(1e9*c[key]/10000,available);
-  },0);
-  const check = async off => {
-    for(const [name,key] of [["Sellable weights","wSellBps"],["Cap weights","wCapBps"]]) {
-      const meter = page.getByRole("meter",{name:name+" covered"});
-      const percent = Number(await meter.getAttribute("aria-valuenow"));
-      assert.ok(Math.abs(percent - 100*coverage(key,off)/1e9)<.00001);
-    }
-  };
-  await check();
-  const worst = page.getByRole("button",{name:/Test worst single outage/});
-  const venueName = (await worst.innerText()).split(" · ").at(-1);
-  for(const t of snapshot.tokens) for(const p of t.pools) {
-    assert.ok(coverage("wSellBps",venueName) <= coverage("wSellBps",p.dex)+.001);
+async function get(path, init) {
+  const response = await fetch(origin + path, init);
+  const text = await response.text();
+  let body = null;
+  try { body = JSON.parse(text); } catch {}
+  return { status: response.status, headers: response.headers, body, text };
+}
+
+// Every index the service serves is on chain and its level is moving.
+const list = await get("/api/indices");
+assert.equal(list.status, 200, "/api/indices");
+assert.equal(list.headers.get("cache-control"), "public, max-age=5");
+const served = list.body.indices.filter((row) => row.served);
+assert(served.length > 0, "the service serves no index");
+const views = [];
+for (const { id, name } of served) {
+  const one = await get("/api/index/" + id);
+  assert.equal(one.status, 200, `/api/index/${id}`);
+  const { index } = one.body;
+  assert.equal(index.id, id);
+  assert(Array.isArray(index.weights) && index.weights.length > 0, `index ${id}: no on-chain weights`);
+  for (const weight of index.weights) {
+    assert.match(weight.mint, BASE58, `index ${id}: weight without a mint`);
+    assert(Number.isInteger(weight.wSellBps) && Number.isInteger(weight.wCapBps), `index ${id}: weight without basis points`);
   }
-  await worst.click();
-  await check(venueName);
-  await click("Restore all venues");
-  await size.fill("100000");
-  await page.getByText("What if a trading venue goes offline?").click();
-  const venues=page.locator(".venue-test");
-  await page.waitForLoadState("networkidle");
-  const before=await venues.locator("strong").innerText();
-  await venues.getByRole("checkbox").first().uncheck();
-  await page.waitForFunction(value=>document.querySelector(".venue-test strong").innerText!==value,before);
-  assert.notEqual(await venues.locator("strong").innerText(),before);
-  await page.getByText("Embed this chart").click();
-  await page.getByText(/https:\/\/depthmark.ansht.in\/embed\//).waitFor();
-  await page.getByRole("link",{name:"Adjust this rule"}).click();
-  const count = Number.parseInt(await page.locator(".composer aside h2").innerText(),10);
-  assert(count>=5);
-  await click("Pin for comparison");
-  await page.getByRole("slider",{name:/Maximum tokens/}).press("Home");
-  await text("5 tokens");
-  await text("Both rules use the same market snapshot.");
-  await page.getByText(new RegExp("adds 0 and removes "+(count-5))).waitFor();
-  assert.equal(await page.locator("tbody tr").count(),5);
-  await click("Reset");
-  const changed = page.waitForResponse(r=>r.url().endsWith("/api/preview") && r.request().postData()?.includes("solana-defi"));
-  await page.getByRole("combobox", {name:"Sector"}).selectOption("solana-defi");
-  await text((await (await changed).json()).snapshot.selection.constituents.length+" tokens");
-  await page.goto(origin+"/i/1", {waitUntil:"networkidle"});
-  await page.locator(".shifts a").first().click();
-  await page.reload({waitUntil:"networkidle"});
-  await page.getByRole("checkbox").first().uncheck();
-  await text("Scenario exit ratio");
-  await page.setViewportSize({width:375,height:830});
-  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
-  const feed = origin + "/api/indices";
-  await page.route(feed, r => r.fulfill({json:{asOf:Math.floor(Date.now()/1000)-901, indices, views}}));
-  await page.goto(origin);
-  await text("Fresh market data is unavailable.");
-  assert.equal(await page.locator(".feature").count(),0);
-  await page.unroute(feed);
-  await click("Retry");
-  await page.locator(".feature").waitFor();
-  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
-  assert.deepEqual(errors,[]);
-  console.log("PASS chart controls, shock tests, rule comparisons, token navigation, stale data, recovery and mobile");
-} finally {await browser.close()}
+  assert.match(index.accounts?.spec ?? "", BASE58, `index ${id}: no IndexSpec address`);
+  assert(index.level && Number.isFinite(index.level.level) && index.level.level > 0, `index ${id}: no level`);
+  const age = now() - index.level.updatedAt;
+  assert(age <= 120 && age >= -60, `index ${id}: level updated ${Math.round(age)} s ago`);
+  const history = await get(`/api/index/${id}/history`);
+  assert.equal(history.status, 200, `/api/index/${id}/history`);
+  views.push(index);
+  console.log("PASS", `index ${id} (${name}):`, index.weights.length, "weights on", index.accounts.spec + ",", "level", index.level.level, "updated", Math.round(age), "s ago");
+}
+
+const categories = await get("/api/categories");
+assert.equal(categories.status, 200, "/api/categories");
+assert.equal(categories.headers.get("cache-control"), "public, max-age=3600");
+const token = await get("/api/token/" + views[0].weights[0].mint);
+assert([200, 404].includes(token.status), "/api/token answered " + token.status);
+
+// What the Worker no longer serves or never did.
+assert.equal((await get("/embed/" + served[0].id)).status, 404);
+assert.equal((await get("/worker.mjs")).status, 404);
+assert.equal((await get("/api/index/" + served[0].id + "/week")).status, 404);
+assert.equal((await get("/api/indices", { method: "POST" })).status, 405);
+assert.equal((await get("/api/preview", { method: "POST", headers: { "content-type": "text/plain" }, body: "{}" })).status, readOnly ? 503 : 415);
+
+// The sponsor.
+const sponsor = await get("/api/relay");
+if (readOnly) {
+  assert.equal(sponsor.status, 503, "GET /api/relay on a read-only deployment");
+  assert(typeof sponsor.body?.error === "string" && sponsor.body.error.length > 0);
+  const refused = await get("/api/relay", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+  assert.equal(refused.status, 503, "POST /api/relay on a read-only deployment");
+  assert(typeof refused.body?.error === "string" && refused.body.error.length > 0);
+  console.log("PASS read-only: the relay answers 503,", JSON.stringify(sponsor.body.error));
+} else {
+  assert.equal(sponsor.status, 200, "GET /api/relay: " + (sponsor.body?.error ?? sponsor.status));
+  assert.match(sponsor.body.relayer, BASE58, "GET /api/relay: no relayer address");
+  assert(Number.isSafeInteger(sponsor.body.lamports) && sponsor.body.lamports >= 0);
+  assert(Number.isInteger(sponsor.body.remainingToday) && sponsor.body.remainingToday >= 0);
+  assert(Number.isInteger(sponsor.body.perWallet) && sponsor.body.perWallet > 0);
+  assert.equal(sponsor.body.perPublishLamports, 11_758_480);
+  console.log("PASS relay:", sponsor.body.relayer, "holds", sponsor.body.lamports, "lamports,", sponsor.body.remainingToday, "publishes left today");
+}
+
+// Speed Brain can decline speculative requests for pages marked no-store.
+const refusedPrefetch = (r) => r.status() === 503 && r.headers()["cf-speculation-refused"] !== undefined && r.request().headers()["sec-purpose"] === "prefetch";
+const first = views[0];
+const pages = ["/", "/create", "/methodology", "/i/" + first.id, `/token/${first.weights[0].mint}?index=${first.id}`];
+const browser = await chromium.launch({ channel: "chrome" });
+try {
+  for (const path of pages) {
+    const shell = await get(path);
+    assert.equal(shell.status, 200, path);
+    assert(shell.text.includes("Data by CoinGecko API"), path + ": the shell has no attribution");
+    const policy = shell.headers.get("content-security-policy") ?? "";
+    assert.match(policy, /frame-ancestors 'none'/, path);
+    assert.match(policy, /connect-src 'self' https:\/\/api\.devnet\.solana\.com https:\/\/devnet-as\.magicblock\.app;/, path);
+    assert.doesNotMatch(policy, /privy/i, path);
+    assert.equal((await get(path, { headers: { RSC: "1" } })).headers.get("content-type").split(";")[0], "text/x-component", path);
+
+    const page = await browser.newPage();
+    const errors = [];
+    page.setDefaultTimeout(60_000);
+    page.on("pageerror", (error) => errors.push(error.message));
+    // The site's own failures only: a public RPC may throttle a poll.
+    page.on("response", (r) => { if (r.status() >= 400 && new URL(r.url()).origin === origin && !refusedPrefetch(r)) errors.push(r.status() + " " + r.url()); });
+    page.on("request", (r) => { if (/^https?:/.test(r.url()) && ![origin, ...RPCS].includes(new URL(r.url()).origin)) errors.push("request to " + r.url()); });
+    await page.goto(origin + path, { waitUntil: "networkidle" });
+    await page.getByText("Data by CoinGecko API").first().waitFor();
+    const text = await page.locator("body").innerText();
+    const found = FORBIDDEN.exec(text);
+    assert(!found, `${path}: the page says "${found?.[0]}"`);
+    assert.deepEqual(errors, [], path);
+    await page.close();
+    console.log("PASS page", path);
+  }
+} finally {
+  await browser.close();
+}

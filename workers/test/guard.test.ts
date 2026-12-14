@@ -1,8 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { writeNotes, type Env } from "../src/index.js";
-
 import { factNumbers, numbersIn, unsupportedNumbers } from "../src/guard.js";
-import { checkNote, parseNote, prompt, writeNote, MAX_BODY, MAX_HEADLINE, type NoteModel } from "../src/notes.js";
+import { checkNote, parseNote, prompt, writeNote, writeNotes, MAX_BODY, MAX_HEADLINE, type NoteModel, type NotesEnv as Env } from "../src/notes.js";
 
 // The shape `GET /v1/index/{id}/week` answers with.
 const facts = {

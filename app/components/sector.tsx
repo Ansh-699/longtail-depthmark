@@ -3,37 +3,50 @@ import { CopyButton } from "./copy-button";
 import { IndexChart } from "./index-chart";
 import { LiveLevel } from "./live-level";
 import { Weights } from "./weights";
-import { MARKET, DEMO, type IndexView, type Note } from "../lib/api";
+import type { Holding, IndexView, Note } from "../lib/api";
+import { CLIENT, DEMO } from "../lib/mode";
 import { Venues } from "./pools";
-import { shift, venues } from "../lib/analysis";
-import { bps, pct, short, usd } from "../lib/format";
+import { holdings, reweighted, shift, totals, venues } from "../lib/analysis";
+import { bps, onDevnet, pct, short, usd, utcDate } from "../lib/format";
 
 export function Sector({ view, weekly }: { view: IndexView; weekly: Note | null }) {
   const { id } = view;
   const selection = view.snapshot?.selection;
-  const impact = view.snapshot ? bps(view.snapshot.impactBps) : "2%";
+  const impact = bps(view.snapshot?.impactBps ?? view.impactBps ?? 200);
   const origin = (process.env.NEXT_PUBLIC_SITE_URL ?? "").replace(/\/$/, "");
   const embed = `<iframe src="${origin}/embed/${id}" width="480" height="280" style="border:0" title="Depthmark index ${id}"></iframe>`;
-  const rows = selection?.constituents ?? [];
+  // The fixture demo has no chain, and a service older than the `weights` field cannot say what Solana holds.
+  const onChain = !DEMO && Array.isArray(view.weights);
+  const rows: Holding[] = onChain ? holdings(view.weights ?? [], view.snapshot) : selection?.constituents ?? [];
+  // Between rebalances the latest measurement can pick other weights than the ones the level uses.
+  const differs = onChain && rows.length > 0 && !!selection?.active && reweighted(rows, selection.constituents);
+  const sums = differs ? totals(rows) : selection;
   const changes = rows.filter((row) => shift(row) !== 0).sort((a, b) => Math.abs(shift(b)) - Math.abs(shift(a))).slice(0, 4);
   const pools = Object.fromEntries((view.snapshot?.tokens ?? []).map((token) => [token.mint, token.pools.filter((pool) => pool.sellableUsd > 0).length]));
+  const spec = view.accounts?.spec ?? view.spec;
   return (
     <>
       <a className="back" href="/">‹ All indices</a>
       <div className="headline">
-        <h1>{view.name} {view.status !== "active" && <span className="badge">{view.status}</span>}</h1>
+        <h1>{view.name} {view.status !== "active" && <span className="badge">{view.status}{view.status === "draft" && view.waiting === "capacity" && " · waiting for capacity"}</span>}</h1>
         <a className="secondary" href={`/create#rule=${encodeURIComponent(view.rule)}`}>Adjust this rule</a>
       </div>
-      <LiveLevel id={id} initial={view.level} />
+      {!DEMO && view.status === "draft" && <p className="muted">
+        The rule is on Solana and has no weights yet.{view.waiting === "capacity" && " The service is pricing as many indices as it can; this one waits for a place."}
+      </p>}
+      {!DEMO && view.status === "suspended" && <p className="muted">
+        {view.pinned ? "Suspended on Solana; the rule stays there." : "Sponsored window ended; the rule stays on Solana."}
+      </p>}
+      <LiveLevel id={id} initial={view.level} accounts={DEMO ? undefined : { ...view.accounts, spec }} />
       <div className="split overview">
-        <IndexChart points={view.history} />
-        {selection && (
+        <IndexChart points={view.history} weights={DEMO ? undefined : differs || !onChain ? "measured" : "onchain"} />
+        {sums && (
           <aside className="breakdown">
             <dl>
-              <div><dt>Sellable at {impact} impact</dt><dd>{usd(selection.sellableUsd)}</dd></div>
-              <div><dt>Market cap</dt><dd>{usd(selection.marketCapUsd)}</dd></div>
-              <div><dt>Sellable share</dt><dd>{pct(selection.sellableShare)}</dd></div>
-              <div><dt>Active share</dt><dd>{pct(selection.activeShare, 1)}</dd></div>
+              <div><dt>Sellable at {impact} impact{!DEMO && " (estimate)"}</dt><dd>{usd(sums.sellableUsd)}</dd></div>
+              <div><dt>Market cap</dt><dd>{usd(sums.marketCapUsd)}</dd></div>
+              <div><dt>Sellable share</dt><dd>{pct(sums.sellableShare)}</dd></div>
+              <div><dt>Active share</dt><dd>{pct(sums.activeShare, 1)}</dd></div>
             </dl>
             {changes.length > 0 && <div className="shifts">
               <h3>Largest weight shifts</h3>
@@ -54,9 +67,14 @@ export function Sector({ view, weekly }: { view: IndexView; weekly: Note | null 
       </div>
       {view.snapshot && <Venues key={id} amounts={venues(rows, view.snapshot.tokens)} rows={rows}
         tokens={view.snapshot.tokens} indexId={id} impact={impact} />}
-      <h2>Constituents</h2>
-      {!rows.length ? <p className="muted">No weights yet.</p> : <>
-        <p className="muted">Shift is the sellable weight minus the cap weight, in percentage points. Select a token to test how losing a pool would affect its exit ratio.</p>
+      <h2>{onChain
+        ? <>Weights on Solana · epoch {view.epoch}{view.rebalancedAt > 0 && <> · set {utcDate(view.rebalancedAt)}</>}</>
+        : DEMO ? "Constituents" : "Constituents of the latest measurement"}</h2>
+      {!DEMO && !onChain && <p className="muted">This service does not report the weights stored on Solana. The table shows what the latest depth measurement selected.</p>}
+      {differs && <p className="muted">The latest measurement would choose different weights.{view.pinned !== false && " They apply at the next rebalance (Mondays 00:00 UTC)."}</p>}
+      {!DEMO && <p className="muted">Tokens are mainnet tokens. Devnet holds no copies of them: the program stores each mint address as an identifier next to its posted price.</p>}
+      {!rows.length ? <p className="muted">{onChain ? "No weights are set on Solana for this index." : "No weights yet."}</p> : <>
+        <p className="muted">Shift is the sellable weight minus the cap weight, in percentage points.{!DEMO && " Sellable value, market cap and exit ratio are estimates from the latest depth measurement."} Select a token to test how losing a pool would affect its exit ratio.</p>
         <Weights rows={rows} indexId={id} pools={pools} />
         <Attribution />
       </>}
@@ -81,15 +99,16 @@ export function Sector({ view, weekly }: { view: IndexView; weekly: Note | null 
         <pre>{view.rule}</pre>
         <CopyButton text={view.rule} label="Copy rule" />
         <p className="muted">
-          {MARKET ? "Read-only calculation using current reserves. Publishing is disabled." : DEMO ? "Sample rule. No index was published on Solana." :
-            <>Weights at epoch {view.epoch}. <a href={`https://explorer.solana.com/address/${view.spec}?cluster=devnet`}>View the index on Solana devnet</a></>}
+          {DEMO ? "Sample rule. No index was published on Solana." :
+            <>Weights at epoch {view.epoch}. <a href={onDevnet(spec)}>View the index on Solana devnet</a></>}
         </p>
       </details>
-      <details>
+      {/* The hosted Worker does not serve /embed yet: no link to a page that is not there. */}
+      {!CLIENT && <details>
         <summary>Embed this chart</summary>
         <a href={`/embed/${id}`}>Preview this embed</a>
         <pre>{embed}</pre><CopyButton text={embed} label="Copy embed" />
-      </details>
+      </details>}
     </>
   );
 }

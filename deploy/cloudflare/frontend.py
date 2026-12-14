@@ -1,5 +1,6 @@
-"""Capture a local Next.js production build with no embedded market prices."""
+"""Capture a local Next.js production build as page shells: layout and loading state, no figures."""
 
+import json
 import os
 from pathlib import Path
 import shutil
@@ -8,28 +9,51 @@ import time
 import urllib.error
 import urllib.request
 
+# The fixture demo and the retired reserve estimator. Neither is ever deployed.
+REFUSED = ("NEXT_PUBLIC_DEMO", "NEXT_PUBLIC_MARKET_DATA")
+# What a shell must not say: each is the label of a build that is not this one.
+FORBIDDEN = (b"Sample data", b"Market data", b"Read-only", b"Reserve estimate")
+
+
+def settings():
+    """The public settings of the hosted build. The program is the one the Worker relays for."""
+    for name in REFUSED:
+        if name in os.environ:
+            raise SystemExit(f"{name} is set: unset it. The hosted site is built from the chain and the index service only.")
+    worker = json.loads(Path("wrangler.json").read_text())["vars"]
+    program = os.environ.get("NEXT_PUBLIC_DEPTHMARK_PROGRAM_ID") or worker["DEPTHMARK_PROGRAM_ID"]
+    if program != worker["DEPTHMARK_PROGRAM_ID"]:
+        raise SystemExit("NEXT_PUBLIC_DEPTHMARK_PROGRAM_ID differs from DEPTHMARK_PROGRAM_ID in wrangler.json: the site and its relay must use one program.")
+    return {
+        "NEXT_PUBLIC_CLIENT_DATA": "1",
+        "NEXT_PUBLIC_SITE_URL": "https://depthmark.ansht.in",
+        "NEXT_PUBLIC_DEPTHMARK_PROGRAM_ID": program,
+        "NEXT_PUBLIC_L1_RPC_URL": "https://api.devnet.solana.com",
+        "NEXT_PUBLIC_ER_RPC_URL": "https://devnet-as.magicblock.app",
+        # Empty until a relayer is funded: the site then offers "Preview a rule" and no publishing.
+        "NEXT_PUBLIC_RELAYER": os.environ.get("NEXT_PUBLIC_RELAYER", ""),
+        # Same origin: the Worker proxies /api to the index service.
+        "NEXT_PUBLIC_API_URL": "",
+        # Set empty so that a stray .env file cannot turn any of them on.
+        "NEXT_PUBLIC_DEMO": "",
+        "NEXT_PUBLIC_MARKET_DATA": "",
+        "NEXT_PUBLIC_PRIVY_APP_ID": "",
+    }
+
 
 def capture():
     root = Path("../..")
     public = Path("public")
     site = "http://127.0.0.1:3123"
-    # Explicit public settings keep RPC and sign-in configuration out of the read-only build.
     env = {
         **{k: v for k, v in os.environ.items() if not k.startswith("NEXT_PUBLIC_")},
         "NEXT_TELEMETRY_DISABLED": "1",
-        "NEXT_PUBLIC_DEMO": "1",
-        "NEXT_PUBLIC_API_URL": "",
-        "NEXT_PUBLIC_MARKET_DATA": "1",
-        "NEXT_PUBLIC_SITE_URL": "https://depthmark.ansht.in",
-        "NEXT_PUBLIC_ER_RPC_URL": "",
-        "NEXT_PUBLIC_DEPTHMARK_PROGRAM_ID": "",
-        "NEXT_PUBLIC_PRIVY_APP_ID": "",
-        "NEXT_PUBLIC_L1_RPC_URL": "",
-        "NEXT_PUBLIC_RELAYER": "",
+        **settings(),
     }
     subprocess.run(["pnpm", "build:app"], env=env, cwd=root, check=True)
     subprocess.run(["bash", "scripts/check-bundle.sh"], cwd=root, check=True)
     pages = {path: path for path in ("/", "/create", "/methodology")}
+    # One shell for every index and one for every token: the browser reads the address bar.
     pages["/i/1"] = "/sector"
     pages["/token/So11111111111111111111111111111111111111112"] = "/token"
     if public.exists():
@@ -59,7 +83,8 @@ def capture():
                         body = response.read()
                     if ext == "html":
                         assert b"Data by CoinGecko API" in body, url
-                        assert b"Market data" in body and b"Sample data" not in body, url
+                    for label in FORBIDDEN:
+                        assert label not in body, (url, ext, label.decode())
                     dest = public / ((path[1:] or "index") + "." + ext)
                     dest.parent.mkdir(exist_ok=True, parents=True)
                     dest.write_bytes(body)

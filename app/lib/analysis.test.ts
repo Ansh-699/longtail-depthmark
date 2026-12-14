@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import type { Chosen, PoolRow, TokenRow } from "./api";
-import { basketExit, compareWeights, scenario, shift, venues } from "./analysis";
+import type { Chosen, PoolRow, Snapshot, TokenRow } from "./api";
+import { basketExit, compareWeights, holdings, methodLabel, reweighted, scenario, shift, totals, venues } from "./analysis";
+import { nextPass, onDevnet, onMainnet, onRollup, utcDate, utcTime } from "./format";
 import { candleDate, nearestIndex, windowPoints } from "./chart";
 import { canonical, DEFAULT_RULE, editableRule } from "./rule";
 
@@ -59,4 +60,50 @@ it("limits a proportional sale at the first exhausted constituent even when tota
   expect(basketExit(rows,tokens,["Y","X"],100,"wSellBps")?.shortfall).toBe(100);
   expect(basketExit(rows,tokens.slice(1),[],100,"wSellBps")).toBeNull();
   expect(basketExit(rows.slice(1),tokens,[],100,"wSellBps")).toBeNull();
+});
+
+describe("what the chain holds", () => {
+  it("prints the weights on chain, joined to the measurement where it has the token", () => {
+    const chosen = (mint: string, wSellBps: number) => ({mint, symbol: mint.toUpperCase(), wSellBps, wCapBps: 5000, sellableUsd: 10, marketCapUsd: 1000, exitRatio: 0.01}) as Chosen;
+    const snapshot = {
+      selection: {constituents: [chosen("a", 6000), chosen("c", 4000)]},
+      tokens: [{mint: "b", symbol: "B", sellableUsd: 30, marketCapUsd: 600}, {mint: "c", symbol: "ignored", sellableUsd: 1, marketCapUsd: 1}],
+    } as Snapshot;
+    const stored = [{mint: "a", wSellBps: 7000, wCapBps: 5000}, {mint: "b", wSellBps: 3000, wCapBps: 5000}];
+    const rows = holdings(stored, snapshot);
+    // The weights are the chain's, never the measurement's.
+    expect(rows.map((row) => [row.mint, row.symbol, row.wSellBps, row.sellableUsd, row.exitRatio])).toEqual([["a", "A", 7000, 10, 0.01], ["b", "B", 3000, 30, 0.05]]);
+    expect(reweighted(stored, snapshot.selection.constituents)).toBe(true);
+    expect(reweighted(stored, [...stored].reverse())).toBe(false);
+    expect(reweighted(stored, [stored[0], {...stored[1], wCapBps: 4999}])).toBe(true);
+    expect(reweighted(stored, [stored[0]])).toBe(true);
+    expect(totals(rows)).toEqual({sellableUsd: 40, marketCapUsd: 1600, sellableShare: 0.025, activeShare: 0.2});
+    // Without a measurement the weights still print, and no partial sum is offered as the whole.
+    const bare = holdings([...stored, {mint: "z", wSellBps: 0, wCapBps: 0}], null);
+    expect(bare[2]).toEqual({mint: "z", wSellBps: 0, wCapBps: 0, symbol: "", sellableUsd: null, marketCapUsd: null, exitRatio: null});
+    expect(totals(bare)).toBeNull();
+    expect(totals([])).toBeNull();
+  });
+
+  it("names each depth method and keeps the reason a pool is not counted", () => {
+    const label = (method: string, trades = 0) => methodLabel({method, trades});
+    expect(label("composition")).toBe("Constant-product formula");
+    expect(label("walked")).toBe("Walked on chain (ticks/bins)");
+    expect(label("measured", 212)).toBe("Measured from 212 trades");
+    expect(label("bounded", 299)).toBe("Measured from 299 trades, capped at the quote-side bound");
+    expect(label("not counted: too young")).toBe("Not counted: too young");
+    expect(label("something new")).toBe("something new");
+  });
+
+  it("says when depth was measured and links each account to the cluster that holds it", () => {
+    const noon = Date.UTC(2026, 11, 14, 12, 0, 0) / 1000;
+    expect(utcTime(noon - 3600 * 4 + 2, noon)).toBe("08:00:02 UTC");
+    expect(utcTime(noon - 86_400, noon)).toBe("13 Dec 2026 12:00:00 UTC");
+    expect(utcDate(noon)).toBe("14 Dec 2026");
+    expect(nextPass(noon - 14_400 + 61, noon, 14_400)).toBe("next pass in 2 min");
+    expect(nextPass(noon - 14_400, noon, 14_400)).toBe("next pass due");
+    expect(onDevnet("Spec")).toBe("https://explorer.solana.com/address/Spec?cluster=devnet");
+    expect(onRollup("Page", "https://devnet-as.magicblock.app")).toBe("https://explorer.solana.com/address/Page?cluster=custom&customUrl=https%3A%2F%2Fdevnet-as.magicblock.app");
+    expect(onMainnet("Mint")).toBe("https://explorer.solana.com/address/Mint");
+  });
 });

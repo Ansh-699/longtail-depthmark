@@ -10,6 +10,10 @@
  * Notes are kept for 24 hours and written again each day from fresh
  * facts. They are full of figures derived from CoinGecko data, which may
  * not be stored for longer.
+ *
+ * Off: the Worker has no cron, no KV namespace and no `/api/note` route,
+ * so nothing here runs. Turning it on means binding `NOTES` and `AI` and
+ * calling `writeNotes` from a `scheduled` handler.
  */
 import { unsupportedNumbers } from "./guard.js";
 
@@ -94,3 +98,93 @@ export async function writeNote(facts: unknown, model: NoteModel, attempts = 2):
 }
 
 export const noteKey = (indexId: number) => `note:${indexId}`;
+
+// The few binding methods used, so the Worker needs no types package.
+interface Kv {
+  put(key: string, value: string, options?: { expirationTtl?: number }): Promise<void>;
+  delete(key: string): Promise<void>;
+}
+interface Ai {
+  run(model: string, input: unknown): Promise<{ response?: unknown }>;
+}
+
+export interface NotesEnv {
+  NOTES: Kv;
+  AI: Ai;
+  DEPTHMARK_API_URL: string;
+  /** Secret, shared with the service. */
+  SERVICE_TOKEN: string;
+  ANTHROPIC_API_KEY?: string;
+  ANTHROPIC_MODEL?: string;
+}
+
+const ATTRIBUTION = "Data by CoinGecko API. On-chain data provided by GeckoTerminal.";
+const MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
+
+/** Workers AI behind the note writer's one-function interface. */
+export const workersAi =
+  (ai: Ai): NoteModel =>
+  async ({ system, user }) => {
+    const answer = await ai.run(MODEL, {
+      messages: [
+        { role: "system", content: system },
+        { role: "user", content: user },
+      ],
+      response_format: { type: "json_schema", json_schema: NOTE_SCHEMA },
+      temperature: 0.2,
+    });
+    return typeof answer.response === "string" ? answer.response : JSON.stringify(answer.response ?? "");
+  };
+
+/** Length limits are enforced by parseNote after Claude's structured response. */
+export const claude = (key: string, model = "claude-opus-5-5"): NoteModel =>
+  async ({ system, user }) => {
+    const result = await fetch("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      headers: { "anthropic-version": "2023-06-01", "x-api-key": key, "content-type": "application/json" },
+      body: JSON.stringify({
+        model, system, max_tokens: 750, messages: [{ role: "user", content: user }],
+        output_config: { format: { type: "json_schema", schema: {
+          ...NOTE_SCHEMA,
+          properties: { headline: { type: "string" }, body: { type: "string" }, figures: { type: "array", items: { type: "string" } } },
+        } } },
+      }),
+    });
+    if (!result.ok) throw new Error(`Claude returned HTTP ${result.status}`);
+    const answer = await result.json() as { content: { type: string; text?: string }[] };
+    return answer.content.find((part) => part.type === "text")?.text ?? "";
+  };
+
+export async function writeNotes(env: NotesEnv): Promise<{ written: number; rejected: number }> {
+  const base = env.DEPTHMARK_API_URL.replace(/\/$/, "");
+  const headers = { authorization: `Bearer ${env.SERVICE_TOKEN}` };
+  const list = await fetch(`${base}/v1/indices`, { headers });
+  if (!list.ok) throw new Error(`Index service returned HTTP ${list.status}`);
+  const { indices } = (await list.json()) as { indices: { id: number; status: string }[] };
+  const model = env.ANTHROPIC_API_KEY ? claude(env.ANTHROPIC_API_KEY, env.ANTHROPIC_MODEL) : workersAi(env.AI);
+  let [written, rejected] = [0, 0];
+  for (const { id, status } of indices) {
+    if (status !== "active") continue;
+    const response = await fetch(`${base}/v1/index/${id}/week`, { headers }).catch(() => null);
+    const facts = response?.ok ? await response.json().catch(() => null) as { id: number; asOf?: number; status: string } | null : null;
+    const now = () => Math.floor(Date.now() / 1000);
+    const expiry = (facts?.asOf ?? 0) + NOTE_TTL_SECONDS - 60;
+    if (!facts || facts.id !== id || facts.status !== "active" || !Number.isSafeInteger(facts.asOf) || facts.asOf! > now() || expiry < now() + 60) {
+      await env.NOTES.delete(noteKey(id));
+      rejected++;
+      continue;
+    }
+    const result = await writeNote(facts, model);
+    const remaining = expiry - now();
+    if ("note" in result && remaining >= 60) {
+      await env.NOTES.put(noteKey(id), JSON.stringify({ ...result.note, attribution: ATTRIBUTION }), { expirationTtl: remaining });
+      written++;
+    } else {
+      // No note is better than a wrong one: yesterday's is removed too.
+      await env.NOTES.delete(noteKey(id));
+      console.warn(`Note for index ${id} rejected`);
+      rejected++;
+    }
+  }
+  return { written, rejected };
+}

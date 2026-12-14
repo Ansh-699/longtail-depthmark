@@ -1,35 +1,72 @@
 # Depthmark on Cloudflare
 
-[Depthmark](https://depthmark.ansht.in) compares meme coins, Solana DeFi and xStocks. The public site is read-only. It uses current market data, including when the visitor changes the selection rule. The separate local demo uses fixtures.
+[depthmark.ansht.in](https://depthmark.ansht.in) is one Worker, `longtail-depthmark`. It computes no market figure. Its code is `workers/src`; `worker.mjs` here is its entry.
 
-## What the measurements mean
+| Route | What answers |
+| --- | --- |
+| `GET /`, `/create`, `/methodology`, `/i/<slug>-<id>`, `/token/<mint>` | A page shell captured from the Next.js build: layout and loading state only |
+| `GET /api/indices`, `/api/index/{id}`, `/api/index/{id}/history`, `/api/token/{mint}`, `/api/categories` | The index service (`depthmarkd`) at `${DEPTHMARK_API_URL}/v1/...`, cacheable for 5 s (categories for an hour) |
+| `POST /api/preview` | The service's `/v1/preview`, called with `SERVICE_TOKEN`. No login. 12 an hour per client: an IPv4 address or an IPv6 /64. Body up to 16 KiB, rule up to 510 bytes |
+| `POST /api/relay` | A `CreateIndex` its creator signed. The relayer pays the fee and the rent |
+| `GET /api/relay` | `{relayer, lamports, remainingToday, perWallet, perPublishLamports}` |
 
-* `markets.json` lists the CoinGecko IDs and Solana mints for 28 tokens plus 60 monitored pool addresses. This curated watchlist covers part of each sector. It contains no prices.
-* `feed.mjs` requests CoinGecko Pro market caps, USD prices and two batches of GeckoTerminal pool compositions. The Worker reads the opposite asset’s liquidity for each pool. It rejects token prices over ten minutes old at collection. The UI shows the oldest included token timestamp and drops snapshots after fifteen minutes.
-* Rust compiled to WebAssembly applies the native service’s minimum volume, reserve, age, dispersion, eligibility and weight rules. Sellable value uses the quote reserve times `1 − √(1 − impact)`. This treats every pool as constant product. Concentrated pools can pay materially different amounts. New liquidity in old pools can count. Fees, private orders and individual tick ranges are excluded.
-* Both backtests apply current weights to up to 30 actual daily USD closes from CoinGecko. Each point needs a midnight UTC observation for every constituent. The chart omits incomplete dates. Historical performance is hypothetical. Pinning a rule and changing another recalculates both from the same observation.
-* The edge cache is shared by all routes at each location. Spot data lives for three minutes, closes for four hours. A cold location takes up to 31 upstream calls. A partial history retries only missing series. The client receives no provider credential. A failed market read returns an error and the UI offers a retry.
+The level on an index page does not pass through the Worker: the browser reads it from the MagicBlock rollup. The page policy lets the browser reach this host, `https://api.devnet.solana.com` and `https://devnet-as.magicblock.app`, and nothing else. There is no `/embed`.
 
-The Worker serves Next.js page shells, JSON and script-free embeds. Browser requests stay on this host. A POST to `/api/preview` accepts up to 16 KiB, with a maximum of 510 bytes per rule. The optional `pinned` rule uses the same restrictions as `rule`. The Worker accepts only a single known sector per rule. No input selects an upstream URL. The hosted build disables publishing and wallet access.
+## The relay
+
+The relayer signs one thing: a transaction that is exactly one `CreateIndex` of `DEPTHMARK_PROGRAM_ID`, with the relayer as fee and rent payer and a valid signature of the creator (`workers/src/relay.ts`). The creator's signature is the visitor's identity; there is no login.
+
+Before it pays, in this order (`workers/src/sponsor.ts`):
+
+1. Reservations older than 150 s whose IndexSpec is not on Solana are deleted. They failed or never landed.
+2. The same signed transaction again gets its first answer. Another transaction for a spec that is reserved gets 409 `{"error": "rebuild"}`: the site builds it again with the next id.
+3. The wallet has had fewer than `RELAY_MAX_PER_WALLET` publishes and the day (UTC) fewer than `RELAY_MAX_PER_DAY`; otherwise 429. Wallets are free to make, so the per-wallet limit only stops one visitor taking the day's allowance. The daily limit and the relayer's balance bound the spend.
+4. The relayer holds at least `RELAY_MIN_LAMPORTS`; otherwise 503 "Sponsor wallet is empty today".
+5. The service admits the rule: `POST ${DEPTHMARK_API_URL}/v1/admit` with the decoded fields of the instruction. A refusal is passed on as 409 with the service's reason.
+6. The spec is reserved in D1 in one statement that also enforces both limits. A send the node refuses frees the reservation and costs no allowance.
+
+One publish takes 11,758,480 lamports from the relayer: 11,748,480 of rent, which returns when the index is closed, and two signatures.
+
+## Configuration
+
+Variables, in `wrangler.json`: `DEPTHMARK_API_URL`, `DEPTHMARK_PROGRAM_ID`, `L1_RPC_URL`, `ER_RPC_URL`, `RELAY_MAX_PER_DAY`, `RELAY_MAX_PER_WALLET`, `RELAY_MIN_LAMPORTS`, `PREVIEWS_PER_HOUR_PER_IP`.
+
+Secrets, set with `wrangler secret put <NAME> --config wrangler.json` and never written to a file here:
+
+* `SERVICE_TOKEN`: the same value the index service has. Needed for previews and for publishing.
+* `RELAYER_KEYPAIR_JSON`: the relayer's key as a JSON array of 64 bytes. Needed for publishing.
+
+D1 database `longtail-depthmark`, binding `DB`, holds the publish reservations and the preview counts (`workers/migrations/0001_init.sql`). `database_id` in `wrangler.json` is a placeholder of zeros. Create the database once and put its id there:
+
+```sh
+wrangler d1 create longtail-depthmark
+wrangler d1 migrations apply longtail-depthmark --remote --config wrangler.json
+```
+
+### Read-only deployment
+
+The Worker runs without the database and without either secret. Pages and the `GET /api/*` reads work. `GET /api/relay` and `POST /api/relay` answer 503 `{"error": "Publishing is not open yet."}` and `POST /api/preview` answers 503 `{"error": "Previews are not open yet."}`. Build the site with `NEXT_PUBLIC_RELAYER` unset, so it offers no publishing.
+
+Cloudflare is expected to refuse a deployment whose D1 binding names a database that does not exist. This has not been tried with the placeholder id. To deploy before the database exists, remove the `d1_databases` block from `wrangler.json` for that deployment.
 
 ## Build and verify
 
-Install Node 24, pnpm 10, Python 3, Chrome, Rust stable and Wrangler 4.136.3. Follow the project README for the sibling rollup-kit checkout and dependencies. Run these commands in `deploy/cloudflare` with port 3123 free. The build replaces generated files under `src/` and `public/`. Each page shell contains only layout and loading state.
+Install Node 24, pnpm 10, Python 3, Chrome and Wrangler 4.136.3. Follow the project README for the sibling rollup-kit checkout and dependencies. Run these in `deploy/cloudflare` with port 3123 free.
 
 ```sh
-rustup target add wasm32-unknown-unknown
-python3 prepare.py
-wrangler dev --local --port 8923 --config wrangler.json --env-file "$HOME/.config/depthmark/market.env"
+NEXT_PUBLIC_RELAYER=<relayer address> python3 prepare.py
+wrangler deploy --config wrangler.json --dry-run
 ```
 
-The restricted local environment file needs only `COINGECKO_API_KEY` for the Pro API. Run `node verify.mjs` in a second terminal. It checks actual market responses, daily closes, embeds, invalid rules, navigation, simulated pool removal, stale quotes and recovery. Restart Wrangler after rebuilding the generated assets.
+`prepare.py` builds the Next.js app and captures five shells and the static files into `public/`. It sets every public setting itself: the program id comes from `wrangler.json`, the RPC endpoints are Solana devnet and the MagicBlock devnet rollup, and `/api` is same-origin. Only `NEXT_PUBLIC_RELAYER` is read from the environment. The build stops if `NEXT_PUBLIC_DEMO` or `NEXT_PUBLIC_MARKET_DATA` is set, or if a shell lacks the CoinGecko attribution or carries a label of the fixture demo or the retired reserve estimator. Wrangler bundles `workers/src`; nothing else is compiled.
 
 ## Publish
 
-Set `COINGECKO_API_KEY` as a Worker secret for `longtail-depthmark`. Deploy from this directory, preserving that secret. The Worker imports the app’s chart and attribution modules and the built WASM file. Only the generated `public/` directory is exposed as web assets.
-
 ```sh
-wrangler deploy --config wrangler.json --dry-run
 wrangler deploy --config wrangler.json --keep-vars
 node verify.mjs https://depthmark.ansht.in
 ```
+
+`verify.mjs` checks the deployed Worker against the live service: every served index has on-chain weights, an IndexSpec address and a level updated within 120 s; each page shows the CoinGecko attribution, none of the words `sample`, `invented`, `read-only` or `reserve estimate`, and requests nothing outside this host and the two RPC endpoints; `GET /api/relay` names a relayer. For a read-only deployment run `node verify.mjs https://depthmark.ansht.in --read-only`, which expects the relay to answer 503 instead.
+
+The `COINGECKO_API_KEY` secret of the earlier build is no longer read by this Worker and can be deleted from it.
