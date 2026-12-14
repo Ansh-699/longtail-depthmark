@@ -99,6 +99,14 @@ SECTORS = {
     "sample-data-networks": "ccc fff iii arc map",
 }
 
+# The invented sectors' names, and one category no sample coin is in.
+CATEGORY_NAMES = {
+    "artificial-intelligence": "Artificial Intelligence (AI)",
+    "sample-cloud-compute": "Cloud Compute (sample)",
+    "sample-data-networks": "Data Networks (sample)",
+    "sample-empty": "Empty (sample)",
+}
+
 FEE = 0.0025
 
 
@@ -209,6 +217,10 @@ def main():
     for category, members in SECTORS.items():
         write(f"coins-markets.{category}.sample.json", [row for row in markets if row["symbol"] in members.split()])
     write("coins-list.sample.json", coins)
+    # The category list, in the shape of coins/categories/list.
+    write("coins-categories.sample.json", [
+        {"category_id": category, "name": name} for category, name in CATEGORY_NAMES.items()
+    ])
     write("tokens-multi.sample.json", {"data": tokens})
     write("pools-multi.sample.json", {"data": pools})
     for token, listed in by_token.items():

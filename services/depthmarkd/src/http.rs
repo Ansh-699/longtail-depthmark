@@ -9,15 +9,18 @@
 //! | `GET /v1/index/{id}/history` | the 30-day backtest |
 //! | `GET /v1/index/{id}/week` | the facts the weekly note is written from |
 //! | `GET /v1/token/{mint}` | one token's exit ratio and pools |
-//! | `POST /v1/preview` | a rule nobody has published yet, run once |
+//! | `GET /v1/categories` | CoinGecko's categories: what a rule's sector may be |
+//! | `POST /v1/preview` | a rule nobody has published yet, run once (the Worker only) |
+//! | `POST /v1/admit` | whether a `CreateIndex` would be activated (the Worker only) |
 //! | `GET /status`, `/healthz` | status; health of the price reporter |
 
 use std::{
     collections::BTreeMap,
     sync::{
-        atomic::{AtomicU32, AtomicU64, Ordering},
+        atomic::{AtomicU64, Ordering},
         Arc, Mutex, RwLock,
     },
+    time::Duration,
 };
 
 use axum::{
@@ -27,14 +30,22 @@ use axum::{
     Json, Router,
 };
 use depthmark::state::{LevelSlot, FLAG_DEGRADED, FLAG_HALTED, LEVEL_SCALE};
-use feed_kit::cache::Cache;
-use indexmath::{rules::Rule, weights::level_spread};
+use feed_kit::{
+    cache::Cache,
+    solana::{pubkey, Pubkey},
+};
+use indexmath::{
+    rules::{Params, Rule},
+    weights::level_spread,
+};
 use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::{
+    admit::{consistent_rule, Admissions, Capacity, Full, Notes, PreviewMeter, CAPACITY_MAX_AGE_S},
     cg::{self, ATTRIBUTION},
     history::{backtest, change, Point},
+    log::Faults,
     snapshot::{self, Snapshot},
     source::Source,
 };
@@ -151,6 +162,13 @@ pub struct IndexView {
     /// Kept alive by this service: measured, priced and reseeded. An index
     /// that is not served is only listed.
     pub served: bool,
+    /// What a draft nobody pinned is waiting for, to finish the sentence
+    /// "waiting for …": `capacity` (a place in the served set, or board
+    /// slots for its tokens), `admission` (no `/v1/admit` on record and
+    /// not paid for by the sponsor), `a supported rule`, `a measurement`
+    /// (the service's one try failed or has lapsed) or `enough sellable
+    /// tokens`. `None` for every other index.
+    pub waiting: Option<&'static str>,
     pub accounts: Accounts,
     pub level: Option<LevelView>,
     /// The latest depth pass.
@@ -173,6 +191,7 @@ pub fn summary(view: &IndexView) -> Value {
         "status": view.status,
         "pinned": view.pinned,
         "served": view.served,
+        "waiting": view.waiting,
         "createdAt": view.created_at,
         // When the depth behind this row was measured.
         "asOf": view.snapshot.as_ref().map(|s| s.as_of),
@@ -244,15 +263,30 @@ pub struct App {
     pub token: Option<String>,
     /// Unix time of the last price post seen on the board.
     pub last_landed: AtomicU64,
-    /// Previews run in one hour at most, whoever asks: each spends up to a
-    /// depth pass's worth of CoinGecko calls from the budget the prices
-    /// live on. `run` sets it from the budget; unlimited otherwise.
-    pub previews_per_hour: AtomicU32,
-    /// `(hour, previews run in it)`.
-    previews: Mutex<(u64, u32)>,
-    /// Only server-computed results. A matching draft can use its preview
-    /// immediately instead of paying for a second depth pass.
+    /// The CoinGecko calls previews may spend in an hour and in 30 days,
+    /// whoever asks: they come out of the budget the prices live on. `run`
+    /// sets both from the budget; unlimited otherwise (the demo).
+    pub preview_calls_per_hour: AtomicU64,
+    pub preview_calls_per_month: AtomicU64,
+    /// What previews have spent, by measurement.
+    pub meter: Mutex<PreviewMeter>,
+    /// Only server-computed results, by canonical rule. A pinned draft can
+    /// use its preview at once instead of paying for a second depth pass,
+    /// and `/v1/admit` takes a visitor's snapshot from here.
     pub prepared: Cache<String, (Snapshot, Vec<Point>)>,
+    /// The rules `/v1/admit` said yes to, each with its snapshot.
+    pub admissions: Admissions,
+    /// The room the last chain read left; `None` before the first.
+    pub capacity: RwLock<Option<Capacity>>,
+    /// The mints served indices hold, and when the chain was last read:
+    /// what a price tick asks for without reading every spec again.
+    pub held: RwLock<Option<(u64, Vec<Pubkey>)>>,
+    /// What the loops remember between passes.
+    pub notes: Mutex<Notes>,
+    /// CoinGecko's category list, kept six hours.
+    categories: Cache<(), Value>,
+    /// The latest warning, for `/status`.
+    pub last_error: Faults,
     /// Last fresh pair in integer atoms, for a short rollup outage. The
     /// API never presents these as live while a page is missing.
     pub resume: Cache<u32, (u64, u64)>,
@@ -266,17 +300,34 @@ pub struct App {
     pub pinned: RwLock<Vec<u32>>,
 }
 
+/// How long a preview's result is kept for the same rule asked again.
+pub const PREPARED_TTL: Duration = Duration::from_secs(600);
+/// How long CoinGecko's category list is kept: four calls a day at most.
+const CATEGORIES_TTL: Duration = Duration::from_secs(6 * 3_600);
+
 impl App {
     pub fn new(source: Source, token: Option<String>) -> Arc<Self> {
+        Self::keeping(source, token, PREPARED_TTL)
+    }
+
+    /// [`App::new`] with another lifetime for a preview's result.
+    pub fn keeping(source: Source, token: Option<String>, prepared: Duration) -> Arc<Self> {
         Arc::new(Self {
             indices: RwLock::new(BTreeMap::new()),
             source,
             token: token.filter(|token| !token.trim().is_empty()),
             last_landed: AtomicU64::new(0),
-            previews_per_hour: AtomicU32::new(u32::MAX),
-            previews: Mutex::new((0, 0)),
-            prepared: Cache::new(std::time::Duration::from_secs(600)),
-            resume: Cache::new(std::time::Duration::from_secs(600)),
+            preview_calls_per_hour: AtomicU64::new(u64::MAX),
+            preview_calls_per_month: AtomicU64::new(u64::MAX),
+            meter: Mutex::new(PreviewMeter::default()),
+            prepared: Cache::new(prepared),
+            admissions: Admissions::default(),
+            capacity: RwLock::new(None),
+            held: RwLock::new(None),
+            notes: Mutex::new(Notes::default()),
+            categories: Cache::new(CATEGORIES_TTL),
+            last_error: Faults::default(),
+            resume: Cache::new(Duration::from_secs(600)),
             payer: RwLock::new(None),
             reporter: RwLock::new(None),
             slot_ms: RwLock::new(None),
@@ -289,9 +340,9 @@ impl App {
     pub fn purge(&self, now: u64) {
         self.prepared.purge();
         self.resume.purge();
-        if let Source::Live { cache, .. } = &self.source {
-            cache.purge();
-        }
+        self.categories.purge();
+        self.admissions.purge(now);
+        self.source.purge();
         let cutoff = now.saturating_sub(23 * 3600);
         for view in self.indices.write().expect("index lock").values_mut() {
             if view.snapshot.as_ref().is_some_and(|s| s.as_of <= cutoff) {
@@ -351,12 +402,31 @@ pub struct ReporterStatus {
 fn status(app: &App) -> Value {
     let payer = app.payer.read().expect("payer lock").clone();
     let reporter = app.reporter.read().expect("reporter lock").clone();
+    let capacity = app.capacity.read().expect("capacity lock").clone();
+    let now = feed_kit::now_s();
+    let (used_hour, used_month) = app.meter.lock().expect("meter lock").used(now);
+    // Unlimited where nothing set an allowance: the demo.
+    let limit = |calls: &AtomicU64| Some(calls.load(Ordering::Relaxed)).filter(|n| *n != u64::MAX);
     let indices = app.indices.read().expect("index lock");
     json!({
         "indices": indices.len(),
         // The ids this service keeps alive, and the ones it was told to.
         "served": indices.values().filter(|view| view.served).map(|view| view.id).collect::<Vec<_>>(),
         "pinned": *app.pinned.read().expect("pinned lock"),
+        // Drafts that are not served, each with what it is waiting for.
+        "waiting": indices.values().filter_map(|view| Some(json!({"id": view.id, "reason": view.waiting?}))).collect::<Vec<_>>(),
+        // Room for visitors' indices at the last chain read.
+        "maxLive": capacity.as_ref().map(|c| c.max_live),
+        "freeBoardSlots": capacity.as_ref().map(|c| c.free_slots),
+        "admitted": app.admissions.reserved(now, |_| false).len(),
+        // CoinGecko calls previews may spend, and have spent.
+        "preview": {
+            "callsPerHour": limit(&app.preview_calls_per_hour),
+            "usedThisHour": used_hour,
+            "callsPerMonth": limit(&app.preview_calls_per_month),
+            "usedThisMonth": used_month,
+        },
+        "lastError": *app.last_error.lock().expect("fault lock"),
         "lastLanded": app.last_landed.load(Ordering::Relaxed),
         "payer": payer.as_ref().map(PayerStatus::json),
         "reporter": reporter.as_ref().map(|reporter| reporter.address.clone()),
@@ -434,15 +504,29 @@ fn authorized(expected: &str, presented: Option<&str>) -> bool {
             == 0
 }
 
-/// Counts a preview against the hour's allowance; false once it is spent.
-fn take_preview(app: &App, now: u64) -> bool {
-    let mut window = app.previews.lock().expect("preview lock");
-    if window.0 != now / 3_600 {
-        *window = (now / 3_600, 0);
+/// The Worker's secret in `headers`. `open` lets a service without one
+/// answer over fixtures, where nothing is spent.
+fn require_token(app: &App, headers: &axum::http::HeaderMap, open: bool) -> Result<(), Refusal> {
+    match &app.token {
+        Some(expected) => {
+            let presented = headers
+                .get(axum::http::header::AUTHORIZATION)
+                .and_then(|value| value.to_str().ok());
+            if authorized(expected, presented) {
+                Ok(())
+            } else {
+                Err(refuse(
+                    StatusCode::UNAUTHORIZED,
+                    "This route is for the Worker only.",
+                ))
+            }
+        }
+        None if open && matches!(app.source, Source::Dir(_)) => Ok(()),
+        None => Err(refuse(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "This service has no SERVICE_TOKEN: previews and publishing are off.",
+        )),
     }
-    let allowed = window.1 < app.previews_per_hour.load(Ordering::Relaxed);
-    window.1 += u32::from(allowed);
-    allowed
 }
 
 async fn preview(
@@ -450,22 +534,7 @@ async fn preview(
     headers: axum::http::HeaderMap,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, Refusal> {
-    if let Some(expected) = &app.token {
-        let presented = headers
-            .get(axum::http::header::AUTHORIZATION)
-            .and_then(|value| value.to_str().ok());
-        if !authorized(expected, presented) {
-            return Err(refuse(
-                StatusCode::UNAUTHORIZED,
-                "previews are run for the Worker only",
-            ));
-        }
-    } else if matches!(app.source, Source::Live { .. }) {
-        return Err(refuse(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Live previews are not configured.",
-        ));
-    }
+    require_token(&app, &headers, true)?;
     let text = match &body["rule"] {
         Value::String(text) => text.clone(),
         Value::Object(_) => body["rule"].to_string(),
@@ -488,10 +557,18 @@ async fn preview(
     let (snapshot, history) = if let Some(hit) = app.prepared.get(&key) {
         hit
     } else {
-        if !take_preview(&app, feed_kit::now_s()) {
+        let per_hour = app.preview_calls_per_hour.load(Ordering::Relaxed);
+        let per_month = app.preview_calls_per_month.load(Ordering::Relaxed);
+        let reserved_at = feed_kit::now_s();
+        if !app
+            .meter
+            .lock()
+            .expect("meter lock")
+            .reserve(reserved_at, per_hour, per_month)
+        {
             return Err(refuse(
                 StatusCode::TOO_MANY_REQUESTS,
-                "The preview budget is spent for this hour. Try again next hour.",
+                "The preview budget is spent for now. Try again next hour.",
             ));
         }
         // The fixtures have their own clock. A 10-hour-old pool in them
@@ -500,16 +577,29 @@ async fn preview(
             Source::Dir(_) => 1_796_817_600,
             Source::Live { .. } => feed_kit::now_s(),
         };
-        let snapshot = snapshot::build(&app.source, &rule, &[], now)
-            .await
-            .map_err(|_| {
-                refuse(
-                    StatusCode::BAD_GATEWAY,
-                    "Could not measure that sector. Please try again.",
-                )
-            })?;
-        let history = history_of(&app.source, &snapshot).await.unwrap_or_default();
-        if app.previews_per_hour.load(Ordering::Relaxed) != u32::MAX {
+        // A preview sets no weights: it may reuse a sector's documents
+        // for a quarter of an hour. Its prices are as fresh as anyone's.
+        let source = app.source.preview();
+        let before = source.calls();
+        let built = match snapshot::build(&source, &rule, &[], now).await {
+            Ok(snapshot) => {
+                let history = history_of(&source, &snapshot).await.unwrap_or_default();
+                Ok((snapshot, history))
+            }
+            Err(_) => Err(refuse(
+                StatusCode::BAD_GATEWAY,
+                "Could not measure that sector. Please try again.",
+            )),
+        };
+        // Charged what it made, failed or not. Calls the service's own
+        // polling made meanwhile are counted in: the meter errs high.
+        app.meter.lock().expect("meter lock").settle(
+            reserved_at,
+            feed_kit::now_s(),
+            source.calls().saturating_sub(before),
+        );
+        let (snapshot, history) = built?;
+        if per_hour != u64::MAX {
             app.prepared
                 .insert(key.clone(), (snapshot.clone(), history.clone()));
         }
@@ -522,6 +612,152 @@ async fn preview(
         "history": history,
         "attribution": ATTRIBUTION,
     })))
+}
+
+/// `{ok: false, reason}`: a sentence the visitor reads.
+fn not_admitted(reason: impl Into<String>) -> Refusal {
+    (
+        StatusCode::CONFLICT,
+        Json(json!({"ok": false, "reason": reason.into()})),
+    )
+}
+
+/// `POST /v1/admit`: whether the service would activate the index a
+/// `CreateIndex` with these fields makes. The Worker asks before its
+/// relayer pays for one. The body is every field of the instruction:
+/// `{minN, topN, capBps, impactBps, name, rule, creator, payer}`.
+///
+/// Yes means: the rule is one this service runs and the numbers beside it
+/// are its own (`consistent_rule`, as for a published spec); a preview of
+/// it is on record and selects enough tokens; and there is a place and
+/// board slots for it. The snapshot is then kept for 30 minutes for
+/// `creator`'s draft, which `run::admit_drafts` activates from it.
+async fn admit(
+    State(app): State<Arc<App>>,
+    headers: axum::http::HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, Refusal> {
+    require_token(&app, &headers, false)?;
+    let number = |name: &str, max: u64| body[name].as_u64().filter(|n| *n <= max);
+    let (Some(min_n), Some(top_n), Some(cap_bps), Some(impact_bps)) = (
+        number("minN", u64::from(u8::MAX)),
+        number("topN", u64::from(u8::MAX)),
+        number("capBps", u64::from(u16::MAX)),
+        number("impactBps", u64::from(u16::MAX)),
+    ) else {
+        return Err(not_admitted("The index's parameters are missing."));
+    };
+    let params = Params {
+        min_n: min_n as u8,
+        top_n: top_n as u8,
+        cap_bps: cap_bps as u16,
+        impact_bps: impact_bps as u16,
+    };
+    let (Some(name), Some(text)) = (body["name"].as_str(), body["rule"].as_str()) else {
+        return Err(not_admitted("The index needs a name and a rule."));
+    };
+    // What `CreateIndex` itself refuses, before anyone pays to hear it.
+    if name.is_empty() || name.len() > 32 || name.starts_with('\0') {
+        return Err(not_admitted("The name must be 1 to 32 bytes long."));
+    }
+    if text.len() > depthmark::state::MAX_RULE_LEN {
+        return Err(not_admitted("The rule is too long to publish."));
+    }
+    let address = |name: &str| body[name].as_str().and_then(|text| pubkey(text).ok());
+    let (Some(creator), Some(_payer)) = (address("creator"), address("payer")) else {
+        return Err(not_admitted(
+            "The creator and the payer must be Solana addresses.",
+        ));
+    };
+    let Some(rule) = consistent_rule(text, params) else {
+        return Err(not_admitted(
+            "The index's parameters do not match its rule, or the rule is not one this service can run.",
+        ));
+    };
+    let (key, creator) = (rule.canonical(), feed_kit::solana::b58(&creator));
+    let now = feed_kit::now_s();
+    // A fresh preview, or the snapshot this pair was admitted with.
+    let (snapshot, history) =
+        match app.prepared.get(&key) {
+            Some(hit) => hit,
+            None => match app.admissions.get(&key, &creator, now) {
+                Some(held) => (held.snapshot, held.history),
+                None => return Err(not_admitted(
+                    "No recent preview of this rule is on record. Preview it again, then publish.",
+                )),
+            },
+        };
+    if !snapshot.selection.active {
+        return Err(not_admitted(
+            "This rule selects fewer tokens than an index needs.",
+        ));
+    }
+    let capacity = app.capacity.read().expect("capacity lock").clone();
+    let Some(capacity) = capacity.filter(|c| now.saturating_sub(c.read_at) <= CAPACITY_MAX_AGE_S)
+    else {
+        return Err(not_admitted(
+            "The service cannot see the chain right now. Try again in a minute.",
+        ));
+    };
+    let mints: Vec<String> = snapshot
+        .selection
+        .constituents
+        .iter()
+        .map(|chosen| chosen.mint.clone())
+        .collect();
+    // The pair's own earlier admission is replaced, not added to.
+    let reserved = app.admissions.reserved(now, |a| {
+        a.index.is_none() && a.rule == key && a.creator == creator
+    });
+    match capacity.check(&mints, &reserved) {
+        Ok(()) => {}
+        Err(Full::Places) => {
+            return Err(not_admitted(
+                "The service is pricing as many indices as it can. Try again when one has ended.",
+            ))
+        }
+        Err(Full::Slots) => {
+            return Err(not_admitted(
+                "The price board has no room for this index's tokens. Try again when an index has ended.",
+            ))
+        }
+    }
+    let expires_at = app.admissions.pin(key, creator, snapshot, history, now);
+    Ok(Json(json!({"ok": true, "expiresAt": expires_at})))
+}
+
+/// `GET /v1/categories`: CoinGecko's `coins/categories/list` as
+/// `{categories: [{id, name}]}`, asked for at most once in six hours.
+async fn categories(State(app): State<Arc<App>>) -> Result<Json<Value>, Refusal> {
+    if let Some(hit) = app.categories.get(&()) {
+        return Ok(Json(hit));
+    }
+    let failed = || {
+        refuse(
+            StatusCode::BAD_GATEWAY,
+            "Could not read the list of categories. Please try again.",
+        )
+    };
+    let document = app
+        .source
+        .get("coins/categories/list", &[])
+        .await
+        .map_err(|_| failed())?;
+    let list: Vec<Value> = document
+        .as_array()
+        .ok_or_else(failed)?
+        .iter()
+        .filter_map(|row| {
+            let id = row["category_id"].as_str().filter(|id| !id.is_empty())?;
+            Some(json!({"id": id, "name": row["name"].as_str().unwrap_or(id)}))
+        })
+        .collect();
+    if list.is_empty() {
+        return Err(failed());
+    }
+    let answer = json!({"categories": list, "attribution": ATTRIBUTION});
+    app.categories.insert((), answer.clone());
+    Ok(Json(answer))
 }
 
 /// Only the local demo uses the invented sectors. Keep the original AI
@@ -617,6 +853,7 @@ async fn sample_view(
         weights,
         pinned: true,
         served: true,
+        waiting: None,
         accounts: Accounts {
             registry: SAMPLE_ADDRESS.into(),
             spec: SAMPLE_ADDRESS.into(),
@@ -673,7 +910,9 @@ pub fn routes(app: Arc<App>) -> Router {
                 }))).ok_or_else(|| refuse(StatusCode::NOT_FOUND, "no index holds that token"))
             }),
         )
+        .route("/categories", get(categories))
         .route("/preview", post(preview))
+        .route("/admit", post(admit))
         .with_state(app)
 }
 
@@ -1025,46 +1264,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn previews_stop_when_the_hours_allowance_is_spent() {
-        let app = App::new(fixtures(), None);
-        app.previews_per_hour.store(2, Ordering::Relaxed);
-        let post_ = |body: Value| {
-            Request::post("/v1/preview")
-                .header("content-type", "application/json")
-                .body(Body::from(body.to_string()))
-                .unwrap()
-        };
-        // A rule that does not parse costs nothing and counts for nothing.
-        let bad = json!({"rule": 7});
-        assert_eq!(
-            call(&app, post_(bad)).await.0,
-            StatusCode::UNPROCESSABLE_ENTITY
-        );
-        // The same rule, including alternate whitespace, uses the cached
-        // result. Only a new measurement consumes another allowance.
-        for rule in [
-            RULE.to_string(),
-            RULE.replace(",", ", "),
-            RULE.replace("2500", "2600"),
-        ] {
-            assert_eq!(
-                call(&app, post_(json!({"rule": rule}))).await.0,
-                StatusCode::OK
-            );
-        }
-        let (status, refusal) =
-            call(&app, post_(json!({"rule": RULE.replace("2500","2700")}))).await;
-        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{refusal}");
-        // The next hour has its own.
-        let next = (feed_kit::now_s() / 3_600 + 1) * 3_600;
-        assert!(take_preview(&app, next) && take_preview(&app, next + 1));
-        assert!(!take_preview(&app, next + 2));
-        // None at all when the polling leaves nothing.
-        app.previews_per_hour.store(0, Ordering::Relaxed);
-        assert!(!take_preview(&app, next + 3_600));
-    }
-
-    #[tokio::test]
     async fn with_a_service_token_only_its_holder_gets_a_preview() {
         let app = App::new(fixtures(), Some("s3cret".into()));
         let post_ = |auth: Option<&str>| {
@@ -1269,12 +1468,13 @@ mod tests {
                 level_page: Some("Levels1111111111111111111111111111111111111".into()),
                 state: None,
             };
-            // Listed beside it: an index this service does not keep alive.
+            // Listed beside it: a draft this service does not keep alive.
             indices.insert(
                 9,
                 IndexView {
                     id: 9,
                     status: "draft",
+                    waiting: Some("capacity"),
                     ..IndexView::default()
                 },
             );
@@ -1311,6 +1511,7 @@ mod tests {
                 "spec",
                 "status",
                 "topN",
+                "waiting",
                 "weights",
             ]
         );
@@ -1347,13 +1548,25 @@ mod tests {
         let flags = |row: &Value| json!([row["id"], row["pinned"], row["served"]]);
         assert_eq!(flags(&rows[0]), json!([3, true, true]));
         assert_eq!(flags(&rows[1]), json!([9, false, false]));
+        // Only a draft that is not served waits, and says for what.
+        assert_eq!(index["waiting"], Value::Null);
+        assert_eq!(
+            json!([rows[0]["waiting"], rows[1]["waiting"]]),
+            json!([null, "capacity"])
+        );
+        assert_eq!(
+            get_(&app, "/v1/index/9").await.1["index"]["waiting"],
+            "capacity"
+        );
         assert_eq!(
             json!([rows[0]["createdAt"], rows[0]["asOf"]]),
             json!([1_796_000_000, NOW])
         );
         assert_eq!(rows[1]["asOf"], Value::Null);
-        // And `/status` names the ids it keeps alive.
-        assert_eq!(get_(&app, "/status").await.1["served"], json!([3]));
+        // And `/status` names the ids it keeps alive, and the ones waiting.
+        let (_, status) = get_(&app, "/status").await;
+        assert_eq!(status["served"], json!([3]));
+        assert_eq!(status["waiting"], json!([{"id": 9, "reason": "capacity"}]));
     }
 
     #[tokio::test]
@@ -1373,6 +1586,13 @@ mod tests {
                 "indices": 0,
                 "served": [],
                 "pinned": [],
+                "waiting": [],
+                "maxLive": null,
+                "freeBoardSlots": null,
+                "admitted": 0,
+                // No allowance was set: no limit, as in the demo.
+                "preview": {"callsPerHour": null, "usedThisHour": 0, "callsPerMonth": null, "usedThisMonth": 0},
+                "lastError": null,
                 "lastLanded": 0,
                 "payer": null,
                 "reporter": null,
@@ -1414,6 +1634,25 @@ mod tests {
             )
         );
         *app.reporter.write().unwrap() = Some(reporter(Some(48_000_000)));
+        // What `run` and the loops leave: the room at the last chain read,
+        // the preview allowance and its use, and the latest warning.
+        *app.capacity.write().unwrap() = Some(Capacity {
+            read_at: feed_kit::now_s(),
+            max_live: 5,
+            served: 1,
+            free_slots: 131,
+            placed: Default::default(),
+        });
+        app.preview_calls_per_hour.store(300, Ordering::Relaxed);
+        app.preview_calls_per_month
+            .store(122_000, Ordering::Relaxed);
+        app.meter.lock().unwrap().charge(feed_kit::now_s(), 42);
+        let fault = crate::log::Fault {
+            at: 1_797_000_000,
+            place: "reconcile".into(),
+            message: "Reseed failed; the next pass tries again index=2 error=custom program error: 0x7003".into(),
+        };
+        *app.last_error.lock().unwrap() = Some(fault);
         let (_, status) = get_(&app, "/status").await;
         assert_eq!(
             status,
@@ -1422,6 +1661,16 @@ mod tests {
                 // Pinned and on chain; 3 is pinned and does not exist.
                 "served": [2],
                 "pinned": [2, 3],
+                "waiting": [],
+                "maxLive": 5,
+                "freeBoardSlots": 131,
+                "admitted": 0,
+                "preview": {"callsPerHour": 300, "usedThisHour": 42, "callsPerMonth": 122_000, "usedThisMonth": 42},
+                "lastError": {
+                    "at": 1_797_000_000u64,
+                    "where": "reconcile",
+                    "message": "Reseed failed; the next pass tries again index=2 error=custom program error: 0x7003",
+                },
                 "lastLanded": 0,
                 "payer": null,
                 "reporter": "Reporter11111111111111111111111111111111111",
@@ -1437,5 +1686,291 @@ mod tests {
                 },
             })
         );
+    }
+
+    fn post_json(path: &str, token: Option<&str>, body: Value) -> Request<Body> {
+        let mut request = Request::post(path).header("content-type", "application/json");
+        if let Some(token) = token {
+            request = request.header("authorization", format!("Bearer {token}"));
+        }
+        request.body(Body::from(body.to_string())).unwrap()
+    }
+
+    /// The service over a stand-in CoinGecko that answers from the
+    /// fixtures and counts what it is asked, with previews metered.
+    async fn metered() -> (Arc<App>, Arc<Mutex<Vec<String>>>) {
+        use crate::source::tests::{live_over, mock_coingecko};
+        let (base, asked) = mock_coingecko().await;
+        let source = live_over(&base, Duration::from_secs(30), Duration::from_secs(900));
+        let app = App::new(source, Some("s3cret".into()));
+        app.preview_calls_per_hour.store(10_000, Ordering::Relaxed);
+        (app, asked)
+    }
+
+    #[tokio::test]
+    async fn previews_are_charged_the_calls_they_make_and_stop_at_the_allowance() {
+        let (app, asked) = metered().await;
+        let preview =
+            |rule: String| post_json("/v1/preview", Some("s3cret"), json!({"rule": rule}));
+        let used = || app.meter.lock().unwrap().used(feed_kit::now_s());
+        let calls = || asked.lock().unwrap().len() as u64;
+
+        // A rule that does not parse costs nothing and counts for nothing.
+        let (status, _) = call(&app, preview("7".into())).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!((used(), calls()), ((0, 0), 0));
+
+        // A new sector: every document is fetched, and that is the charge.
+        assert_eq!(call(&app, preview(RULE.into())).await.0, StatusCode::OK);
+        let first = calls();
+        assert!(first > 20, "{first} calls for a new sector");
+        assert_eq!(used(), (first, first));
+        assert_eq!(app.source.calls(), first);
+
+        // The same rule again, however it is spaced, is the kept result.
+        let spaced = RULE.replace(",", ", ");
+        assert_eq!(call(&app, preview(spaced)).await.0, StatusCode::OK);
+        assert_eq!(calls(), first);
+
+        // Another cap on the same sector: its documents are kept for a
+        // preview, so nothing is fetched again within the price cache.
+        let moved = RULE.replace("2500", "2600");
+        assert_eq!(call(&app, preview(moved)).await.0, StatusCode::OK);
+        let second = calls() - first;
+        assert!(second <= 2, "{second} calls for a slider on a kept sector");
+        assert_eq!(used(), (first + second, first + second));
+
+        // 199 calls left in the hour is not enough to start another.
+        let spent = first + second;
+        app.preview_calls_per_hour
+            .store(spent + 199, Ordering::Relaxed);
+        let other = RULE.replace("2500", "2700");
+        let (status, refusal) = call(&app, preview(other.clone())).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{refusal}");
+        assert_eq!((used(), calls()), ((spent, spent), spent));
+        // A kept result is still answered: it costs nothing.
+        assert_eq!(call(&app, preview(RULE.into())).await.0, StatusCode::OK);
+        // 200 left is.
+        app.preview_calls_per_hour
+            .store(spent + 200, Ordering::Relaxed);
+        assert_eq!(call(&app, preview(other)).await.0, StatusCode::OK);
+        // The month's spare calls are a limit of their own.
+        app.preview_calls_per_hour
+            .store(u64::MAX - 1, Ordering::Relaxed);
+        app.preview_calls_per_month
+            .store(used().1 + 199, Ordering::Relaxed);
+        let last = RULE.replace("2500", "2800");
+        let (status, _) = call(&app, preview(last)).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+
+        // A sector that cannot be measured is charged what it spent.
+        app.preview_calls_per_month
+            .store(u64::MAX, Ordering::Relaxed);
+        let before = (used().0, calls());
+        let unknown = RULE.replace("artificial-intelligence", "no-such-sector");
+        let (status, _) = call(&app, preview(unknown)).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        assert!(calls() > before.1);
+        assert_eq!(used().0 - before.0, calls() - before.1);
+    }
+
+    #[tokio::test]
+    async fn the_categories_are_listed_and_asked_for_once_in_six_hours() {
+        assert_eq!(CATEGORIES_TTL, Duration::from_secs(21_600));
+        let (app, asked) = metered().await;
+        // No token: the list is public, and costs four calls a day.
+        for _ in 0..3 {
+            let (status, body) = get_(&app, "/v1/categories").await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(
+                body["categories"],
+                json!([
+                    {"id": "artificial-intelligence", "name": "Artificial Intelligence (AI)"},
+                    {"id": "sample-cloud-compute", "name": "Cloud Compute (sample)"},
+                    {"id": "sample-data-networks", "name": "Data Networks (sample)"},
+                    {"id": "sample-empty", "name": "Empty (sample)"},
+                ])
+            );
+            assert_eq!(body["attribution"], ATTRIBUTION);
+        }
+        assert_eq!(*asked.lock().unwrap(), ["coins/categories/list"]);
+        // The demo lists its sample sectors the same way.
+        let (status, body) = get_(&App::new(fixtures(), None), "/v1/categories").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["categories"].as_array().unwrap().len(), 4);
+        // A source that cannot answer is an error, not an empty list.
+        let nowhere = App::new(Source::Dir("/nowhere".into()), None);
+        assert_eq!(
+            get_(&nowhere, "/v1/categories").await.0,
+            StatusCode::BAD_GATEWAY
+        );
+    }
+
+    const CREATOR: &str = "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi";
+    const OTHER: &str = "8qbHbw2BbbTHBW1sbeqakYXVKRQM8Ne7pLK7m6CVfeR";
+
+    /// Every field of the `CreateIndex` a visitor is about to send.
+    fn create_index(creator: &str) -> Value {
+        json!({
+            "minN": 5, "topN": 20, "capBps": 2_500, "impactBps": 200,
+            "name": "AI agents", "rule": RULE,
+            "creator": creator, "payer": OTHER,
+        })
+    }
+
+    fn room(served: usize, free_slots: usize) -> Capacity {
+        Capacity {
+            read_at: feed_kit::now_s(),
+            max_live: 5,
+            served,
+            free_slots,
+            placed: Default::default(),
+        }
+    }
+
+    #[tokio::test]
+    async fn an_admission_needs_the_token_matching_numbers_a_preview_and_room() {
+        // A preview's result is kept 600 s; here, a fraction of a second.
+        assert_eq!(PREPARED_TTL, Duration::from_secs(600));
+        let kept = Duration::from_millis(300);
+        let app = App::keeping(fixtures(), Some("s3cret".into()), kept);
+        app.preview_calls_per_hour.store(10_000, Ordering::Relaxed);
+        *app.capacity.write().unwrap() = Some(room(3, 150));
+        let admit = |token: Option<&'static str>, body: Value| {
+            let app = app.clone();
+            async move { call(&app, post_json("/v1/admit", token, body)).await }
+        };
+        let refused = |answer: (StatusCode, Value), part: &str| {
+            assert_eq!(answer.0, StatusCode::CONFLICT, "{}", answer.1);
+            assert_eq!(answer.1["ok"], false);
+            let reason = answer.1["reason"].as_str().unwrap();
+            assert!(reason.contains(part), "{reason}");
+        };
+
+        // Only the Worker asks.
+        for token in [None, Some("wrong"), Some("s3cre")] {
+            let (status, _) = admit(token, create_index(CREATOR)).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{token:?}");
+        }
+        // A service without a token admits nobody, fixtures or not.
+        let open = App::new(fixtures(), None);
+        let (status, _) = call(&open, post_json("/v1/admit", None, create_index(CREATOR))).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+
+        // Numbers that are not the rule's own: what `SetWeights` would
+        // be held to is not what the rule says.
+        for (field, value) in [
+            ("capBps", json!(2_600)),
+            ("topN", json!(19)),
+            ("minN", json!(6)),
+            ("impactBps", json!(250)),
+        ] {
+            let mut body = create_index(CREATOR);
+            body[field] = value;
+            refused(admit(Some("s3cret"), body).await, "do not match its rule");
+        }
+        // A rule this service cannot run, a field left out, a bad address.
+        let mut body = create_index(CREATOR);
+        body["rule"] = json!(RULE.replace(
+            r#""pool_age_h_min":72"#,
+            r#""pool_age_h_min":72,"checks":["no_honeypot"]"#
+        ));
+        refused(admit(Some("s3cret"), body).await, "do not match its rule");
+        let mut body = create_index(CREATOR);
+        body.as_object_mut().unwrap().remove("minN");
+        refused(admit(Some("s3cret"), body).await, "parameters are missing");
+        let mut body = create_index(CREATOR);
+        body["name"] = json!("");
+        refused(admit(Some("s3cret"), body).await, "name");
+        refused(
+            admit(Some("s3cret"), create_index("not-an-address")).await,
+            "addresses",
+        );
+
+        // Nobody previewed this rule.
+        refused(
+            admit(Some("s3cret"), create_index(CREATOR)).await,
+            "No recent preview",
+        );
+        let preview = post_json("/v1/preview", Some("s3cret"), json!({"rule": RULE}));
+        assert_eq!(call(&app, preview).await.0, StatusCode::OK);
+
+        // The loops have not read the chain, or not lately.
+        *app.capacity.write().unwrap() = None;
+        refused(
+            admit(Some("s3cret"), create_index(CREATOR)).await,
+            "cannot see the chain",
+        );
+        let stale = Capacity {
+            read_at: feed_kit::now_s() - CAPACITY_MAX_AGE_S - 1,
+            ..room(3, 150)
+        };
+        *app.capacity.write().unwrap() = Some(stale);
+        refused(
+            admit(Some("s3cret"), create_index(CREATOR)).await,
+            "cannot see the chain",
+        );
+        // No place, or no slots for its seven tokens.
+        *app.capacity.write().unwrap() = Some(room(5, 150));
+        refused(
+            admit(Some("s3cret"), create_index(CREATOR)).await,
+            "as many indices as it can",
+        );
+        *app.capacity.write().unwrap() = Some(room(3, 6));
+        refused(
+            admit(Some("s3cret"), create_index(CREATOR)).await,
+            "price board has no room",
+        );
+        assert_eq!(get_(&app, "/status").await.1["admitted"], 0);
+
+        // Room for one more: admitted, for half an hour.
+        *app.capacity.write().unwrap() = Some(room(4, 7));
+        let now = feed_kit::now_s();
+        let (status, answer) = admit(Some("s3cret"), create_index(CREATOR)).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(answer["ok"], true);
+        let expires_at = answer["expiresAt"].as_u64().unwrap();
+        assert!(
+            (now + 1_800..=now + 1_802).contains(&expires_at),
+            "{expires_at}"
+        );
+        assert_eq!(get_(&app, "/status").await.1["admitted"], 1);
+        // It holds the last place: another wallet is told no...
+        refused(
+            admit(Some("s3cret"), create_index(OTHER)).await,
+            "as many indices as it can",
+        );
+        // ...and the same wallet asking again is not counted twice.
+        assert_eq!(
+            admit(Some("s3cret"), create_index(CREATOR)).await.0,
+            StatusCode::OK
+        );
+        assert_eq!(get_(&app, "/status").await.1["admitted"], 1);
+
+        // The preview's own copy expires; the admission keeps its snapshot
+        // until its half hour is up, for that creator only.
+        let key = Rule::parse(RULE).unwrap().canonical();
+        tokio::time::sleep(kept + Duration::from_millis(100)).await;
+        assert!(app.prepared.get(&key).is_none());
+        let held = app.admissions.get(&key, CREATOR, now + 601).unwrap();
+        assert_eq!(held.snapshot.selection.constituents.len(), 7);
+        assert_eq!(held.history.len(), 30);
+        assert!(app.admissions.get(&key, CREATOR, expires_at - 1).is_some());
+        assert!(app.admissions.get(&key, CREATOR, expires_at).is_none());
+        assert!(app.admissions.get(&key, OTHER, now).is_none());
+        // Without a fresh preview another wallet has nothing to be
+        // admitted with; the admitted one is confirmed from what is held.
+        *app.capacity.write().unwrap() = Some(room(3, 150));
+        refused(
+            admit(Some("s3cret"), create_index(OTHER)).await,
+            "No recent preview",
+        );
+        assert_eq!(
+            admit(Some("s3cret"), create_index(CREATOR)).await.0,
+            StatusCode::OK
+        );
+        // The loop's purge drops it once it has expired, and not before.
+        app.purge(expires_at + 60);
+        assert_eq!(get_(&app, "/status").await.1["admitted"], 0);
     }
 }

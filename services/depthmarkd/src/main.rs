@@ -15,6 +15,7 @@
 //! `--control` also reads the trades of constant-product pools, whose depth
 //! is known, to show how right each way of reading a tape is.
 //! `--json` prints the whole result instead of the tables.
+mod admit;
 mod cg;
 mod chain;
 mod history;
@@ -22,6 +23,7 @@ mod http;
 mod jupiter;
 #[cfg(test)]
 mod live;
+mod log;
 mod onchain;
 mod rebalance;
 mod reporter;
@@ -190,10 +192,13 @@ async fn main() -> Result<()> {
         Some("run") => {
             let plan = Plan::from_env()?;
             let budget = Arc::new(Budget::from_env(plan.kind)?);
-            let source = Source::live(Client::new(plan, budget.clone())?, Duration::from_secs(30))
+            let source = Source::live(Client::new(plan, budget.clone())?, run::PRICE_CACHE)
                 .with_chain(&pools_rpc())?;
             let token = std::env::var("SERVICE_TOKEN").ok();
-            run::run(run::Config::from_env()?, http::App::new(source, token), &budget).await?;
+            let app = http::App::new(source, token);
+            // Before anything can warn: the journal, and `/status`.
+            log::install(app.last_error.clone());
+            run::run(run::Config::from_env()?, app, &budget).await?;
         }
         _ => bail!("usage: depthmarkd run | demo [--fixtures <dir>] [--bind <addr>] | snapshot --rule <file> [--fixtures <dir>] [--json] | audit --rule <file>... (--quotes <file> | --jupiter) [--fixtures <dir>] [--universe N] [--audit-tokens N] [--pools] [--control] [--json]"),
     }

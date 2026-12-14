@@ -352,9 +352,8 @@ impl Program {
         self.ix(vec![opcode::CANCEL_CRANK], accounts)
     }
 
-    /// 15 `CloseState`. Not sent by any loop yet: closing a retired
-    /// index's state is an operator step.
-    #[allow(dead_code)]
+    /// 15 `CloseState`: for an index that is retired, or whose spec is
+    /// closed. `run::sweep` sends it.
     pub fn close_state(
         &self,
         reporter: &Pubkey,

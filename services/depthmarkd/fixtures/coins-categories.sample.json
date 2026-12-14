@@ -1,0 +1,18 @@
+[
+ {
+  "category_id": "artificial-intelligence",
+  "name": "Artificial Intelligence (AI)"
+ },
+ {
+  "category_id": "sample-cloud-compute",
+  "name": "Cloud Compute (sample)"
+ },
+ {
+  "category_id": "sample-data-networks",
+  "name": "Data Networks (sample)"
+ },
+ {
+  "category_id": "sample-empty",
+  "name": "Empty (sample)"
+ }
+]

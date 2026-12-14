@@ -6,9 +6,14 @@
 //! (`reporter`, `rebalance`, `snapshot`, and the ones below). What a real
 //! rollup does with the transactions is the first devnet milestone.
 //!
-//! Only the indices [`served`] names are kept alive. Every other spec on
-//! chain is listed by the API and otherwise left alone: `CreateIndex` is
-//! permissionless, and an index nobody admitted must cost nothing.
+//! Only the indices [`served`] names are kept alive: the pinned ones, and
+//! visitors' indices while they are young and there is room. Every other
+//! spec on chain is listed by the API and otherwise left alone:
+//! `CreateIndex` is permissionless, and an index nobody admitted must cost
+//! nothing. A visitor's draft gets its weights from the snapshot
+//! `/v1/admit` kept for it ([`admit_drafts`]), is priced for
+//! `VISITOR_TTL_S`, and is then suspended; what a retired or closed index
+//! left in the rollup is cleared away ([`sweep`]).
 //!
 //! Every step is written to be repeated: a pass that fails half way is
 //! simply run again. Chain state is authoritative. Short-lived in-memory
@@ -31,21 +36,24 @@ use depthmark::{
     },
 };
 use feed_kit::{
-    budget::{Budget, BudgetStatus, Poll},
+    budget::{Budget, Poll},
     rpc::Rpc,
     solana::{b58, pubkey, sign_transaction, Instruction, Keypair, Pubkey},
     topup::TopUp,
 };
-use indexmath::rules::Rule;
+use indexmath::rules::{Params, Rule};
 use serde_json::json;
+use tracing::Instrument;
 
 use crate::{
+    admit::{self, consistent_rule, Admission, Capacity},
     cg,
     chain::{pages_of, read, Program},
+    history::Point,
     http::{history_of, level_view, slug, Accounts, App, PayerStatus, ReporterStatus, Weight},
     rebalance::weekly_due,
     reporter::{assign_slots, crank_lagging, cross_checked, plan_posts, Reading, DEFAULT_CONF_BPS},
-    snapshot::{self, MULTI},
+    snapshot::{self, Snapshot, MULTI},
 };
 
 /// Check drafts and run the level crank every eight seconds. Neither
@@ -65,6 +73,16 @@ const CROSS_CHECK_AGE_S: u64 = 600;
 pub const DEAD_AFTER_S: i64 = 1_800;
 /// The most CoinGecko calls one depth pass is planned to make.
 pub const DEPTH_PASS_CALLS: u32 = 300;
+/// How long the service's own polling keeps a CoinGecko document: a price
+/// asked for twice in one tick is fetched once, and nothing that sets
+/// weights or prices is older than this.
+pub const PRICE_CACHE: Duration = Duration::from_secs(30);
+/// A price tick uses the mints the last chain read found, while that read
+/// is no older than this: three reconcile passes. Older, it reads the
+/// chain itself.
+const HELD_MAX_AGE_S: u64 = 3 * RECONCILE_EVERY.as_secs();
+/// The most slots one transaction retires: what fits beside its accounts.
+const RETIRE_PER_SEND: usize = 16;
 
 pub struct Config {
     pub program: Program,
@@ -87,9 +105,20 @@ pub struct Config {
     /// intervals: `ER_SLOT_MS`, or 0 until `run` has measured it
     /// ([`slots_over`]). `run` starts nothing before it is in range.
     pub slot_ms: f64,
-    /// `PINNED_INDEX_IDS`: the indices this service keeps alive, sorted.
-    /// Empty serves nothing.
+    /// `PINNED_INDEX_IDS`: the indices this service always keeps alive,
+    /// sorted.
     pub pinned: Vec<u32>,
+    /// `MAX_LIVE_INDICES`: how many indices are served at once, pinned
+    /// ones included. Visitors' indices take what the pinned ones leave.
+    pub max_live: usize,
+    /// `VISITOR_TTL_S`: how long after its creation a visitor's index is
+    /// served.
+    pub visitor_ttl_s: i64,
+    /// `SPONSOR_ADDRESS`: the relayer that pays for visitors' drafts. A
+    /// draft it paid for is never left without a measurement.
+    pub sponsor: Option<Pubkey>,
+    /// `PREVIEW_CALLS_PER_HOUR`, in place of what the budget leaves.
+    pub preview_calls_per_hour: Option<u64>,
 }
 
 const LAMPORTS_PER_SOL: f64 = 1e9;
@@ -132,6 +161,30 @@ fn set(name: &str) -> Option<String> {
     std::env::var(name)
         .ok()
         .filter(|value| !value.trim().is_empty())
+}
+
+/// A number from `name`, or `default` where it is unset or blank.
+fn number<T: std::str::FromStr>(name: &str, default: T) -> Result<T> {
+    match set(name) {
+        Some(text) => text
+            .trim()
+            .parse()
+            .map_err(|_| anyhow!("{name} must be a whole number")),
+        None => Ok(default),
+    }
+}
+
+/// The two ledgers' senders. Solana's simulates first: a `SetWeights` it
+/// would refuse costs the reporter nothing, where a failed transaction
+/// pays its fee. The rollup's does not: fees there are zero, and the
+/// simulation is one more round trip for every price post.
+pub fn ledgers(l1_url: &str, send_url: Option<&str>, er_url: &str) -> Result<(Rpc, Rpc)> {
+    let l1 = Rpc::new(l1_url)?.with_preflight();
+    let l1 = match send_url {
+        Some(url) => l1.with_fallback(url),
+        None => l1,
+    };
+    Ok((l1, Rpc::new(er_url)?))
 }
 
 /// `PINNED_INDEX_IDS`: index ids separated by commas, sorted, each once.
@@ -206,19 +259,16 @@ pub fn reporter_key(var: impl Fn(&str) -> Option<String>) -> Result<Keypair> {
 impl Config {
     pub fn from_env() -> Result<Self> {
         let l1_url = var("L1_RPC_URL")?;
-        let send = std::env::var("L1_SEND_URL").ok();
-        let l1 = Rpc::new(&l1_url)?;
+        let send = set("L1_SEND_URL");
         let er_url = var("ER_RPC_URL")?;
+        let (l1, er) = ledgers(&l1_url, send.as_deref(), &er_url)?;
         Ok(Self {
             program: Program {
                 id: pubkey(&var("DEPTHMARK_PROGRAM_ID")?)?,
             },
-            l1: match &send {
-                Some(url) => l1.with_fallback(url),
-                None => l1,
-            },
+            l1,
             send_url: send.unwrap_or_else(|| l1_url.clone()),
-            er: Rpc::new(&er_url)?,
+            er,
             l1_url,
             er_url,
             reporter: reporter_key(|name| std::env::var(name).ok())?,
@@ -231,6 +281,14 @@ impl Config {
                 None => 0.0,
             },
             pinned: pinned_ids(&std::env::var("PINNED_INDEX_IDS").unwrap_or_default())?,
+            max_live: number("MAX_LIVE_INDICES", 5)?,
+            visitor_ttl_s: number("VISITOR_TTL_S", 172_800)?,
+            sponsor: set("SPONSOR_ADDRESS")
+                .map(|text| pubkey(text.trim()).context("SPONSOR_ADDRESS"))
+                .transpose()?,
+            preview_calls_per_hour: set("PREVIEW_CALLS_PER_HOUR")
+                .map(|_| number("PREVIEW_CALLS_PER_HOUR", 0))
+                .transpose()?,
             payer_min_sol: sol("PAYER_MIN_SOL", 0.05)?,
             payer_topup_sol: sol("PAYER_TOPUP_SOL", 0.1)?,
             price_every: seconds("PRICE_EVERY_S", 60)?,
@@ -271,29 +329,39 @@ impl Config {
 
     /// The most this configuration will poll, for the budget to accept or
     /// refuse before the first call. The served set is not known before the
-    /// chain is read, but it is never more than the pinned ids, each with
-    /// as many constituents as a spec can hold and none shared:
+    /// chain is read, but it is never more than [`Config::places`] indices,
+    /// each with as many constituents as a spec can hold and none shared:
     ///
     /// * prices: one `tokens/multi` call for every [`MULTI`] distinct
     ///   mints of served indices ([`price_calls`]), every tick;
-    /// * depth: [`DEPTH_PASS_CALLS`] for every served index, every pass (a
+    /// * depth: [`DEPTH_PASS_CALLS`] for every pinned index, every pass (a
     ///   60-coin universe: 2 token calls, 60 pool lists, 16 composition
     ///   calls and the tapes of up to about 220 concentrated pools, which
-    ///   an xStock-like sector reaches).
+    ///   an xStock-like sector reaches). A visitor's index is not measured
+    ///   again: it keeps the weights it was activated with.
+    ///
+    /// Not planned, because nothing polls for it: the one measurement of a
+    /// sponsor-paid draft that arrives without a snapshot. It is counted
+    /// with the previews.
     pub fn polls(&self) -> Vec<Poll> {
-        let served = self.pinned.len();
         vec![
             Poll::new(
                 "prices",
                 self.price_every,
-                price_calls(served * MAX_CONSTITUENTS),
+                price_calls(self.places() * MAX_CONSTITUENTS),
             ),
             Poll::new(
                 "depth",
                 self.depth_every,
-                (served as u32).saturating_mul(DEPTH_PASS_CALLS),
+                (self.pinned.len() as u32).saturating_mul(DEPTH_PASS_CALLS),
             ),
         ]
+    }
+
+    /// The most indices served at once: `MAX_LIVE_INDICES`, or every
+    /// pinned id where that is more.
+    pub fn places(&self) -> usize {
+        self.max_live.max(self.pinned.len())
     }
 
     /// The `UpdateLevel` crank's period on this rollup.
@@ -307,15 +375,6 @@ pub fn price_calls(mints: usize) -> u32 {
     mints.div_ceil(MULTI) as u32
 }
 
-/// Previews an hour the budget can carry besides the service's own polling,
-/// each counted at a depth pass's calls. Any signed-in user may ask for a
-/// preview: unrationed, previews would spend the calls the prices need and
-/// halt every index. A pro key with the default polling carries one an hour.
-pub fn preview_allowance(status: &BudgetStatus) -> u32 {
-    let spare = status.monthly.saturating_sub(status.planned_per_month);
-    (spare / (30 * 24) / u64::from(DEPTH_PASS_CALLS)).min(u64::from(u32::MAX)) as u32
-}
-
 /// One index as the chain holds it.
 pub struct OnChain {
     pub id: u32,
@@ -323,6 +382,8 @@ pub struct OnChain {
     pub state: Option<IndexState>,
     /// Its slot on its level page, which keeps the state's nonce.
     pub level: Option<LevelSlot>,
+    /// Named in `PINNED_INDEX_IDS`.
+    pub pinned: bool,
     /// Whether this service keeps it alive ([`served`]).
     pub served: bool,
 }
@@ -334,25 +395,66 @@ impl OnChain {
     }
 }
 
+/// A state in the rollup whose spec was closed on Solana.
+pub struct Orphan {
+    pub id: u32,
+    pub state: IndexState,
+    pub state_nonce: Nonce,
+}
+
+/// What one read of both ledgers found.
+pub struct Chain {
+    /// Every spec, by id.
+    pub indices: Vec<OnChain>,
+    /// What closed specs left behind.
+    pub orphans: Vec<Orphan>,
+}
+
+/// A visitor's index, active and younger than `visitor_ttl_s`.
+fn young(index: &OnChain, visitor_ttl_s: i64, now: i64) -> bool {
+    !index.pinned
+        && index.spec.status == status::ACTIVE
+        && now.saturating_sub(index.spec.created_at) < visitor_ttl_s
+}
+
 /// The indices this service keeps alive, out of every spec on chain: the
-/// one place that decides. Today: the pinned ids whose spec exists (a
-/// closed one is not in `indices`) and is not retired. `depth_pass`,
-/// `reconcile` and `price_tick` act on these and on nothing else.
-pub fn served(pinned: &[u32], indices: &[OnChain]) -> Vec<u32> {
-    indices
+/// one place that decides. `depth_pass`, `reconcile` and `price_tick` act
+/// on these and on nothing else.
+///
+/// * The pinned ids whose spec exists (a closed one is not in `indices`)
+///   and is not retired.
+/// * Then visitors' indices: active, not pinned and created less than
+///   `visitor_ttl_s` ago, oldest first, while fewer than `max_live` are
+///   served. Nothing displaces an older one: a newer index that does not
+///   fit is left alone until a place is free.
+pub fn served(
+    pinned: &[u32],
+    max_live: usize,
+    visitor_ttl_s: i64,
+    indices: &[OnChain],
+    now: i64,
+) -> Vec<u32> {
+    let mut ids: Vec<u32> = indices
         .iter()
         .filter(|index| pinned.contains(&index.id) && index.spec.status != status::RETIRED)
         .map(|index| index.id)
-        .collect()
+        .collect();
+    let mut visitors: Vec<&OnChain> = indices
+        .iter()
+        .filter(|index| young(index, visitor_ttl_s, now))
+        .collect();
+    visitors.sort_by_key(|index| (index.spec.created_at, index.id));
+    let room = max_live.saturating_sub(ids.len());
+    ids.extend(visitors.iter().take(room).map(|index| index.id));
+    ids.sort_unstable();
+    ids
 }
 
-/// The mints the next price request asks for, as the board holds them:
-/// what a served, active index is made of. That is its spec's
-/// constituents (the ones `reconcile` has just put on the board
+/// The mints served, active indices are made of: each one's spec's
+/// constituents (the ones `reconcile` is about to put on the board
 /// included) and, until the reseed after a rebalance, the ones its state
-/// is still valued at. A slot no served index holds is not priced, however
-/// it came to be on the board.
-pub fn priced_mints(boards: &[TokenBoard], indices: &[OnChain]) -> Vec<Pubkey> {
+/// is still valued at. Each once.
+pub fn held_mints(indices: &[OnChain]) -> Vec<Pubkey> {
     let mut wanted: Vec<Pubkey> = vec![];
     for index in indices
         .iter()
@@ -361,9 +463,22 @@ pub fn priced_mints(boards: &[TokenBoard], indices: &[OnChain]) -> Vec<Pubkey> {
         let held = index.state.as_ref().map_or(&[][..], |state| {
             &state.c[..usize::from(state.n).min(MAX_CONSTITUENTS)]
         });
-        wanted.extend(members(&index.spec));
-        wanted.extend(held.iter().map(|c| c.mint));
+        for mint in members(&index.spec)
+            .into_iter()
+            .chain(held.iter().map(|c| c.mint))
+        {
+            if !wanted.contains(&mint) {
+                wanted.push(mint);
+            }
+        }
     }
+    wanted
+}
+
+/// The mints the next price request asks for, as the board holds them:
+/// those of `wanted` ([`held_mints`]) that have a live slot. A slot no
+/// served index holds is not priced, however it came to be on the board.
+pub fn priced_mints(boards: &[TokenBoard], wanted: &[Pubkey]) -> Vec<Pubkey> {
     let mut mints: Vec<Pubkey> = vec![];
     for slot in boards.iter().flat_map(|board| board.slots.iter()) {
         if slot.mint != [0; 32]
@@ -377,11 +492,61 @@ pub fn priced_mints(boards: &[TokenBoard], indices: &[OnChain]) -> Vec<Pubkey> {
     mints
 }
 
+/// A slot that holds a token nobody needs any more: no index state counts
+/// on it and no served index is made of it. `SetToken` takes a new mint
+/// into it once it is retired.
+fn abandoned(slot: &depthmark::state::TokenSlot, wanted: &[Pubkey]) -> bool {
+    slot.mint != [0; 32]
+        && slot.refs == 0
+        && slot.flags & TOKEN_RETIRED == 0
+        && !wanted.contains(&slot.mint)
+}
+
+/// The room there is for another index: places in the served set, and
+/// board slots on the pages that exist. A slot is free when it is empty,
+/// already retired with no state holding it, or [`abandoned`]. A
+/// suspended index's state still holds its slots (`refs`) until its spec
+/// is retired and [`sweep`] closes the state. Slots that served indices
+/// are still waiting for are not free.
+pub fn capacity_of(
+    max_live: usize,
+    boards: &[TokenBoard],
+    indices: &[OnChain],
+    now: u64,
+) -> Capacity {
+    let wanted = held_mints(indices);
+    let slots = || boards.iter().flat_map(|board| board.slots.iter());
+    let free = slots()
+        .filter(|slot| {
+            slot.mint == [0; 32]
+                || (slot.refs == 0 && slot.flags & TOKEN_RETIRED != 0)
+                || abandoned(slot, &wanted)
+        })
+        .count();
+    let pending = wanted
+        .iter()
+        .filter(|mint| !slots().any(|slot| slot.mint == **mint && slot.flags & TOKEN_RETIRED == 0))
+        .count();
+    Capacity {
+        read_at: now,
+        max_live,
+        served: indices.iter().filter(|index| index.served).count(),
+        free_slots: free.saturating_sub(pending),
+        placed: wanted.iter().map(|mint| b58(mint)).collect(),
+    }
+}
+
 /// Whether the program would accept `Roll` for `state` now (`level.rs`,
 /// `roll`): a full [`ROLL_INTERVAL`] since the base was last moved, and
 /// every constituent's slot still holding its mint with a fresh price.
 /// Sent earlier it fails with `RollTooSoon`; with a stale price, with
 /// `StalePrice`.
+///
+/// `now` is this machine's clock; the program reads the rollup's. They
+/// are assumed to agree to within a reconcile pass. If this clock runs
+/// ahead, a `Roll` goes out early, the rollup refuses it (no fee there),
+/// and each pass tries again until the rollup's clock agrees; if it runs
+/// behind, the roll is that much late. Neither moves the level.
 pub fn roll_due(state: &IndexState, boards: &[TokenBoard], now: i64) -> bool {
     now.saturating_sub(state.base_time) >= ROLL_INTERVAL
         && state.c[..usize::from(state.n).min(MAX_CONSTITUENTS)]
@@ -534,8 +699,8 @@ async fn boards(config: &Config, payer: &Payer) -> Result<Vec<TokenBoard>> {
 /// Reads every index from Solana and its level slot and state from the
 /// rollup (the level page at the payer's nonce, the state at its slot's),
 /// marks the ones this service keeps alive ([`served`]), and refreshes
-/// what the API shows of them all.
-pub async fn refresh_chain(config: &Config, app: &App, payer: &Payer) -> Result<Vec<OnChain>> {
+/// what the API shows of them all and what a price tick asks for.
+pub async fn refresh_chain(config: &Config, app: &App, payer: &Payer) -> Result<Chain> {
     let program = &config.program;
     let registry: Registry = config
         .l1
@@ -548,6 +713,7 @@ pub async fn refresh_chain(config: &Config, app: &App, payer: &Payer) -> Result<
     }
     let ids: Vec<u32> = (1..=registry.index_count).collect();
     let mut found = vec![];
+    let mut orphans = vec![];
     for chunk in ids.chunks(50) {
         let specs = config
             .l1
@@ -592,23 +758,40 @@ pub async fn refresh_chain(config: &Config, app: &App, payer: &Payer) -> Result<
             bail!("incomplete index state response");
         }
         for (i, id) in chunk.iter().enumerate() {
-            // A closed spec is simply gone.
+            let state = states[i].as_deref().and_then(read::<IndexState>);
             let Some(spec) = specs[i].as_deref().and_then(read::<IndexSpec>) else {
+                // A closed spec is gone; the state it left is not.
+                if let (Some(state), Some(level)) = (state, levels[i]) {
+                    orphans.push(Orphan {
+                        id: *id,
+                        state,
+                        state_nonce: level.state_nonce,
+                    });
+                }
                 continue;
             };
             found.push(OnChain {
                 id: *id,
                 spec,
-                state: states[i].as_deref().and_then(read::<IndexState>),
+                state,
                 level: levels[i],
+                pinned: config.pinned.contains(id),
                 served: false,
             });
         }
     }
-    let serving = served(&config.pinned, &found);
+    let now = feed_kit::now_s();
+    let serving = served(
+        &config.pinned,
+        config.max_live,
+        config.visitor_ttl_s,
+        &found,
+        now as i64,
+    );
     for index in &mut found {
         index.served = serving.contains(&index.id);
     }
+    *app.held.write().expect("held lock") = Some((now, held_mints(&found)));
     let mut views = app.indices.write().expect("index lock");
     views.retain(|id, _| found.iter().any(|index| index.id == *id));
     for index in &found {
@@ -646,8 +829,12 @@ pub async fn refresh_chain(config: &Config, app: &App, payer: &Payer) -> Result<
                 w_cap_bps: c.w_cap_bps,
             })
             .collect();
-        view.pinned = config.pinned.contains(&index.id);
+        view.pinned = index.pinned;
         view.served = index.served;
+        if spec.status != status::DRAFT || index.pinned {
+            // Only a visitor's draft waits; `admit_drafts` says for what.
+            view.waiting = None;
+        }
         view.accounts = Accounts {
             registry: b58(&program.registry()),
             spec: b58(&program.spec(index.id)),
@@ -662,7 +849,7 @@ pub async fn refresh_chain(config: &Config, app: &App, payer: &Payer) -> Result<
                 .as_ref()
                 .map(|_| b58(&program.state(index.id, &index.state_nonce()))),
         };
-        let now = feed_kit::now_s() as i64;
+        let now = now as i64;
         view.level = index
             .level
             .as_ref()
@@ -679,7 +866,10 @@ pub async fn refresh_chain(config: &Config, app: &App, payer: &Payer) -> Result<
             app.resume.insert(index.id, (level.level, level.cap_level));
         }
     }
-    Ok(found)
+    Ok(Chain {
+        indices: found,
+        orphans,
+    })
 }
 
 fn members(spec: &IndexSpec) -> Vec<Pubkey> {
@@ -689,35 +879,40 @@ fn members(spec: &IndexSpec) -> Vec<Pubkey> {
         .collect()
 }
 
-/// A creator controls both the JSON and the instruction parameters.
-/// Refuse to pay for an index whose two definitions disagree.
+/// The spec's rule, if its two definitions agree ([`consistent_rule`]).
 fn published_rule(spec: &IndexSpec) -> Option<Rule> {
     let text = std::str::from_utf8(spec.rule.get(..usize::from(spec.rule_len))?).ok()?;
-    let rule = Rule::parse(text).ok()?;
-    let p = rule.params();
-    (p.min_n == spec.min_n
-        && p.top_n == spec.top_n
-        && p.cap_bps == spec.cap_bps
-        && p.impact_bps == spec.impact_bps
-        && rule.filter.checks.is_empty()
-        && rule.universe.megafilter.is_none())
-    .then_some(rule)
+    consistent_rule(
+        text,
+        Params {
+            min_n: spec.min_n,
+            top_n: spec.top_n,
+            cap_bps: spec.cap_bps,
+            impact_bps: spec.impact_bps,
+        },
+    )
 }
 
-/// Measures depth for every served index, and sends new weights where
-/// they are due: a draft's first, the weekly set, or an emergency set
-/// without a dead token. An index that is not served is not measured.
+/// Measures depth for every pinned index that is served, and sends new
+/// weights where they are due: a draft's first, the weekly set, or an
+/// emergency set without a dead token. No other index is measured: a
+/// visitor's keeps the weights it was activated with until it ends.
 pub async fn depth_pass(config: &Config, app: &App) -> Result<()> {
     let now = feed_kit::now_s();
     let payer = payer_state(config).await?;
     let boards = boards(config, &payer).await?;
-    let indices = refresh_chain(config, app, &payer).await?;
-    for index in indices.iter().filter(|index| index.served) {
+    let chain = refresh_chain(config, app, &payer).await?;
+    for index in chain
+        .indices
+        .iter()
+        .filter(|index| index.served && index.pinned)
+    {
         let spec = &index.spec;
         let Some(mut rule) = published_rule(spec) else {
             tracing::warn!(index = index.id, "invalid or unsupported published rule");
             continue;
         };
+        let (started, calls) = (std::time::Instant::now(), app.source.calls());
         if spec.status == status::DRAFT && app.prepared.get(&rule.canonical()).is_some() {
             continue; // reconcile handles these without a second depth pass
         }
@@ -739,6 +934,14 @@ pub async fn depth_pass(config: &Config, app: &App) -> Result<()> {
             }
         };
         let history = history_of(&app.source, &snapshot).await.unwrap_or_default();
+        tracing::info!(
+            index = index.id,
+            constituents = snapshot.selection.constituents.len(),
+            active = snapshot.selection.active,
+            calls = app.source.calls().saturating_sub(calls),
+            seconds = started.elapsed().as_secs(),
+            "depth measured"
+        );
 
         let scheduled = spec.epoch == 0
             || (weekly_due(spec.rebalanced_at, now as i64)
@@ -780,8 +983,15 @@ pub async fn price_tick(config: &Config, app: &App) -> Result<()> {
     let now = feed_kit::now_s();
     let payer = payer_state(config).await?;
     let boards = boards(config, &payer).await?;
-    let indices = refresh_chain(config, app, &payer).await?;
-    let mints: Vec<String> = priced_mints(&boards, &indices)
+    // What served indices hold, as `reconcile` read it a few seconds ago:
+    // a tick does not read every spec again for that. Only when that
+    // loop has fallen behind does it read the chain itself.
+    let held = app.held.read().expect("held lock").clone();
+    let wanted = match held {
+        Some((read_at, mints)) if now.saturating_sub(read_at) <= HELD_MAX_AGE_S => mints,
+        _ => held_mints(&refresh_chain(config, app, &payer).await?.indices),
+    };
+    let mints: Vec<String> = priced_mints(&boards, &wanted)
         .iter()
         .map(|mint| b58(mint))
         .collect();
@@ -868,6 +1078,11 @@ pub async fn price_tick(config: &Config, app: &App) -> Result<()> {
 /// `Roll` is permissionless: this sends it once [`roll_due`] says the
 /// program would take it, and cancels a `Roll` crank left from before.
 ///
+/// Around that, in order: visitors' indices past their time are suspended
+/// ([`expire_visitors`]), visitors' drafts are activated where there is
+/// room ([`admit_drafts`]), and what suspended, retired and closed indices
+/// left in the rollup is cancelled and closed ([`sweep`]).
+///
 /// Whatever it makes in the rollup gets a fresh nonce, which the program
 /// writes into the account's parent; this reads them back from there on
 /// the next pass (and keeps the ones it just sent for the rest of this
@@ -878,9 +1093,23 @@ pub async fn reconcile(config: &Config, app: &App) -> Result<()> {
     let reporter = config.reporter.pubkey();
     let mut payer = payer_state(config).await?;
     let mut boards = boards(config, &payer).await?;
-    let all = refresh_chain(config, app, &payer).await?;
-    // Only these are acted on. The rest are read, to be listed.
+    let chain = refresh_chain(config, app, &payer).await?;
+    let all = &chain.indices;
+    // Only these are kept alive. The rest are read, to be listed.
     let indices: Vec<&OnChain> = all.iter().filter(|index| index.served).collect();
+    // What served indices hold: nothing of theirs is given away below.
+    let wanted = held_mints(all);
+    // The room for another index, as `/v1/admit` is to see it. A draft
+    // whose first weights landed counts as served before Solana says so.
+    app.admissions.settle(|id| {
+        all.iter()
+            .any(|i| i.id == id && i.spec.status == status::DRAFT)
+    });
+    let mut room = capacity_of(config.max_live, &boards, all, now as u64);
+    for (_, mints) in app.admissions.in_flight() {
+        room.take(&mints);
+    }
+    *app.capacity.write().expect("capacity lock") = Some(room.clone());
     // Recover after a full rollup wipe with the delegated payer intact.
     // Finish page repairs before assigning any slots. Re-read the payer
     // next pass, including after a failed or ambiguous send.
@@ -900,6 +1129,7 @@ pub async fn reconcile(config: &Config, app: &App) -> Result<()> {
             // not served says as much about the rollup as a served one's.
             if boards.iter().any(|b| b.slots.iter().any(|s| s.refs != 0))
                 || all.iter().any(|i| i.state_nonce() != [0; 8])
+                || !chain.orphans.is_empty()
             {
                 bail!("partial rollup loss: check page reads and surviving slot references");
             }
@@ -915,10 +1145,15 @@ pub async fn reconcile(config: &Config, app: &App) -> Result<()> {
             return Ok(());
         }
     }
+    expire_visitors(config, app, all, now).await;
+    admit_drafts(config, app, all, &mut room).await;
+    *app.capacity.write().expect("capacity lock") = Some(room);
     for index in indices {
         let spec = &index.spec;
         let mut state_nonce = index.state_nonce();
         if spec.status == status::DRAFT {
+            // A pinned draft: its first weights come from a preview of its
+            // rule if one is fresh, else from the next depth pass.
             let Some(rule) = published_rule(spec) else {
                 continue;
             };
@@ -928,24 +1163,11 @@ pub async fn reconcile(config: &Config, app: &App) -> Result<()> {
             if !snapshot.selection.active || spec.epoch != 0 {
                 continue;
             }
-            let first =
-                program.set_weights(&reporter, index.id, 1, false, &snapshot.selection.weights());
-            if let Err(error) = send(&config.l1, &config.reporter, &[first]).await {
-                tracing::warn!(index = index.id, %error, "draft activation failed");
-            } else if let Some(view) = app.indices.write().expect("index lock").get_mut(&index.id) {
-                view.snapshot = Some(snapshot);
-                view.history = history;
-            }
+            activate(config, app, index.id, snapshot, history).await;
             continue; // wait for the chain to report the new epoch
         }
         if spec.status != status::ACTIVE {
-            // A suspended index's cranks can only fail now. (A retired one
-            // is not served: its cranks and state are not this loop's.)
-            if let Some(state) = index.state.as_ref().filter(|state| state.n > 0) {
-                for kind in [crank_kind::UPDATE_LEVEL, crank_kind::ROLL] {
-                    cancel_crank(config, kind, index.id, &state.cranks[usize::from(kind)]).await;
-                }
-            }
+            // Suspended: [`sweep`] cancels its cranks.
             continue;
         }
         let held = index.state.as_ref().filter(|state| state.n > 0);
@@ -960,15 +1182,19 @@ pub async fn reconcile(config: &Config, app: &App) -> Result<()> {
             if crank_epoch(&named) != state.epoch
                 && schedule_crank(config, &payer, index.id, &state_nonce, &pages, state.epoch).await
             {
-                cancel_crank(config, crank_kind::UPDATE_LEVEL, index.id, &named).await;
+                cancel_crank(config, app, crank_kind::UPDATE_LEVEL, index.id, &named).await;
             }
-            cancel_roll_crank(config, index.id, state).await;
-            if roll_due(state, &boards, now) {
+            cancel_roll_crank(config, app, index.id, state).await;
+            if roll_due(state, &boards, now) && ready(app, "roll", index.id) {
                 let roll = program.roll(&payer, index.id, &state_nonce, &pages);
                 match send(&config.er, &config.reporter, &[roll]).await {
-                    Ok(()) => tracing::info!(index = index.id, "rolled"),
+                    Ok(()) => {
+                        landed(app, "roll", index.id);
+                        tracing::info!(index = index.id, "rolled");
+                    }
                     Err(error) => {
-                        tracing::warn!(index = index.id, %error, "Roll failed; the next pass tries again")
+                        failed(app, "roll", index.id);
+                        tracing::warn!(index = index.id, %error, "Roll failed; tried again later");
                     }
                 }
             }
@@ -986,8 +1212,19 @@ pub async fn reconcile(config: &Config, app: &App) -> Result<()> {
         }
         // The state is behind the spec (or new, or the rollup was reset).
         let mints = members(spec);
-        let Some((places, new)) = assign_slots(&boards, &mints) else {
+        let mut assigned = assign_slots(&boards, &mints);
+        // No room as the board stands: take back the slots of tokens that
+        // nobody holds any more, then look again.
+        while assigned.is_none() && reclaim(config, &payer, &mut boards, &wanted).await {
+            assigned = assign_slots(&boards, &mints);
+        }
+        let Some((places, new)) = assigned else {
             // Another token page: the first the payer has no nonce for.
+            // Only for a pinned index: a visitor's was admitted into the
+            // slots there are, and waits for them.
+            if !index.pinned {
+                continue;
+            }
             if let Some(page) = payer.boards.iter().position(|nonce| *nonce == [0; 8]) {
                 let make = program.init_page(
                     &reporter,
@@ -1108,6 +1345,12 @@ pub async fn reconcile(config: &Config, app: &App) -> Result<()> {
         .await
         {
             Ok(()) => {
+                tracing::info!(
+                    index = index.id,
+                    epoch = spec.epoch,
+                    constituents = places.len(),
+                    "reseeded"
+                );
                 let own: Vec<u8> =
                     places
                         .iter()
@@ -1125,11 +1368,11 @@ pub async fn reconcile(config: &Config, app: &App) -> Result<()> {
                     // same pages it runs twice.
                     if let Some(old) = held {
                         let named = old.cranks[usize::from(crank_kind::UPDATE_LEVEL)];
-                        cancel_crank(config, crank_kind::UPDATE_LEVEL, index.id, &named).await;
+                        cancel_crank(config, app, crank_kind::UPDATE_LEVEL, index.id, &named).await;
                     }
                 }
                 if let Some(old) = held {
-                    cancel_roll_crank(config, index.id, old).await;
+                    cancel_roll_crank(config, app, index.id, old).await;
                 }
             }
             Err(error) => {
@@ -1137,7 +1380,385 @@ pub async fn reconcile(config: &Config, app: &App) -> Result<()> {
             }
         }
     }
+    sweep(config, app, &payer, &chain).await;
     Ok(())
+}
+
+/// Whether `what` may be sent for index `id` now: not while it is waiting
+/// after a failure ([`admit::Backoff`]).
+fn ready(app: &App, what: &'static str, id: u32) -> bool {
+    let notes = app.notes.lock().expect("notes lock");
+    notes.backoff.ready(what, id, feed_kit::now_s())
+}
+
+fn failed(app: &App, what: &'static str, id: u32) {
+    let mut notes = app.notes.lock().expect("notes lock");
+    notes.backoff.failed(what, id, feed_kit::now_s());
+}
+
+fn landed(app: &App, what: &'static str, id: u32) {
+    app.notes
+        .lock()
+        .expect("notes lock")
+        .backoff
+        .landed(what, id);
+}
+
+/// Sends draft `id` its first weights, from `snapshot`; true if they
+/// landed. Solana simulates first, so weights it would refuse cost
+/// nothing; they are then offered again after a growing wait, not every
+/// pass. A draft whose weights landed is left alone while Solana still
+/// shows it as a draft.
+async fn activate(
+    config: &Config,
+    app: &App,
+    id: u32,
+    snapshot: Snapshot,
+    history: Vec<Point>,
+) -> bool {
+    let now = feed_kit::now_s();
+    {
+        let notes = app.notes.lock().expect("notes lock");
+        let settling = notes
+            .activated
+            .get(&id)
+            .is_some_and(|at| now.saturating_sub(*at) < admit::ACTIVATION_SETTLE_S);
+        if settling || !notes.backoff.ready("activate", id, now) {
+            return false;
+        }
+    }
+    let weights = snapshot.selection.weights();
+    let first = config
+        .program
+        .set_weights(&config.reporter.pubkey(), id, 1, false, &weights);
+    match send(&config.l1, &config.reporter, &[first]).await {
+        Ok(()) => {
+            {
+                let mut notes = app.notes.lock().expect("notes lock");
+                notes.backoff.landed("activate", id);
+                notes.activated.insert(id, now);
+            }
+            tracing::info!(
+                index = id,
+                epoch = 1,
+                emergency = false,
+                constituents = weights.len(),
+                "weights set"
+            );
+            if let Some(view) = app.indices.write().expect("index lock").get_mut(&id) {
+                view.snapshot = Some(snapshot);
+                view.history = history;
+                view.waiting = None;
+            }
+            true
+        }
+        Err(error) => {
+            failed(app, "activate", id);
+            tracing::warn!(index = id, %error, "draft activation failed; tried again later");
+            false
+        }
+    }
+}
+
+/// Suspends every visitor's index that has had its time: active, not
+/// pinned, and created `VISITOR_TTL_S` or longer ago. `SetWeights` with no
+/// constituents does that and changes nothing else: its last weights stay
+/// on record (`spec.rs`). Sent once: the program would take the same
+/// instruction again while Solana's answer is on its way. Nothing here or
+/// elsewhere gives a suspended visitor's index weights again.
+async fn expire_visitors(config: &Config, app: &App, all: &[OnChain], now: i64) {
+    for index in all.iter().filter(|index| {
+        !index.pinned
+            && index.spec.status == status::ACTIVE
+            && now.saturating_sub(index.spec.created_at) >= config.visitor_ttl_s
+    }) {
+        let done = app
+            .notes
+            .lock()
+            .expect("notes lock")
+            .suspended
+            .contains(&index.id);
+        if done || !ready(app, "suspend", index.id) {
+            continue;
+        }
+        let end = config.program.set_weights(
+            &config.reporter.pubkey(),
+            index.id,
+            index.spec.epoch + 1,
+            true,
+            &[],
+        );
+        match send(&config.l1, &config.reporter, &[end]).await {
+            Ok(()) => {
+                let mut notes = app.notes.lock().expect("notes lock");
+                notes.suspended.insert(index.id);
+                notes.backoff.landed("suspend", index.id);
+                tracing::info!(
+                    index = index.id,
+                    emergency = true,
+                    constituents = 0,
+                    "weights set: a visitor's index has had its time and is suspended"
+                );
+            }
+            Err(error) => {
+                failed(app, "suspend", index.id);
+                tracing::warn!(index = index.id, %error, "suspending a visitor's index failed; tried again later");
+            }
+        }
+    }
+}
+
+/// Gives visitors' drafts their first weights, oldest first, where there
+/// is room. The depth pass never does: a draft anyone can create must not
+/// be able to spend a measurement.
+///
+/// A draft is activated from the snapshot `/v1/admit` kept for its rule
+/// and creator. Without one it is left alone, unless the sponsor paid for
+/// it: such a draft (its admission lapsed, or the service restarted) is
+/// measured by the service, once, and admitted with that. What a draft is
+/// still waiting for is on its view.
+async fn admit_drafts(config: &Config, app: &App, all: &[OnChain], room: &mut Capacity) {
+    let now = feed_kit::now_s();
+    for index in all
+        .iter()
+        .filter(|index| !index.pinned && index.spec.status == status::DRAFT)
+    {
+        let waiting = admit_draft(config, app, index, room, now).await;
+        if let Some(view) = app.indices.write().expect("index lock").get_mut(&index.id) {
+            view.waiting = waiting;
+        }
+    }
+}
+
+/// One visitor's draft: activates it if it can, and says what it is
+/// waiting for if not (`IndexView::waiting`).
+async fn admit_draft(
+    config: &Config,
+    app: &App,
+    index: &OnChain,
+    room: &mut Capacity,
+    now: u64,
+) -> Option<&'static str> {
+    let spec = &index.spec;
+    let settling = app
+        .notes
+        .lock()
+        .expect("notes lock")
+        .activated
+        .get(&index.id)
+        .is_some_and(|at| now.saturating_sub(*at) < admit::ACTIVATION_SETTLE_S);
+    if settling {
+        return None; // its weights landed; Solana will say so
+    }
+    let Some(rule) = published_rule(spec).filter(|_| spec.epoch == 0) else {
+        return Some("a supported rule");
+    };
+    let (key, creator) = (rule.canonical(), b58(&spec.creator));
+    let admission = match app.admissions.claim(&key, &creator, index.id, now) {
+        Some(admission) => admission,
+        None if config.sponsor != Some(spec.payer) => return Some("admission"),
+        None => {
+            let measured = app
+                .notes
+                .lock()
+                .expect("notes lock")
+                .measured
+                .get(&index.id)
+                .copied();
+            if let Some(reason) = measured {
+                return Some(reason);
+            }
+            // A place first: a measurement is a few hundred calls.
+            if room
+                .check(&[], &app.admissions.reserved(now, |_| false))
+                .is_err()
+            {
+                return Some("capacity");
+            }
+            if measure_draft(app, index.id, &rule, &key, &creator, now)
+                .await
+                .is_none()
+            {
+                let notes = app.notes.lock().expect("notes lock");
+                return notes.measured.get(&index.id).copied();
+            }
+            app.admissions.claim(&key, &creator, index.id, now)?
+        }
+    };
+    let mints = admission.mints();
+    let reserved = app.admissions.reserved(now, |a| a.index == Some(index.id));
+    if room.check(&mints, &reserved).is_err() {
+        return Some("capacity");
+    }
+    let Admission {
+        snapshot, history, ..
+    } = admission;
+    if activate(config, app, index.id, snapshot, history).await {
+        app.admissions.sent(index.id);
+        room.take(&mints);
+    }
+    None
+}
+
+/// The one measurement of a sponsor-paid draft that arrived without a
+/// snapshot: admits it with the result. `None`, with what it now waits for
+/// noted, when the measurement failed or selects too few tokens. Its calls
+/// are counted with the previews'. Fresh data, as for a depth pass: these
+/// are the weights the index keeps.
+async fn measure_draft(
+    app: &App,
+    id: u32,
+    rule: &Rule,
+    key: &str,
+    creator: &str,
+    now: u64,
+) -> Option<()> {
+    let note = |reason: &'static str| {
+        let mut notes = app.notes.lock().expect("notes lock");
+        notes.measured.insert(id, reason);
+    };
+    // Noted before it runs: whatever happens, there is no second one.
+    note("a measurement");
+    let (started, before) = (std::time::Instant::now(), app.source.calls());
+    let built = snapshot::build(&app.source, rule, &[], now).await;
+    let history = match &built {
+        Ok(snapshot) => history_of(&app.source, snapshot).await.unwrap_or_default(),
+        Err(_) => vec![],
+    };
+    let calls = app.source.calls().saturating_sub(before);
+    app.meter
+        .lock()
+        .expect("meter lock")
+        .charge(feed_kit::now_s(), calls);
+    let snapshot = match built {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            tracing::warn!(index = id, %error, "measuring a sponsored draft failed; it is not measured again");
+            return None;
+        }
+    };
+    tracing::info!(
+        index = id,
+        constituents = snapshot.selection.constituents.len(),
+        active = snapshot.selection.active,
+        calls,
+        seconds = started.elapsed().as_secs(),
+        "depth measured for a sponsored draft"
+    );
+    if !snapshot.selection.active {
+        note("enough sellable tokens");
+        return None;
+    }
+    app.admissions
+        .pin(key.to_string(), creator.to_string(), snapshot, history, now);
+    Some(())
+}
+
+/// Retires up to [`RETIRE_PER_SEND`] [`abandoned`] slots of one board
+/// page, so `SetToken` can name new mints into them; true if any were.
+/// `boards` is brought up to date. Only called when an index has no room.
+async fn reclaim(
+    config: &Config,
+    payer: &Payer,
+    boards: &mut [TokenBoard],
+    wanted: &[Pubkey],
+) -> bool {
+    let reporter = config.reporter.pubkey();
+    let Some((page, slots)) = boards.iter().find_map(|board| {
+        let slots: Vec<u8> = (0..board.slots.len())
+            .filter(|i| abandoned(&board.slots[*i], wanted))
+            .take(RETIRE_PER_SEND)
+            .map(|i| i as u8)
+            .collect();
+        (!slots.is_empty()).then_some((board.page, slots))
+    }) else {
+        return false;
+    };
+    // The zero mint retires a slot: it keeps its mint and takes no posts.
+    let retire: Vec<Instruction> = slots
+        .iter()
+        .map(|slot| {
+            config
+                .program
+                .set_token(&reporter, payer, page, *slot, &[0; 32])
+        })
+        .collect();
+    match send(&config.er, &config.reporter, &retire).await {
+        Ok(()) => {
+            tracing::info!(
+                page,
+                slots = slots.len(),
+                "board slots nobody holds retired"
+            );
+            if let Some(board) = boards.iter_mut().find(|board| board.page == page) {
+                for slot in slots {
+                    board.slots[usize::from(slot)].flags |= TOKEN_RETIRED;
+                }
+            }
+            true
+        }
+        Err(error) => {
+            tracing::warn!(page, %error, "retiring board slots failed; the next pass tries again");
+            false
+        }
+    }
+}
+
+/// Clears what indices that ended left in the rollup.
+///
+/// * A suspended index: its cranks, which can only fail now.
+/// * A retired index, pinned or not, and a spec that was closed: its
+///   cranks, then its state (`CloseState`), which lets go of its board
+///   slots and clears its level. The state names its cranks, so it is
+///   closed only once both are gone.
+async fn sweep(config: &Config, app: &App, payer: &Payer, chain: &Chain) {
+    let reporter = config.reporter.pubkey();
+    let kinds = [crank_kind::UPDATE_LEVEL, crank_kind::ROLL];
+    let mut ended: Vec<(u32, &IndexState, Nonce)> = vec![];
+    for index in &chain.indices {
+        let Some(state) = index.state.as_ref() else {
+            continue;
+        };
+        match index.spec.status {
+            status::SUSPENDED if state.n > 0 => {
+                for kind in kinds {
+                    let named = &state.cranks[usize::from(kind)];
+                    cancel_crank(config, app, kind, index.id, named).await;
+                }
+            }
+            status::RETIRED => ended.push((index.id, state, index.state_nonce())),
+            _ => {}
+        }
+    }
+    ended.extend(
+        chain
+            .orphans
+            .iter()
+            .map(|orphan| (orphan.id, &orphan.state, orphan.state_nonce)),
+    );
+    for (id, state, state_nonce) in ended {
+        let mut clear = true;
+        for kind in kinds {
+            clear &= cancel_crank(config, app, kind, id, &state.cranks[usize::from(kind)]).await;
+        }
+        if !clear || !ready(app, "close", id) {
+            continue;
+        }
+        let close =
+            config
+                .program
+                .close_state(&reporter, payer, id, &state_nonce, &pages_of(state));
+        match send(&config.er, &config.reporter, &[close]).await {
+            Ok(()) => {
+                landed(app, "close", id);
+                tracing::info!(index = id, "state closed: its index is retired or closed");
+            }
+            Err(error) => {
+                failed(app, "close", id);
+                tracing::warn!(index = id, %error, "CloseState failed; tried again later");
+            }
+        }
+    }
 }
 
 /// Schedules the index's `UpdateLevel` crank, the only crank an index
@@ -1165,7 +1786,15 @@ async fn schedule_crank(
         pages,
     );
     match send(&config.er, &config.reporter, &[schedule]).await {
-        Ok(()) => true,
+        Ok(()) => {
+            tracing::info!(
+                index = id,
+                epoch,
+                every_slots = config.update_every_slots(),
+                "crank scheduled"
+            );
+            true
+        }
         Err(error) => {
             tracing::warn!(index = id, kind, %error, "ScheduleCrank failed; the next pass tries again and the service updates the level itself");
             false
@@ -1175,27 +1804,52 @@ async fn schedule_crank(
 
 /// Cancels the `Roll` crank the state names, if there still is one: a
 /// service before this one scheduled it, and it can only fail.
-async fn cancel_roll_crank(config: &Config, id: u32, state: &IndexState) {
+async fn cancel_roll_crank(config: &Config, app: &App, id: u32, state: &IndexState) {
     let named = state.cranks[usize::from(crank_kind::ROLL)];
-    cancel_crank(config, crank_kind::ROLL, id, &named).await;
+    cancel_crank(config, app, crank_kind::ROLL, id, &named).await;
 }
 
 /// Cancels the index's crank of `kind` made at `nonce`, if it is still
-/// there. Left alone it would hold its rent and keep running or failing: a
-/// wallet cannot cancel it in the rollup, only the program can.
-async fn cancel_crank(config: &Config, kind: u8, id: u32, nonce: &Nonce) {
+/// there; true once it is gone. Left alone it would hold its rent and keep
+/// running or failing: a wallet cannot cancel it in the rollup, only the
+/// program can. A crank seen gone is not looked for again: the state goes
+/// on naming it, and its address is never used twice.
+async fn cancel_crank(config: &Config, app: &App, kind: u8, id: u32, nonce: &Nonce) -> bool {
+    if *nonce == [0; 8] {
+        return true;
+    }
     let program = &config.program;
-    if *nonce == [0; 8]
-        || !matches!(
-            config.er.account(&program.crank(kind, id, nonce)).await,
-            Ok(Some(_))
-        )
+    let address = program.crank(kind, id, nonce);
+    let gone = || {
+        let mut notes = app.notes.lock().expect("notes lock");
+        notes.gone.insert(address);
+        true
+    };
+    if app
+        .notes
+        .lock()
+        .expect("notes lock")
+        .gone
+        .contains(&address)
     {
-        return;
+        return true;
+    }
+    match config.er.account(&address).await {
+        Ok(Some(data)) if !data.is_empty() => {}
+        Ok(_) => return gone(),
+        // Not known to be gone.
+        Err(_) => return false,
     }
     let cancel = program.cancel_crank(&config.reporter.pubkey(), kind, id, nonce);
-    if let Err(error) = send(&config.er, &config.reporter, &[cancel]).await {
-        tracing::warn!(index = id, kind, %error, "CancelCrank failed; the next pass tries again");
+    match send(&config.er, &config.reporter, &[cancel]).await {
+        Ok(()) => {
+            tracing::info!(index = id, kind, "crank cancelled");
+            gone()
+        }
+        Err(error) => {
+            tracing::warn!(index = id, kind, %error, "CancelCrank failed; the next pass tries again");
+            false
+        }
     }
 }
 
@@ -1255,8 +1909,19 @@ pub async fn refresh_reporter(l1: &Rpc, app: &App) -> Result<()> {
 pub async fn run(mut config: Config, app: Arc<App>, budget: &Budget) -> Result<()> {
     // Refuse a polling plan the key cannot carry before the first call.
     budget.plan(&config.polls())?;
-    app.previews_per_hour
-        .store(preview_allowance(&budget.status()), Ordering::Relaxed);
+    let planned = budget.status();
+    app.preview_calls_per_hour.store(
+        admit::preview_calls_per_hour(
+            planned.monthly,
+            planned.planned_per_month,
+            config.preview_calls_per_hour,
+        ),
+        Ordering::Relaxed,
+    );
+    app.preview_calls_per_month.store(
+        admit::preview_calls_per_month(planned.monthly, planned.planned_per_month),
+        Ordering::Relaxed,
+    );
     let registry: Registry = config
         .l1
         .account(&config.program.registry())
@@ -1275,11 +1940,20 @@ pub async fn run(mut config: Config, app: Arc<App>, budget: &Budget) -> Result<(
     } else {
         checked_slot_ms(config.slot_ms)?
     };
+    // Hosts only: a keyed endpoint carries its key in the path or query.
     tracing::info!(
+        program = %b58(&config.program.id),
+        reporter = %b58(&config.reporter.pubkey()),
+        l1 = crate::log::host(&config.l1_url),
+        l1_send = crate::log::host(&config.send_url),
+        rollup = crate::log::host(&config.er_url),
         slot_ms = config.slot_ms,
         update_every_slots = config.update_every_slots(),
         pinned = ?config.pinned,
-        "rollup slot time"
+        max_live = config.max_live,
+        planned_calls_per_month = planned.planned_per_month,
+        preview_calls_per_hour = app.preview_calls_per_hour.load(Ordering::Relaxed),
+        "depthmarkd started"
     );
     *app.slot_ms.write().expect("slot lock") = Some(config.slot_ms);
     *app.pinned.write().expect("pinned lock") = config.pinned.clone();
@@ -1292,7 +1966,11 @@ pub async fn run(mut config: Config, app: Arc<App>, budget: &Budget) -> Result<(
         min_lamports: (config.payer_min_sol * LAMPORTS_PER_SOL) as u64,
         ..PayerStatus::default()
     });
-    tokio::spawn(Arc::new(config.topup()?).run(TOPUP_EVERY));
+    tokio::spawn(
+        Arc::new(config.topup()?)
+            .run(TOPUP_EVERY)
+            .instrument(tracing::info_span!("top-up")),
+    );
     let config = Arc::new(config);
     let server = tokio::spawn(feed_kit::status::serve(
         config.bind,
@@ -1304,9 +1982,13 @@ pub async fn run(mut config: Config, app: Arc<App>, budget: &Budget) -> Result<(
             let mut every = tokio::time::interval(config.depth_every);
             loop {
                 every.tick().await;
-                if let Err(error) = depth_pass(&config, &app).await {
-                    tracing::warn!(%error, "depth pass failed");
+                async {
+                    if let Err(error) = depth_pass(&config, &app).await {
+                        tracing::warn!(%error, "depth pass failed");
+                    }
                 }
+                .instrument(tracing::info_span!("depth pass"))
+                .await;
             }
         })
     };
@@ -1316,15 +1998,19 @@ pub async fn run(mut config: Config, app: Arc<App>, budget: &Budget) -> Result<(
             let mut every = tokio::time::interval(config.price_every);
             loop {
                 every.tick().await;
-                if let Err(error) = price_tick(&config, &app).await {
-                    tracing::warn!(%error, "price tick failed");
+                async {
+                    if let Err(error) = price_tick(&config, &app).await {
+                        tracing::warn!(%error, "price tick failed");
+                    }
+                    if let Err(error) = refresh_payer(&config.er, &app).await {
+                        tracing::warn!(%error, "reading the payer's balance failed");
+                    }
+                    if let Err(error) = refresh_reporter(&config.l1, &app).await {
+                        tracing::warn!(%error, "reading the reporter's balance failed");
+                    }
                 }
-                if let Err(error) = refresh_payer(&config.er, &app).await {
-                    tracing::warn!(%error, "reading the payer's balance failed");
-                }
-                if let Err(error) = refresh_reporter(&config.l1, &app).await {
-                    tracing::warn!(%error, "reading the reporter's balance failed");
-                }
+                .instrument(tracing::info_span!("price tick"))
+                .await;
             }
         })
     };
@@ -1336,9 +2022,13 @@ pub async fn run(mut config: Config, app: Arc<App>, budget: &Budget) -> Result<(
             loop {
                 every.tick().await;
                 app.purge(feed_kit::now_s());
-                if let Err(error) = reconcile(&config, &app).await {
-                    tracing::warn!(%error, "reconcile failed");
+                async {
+                    if let Err(error) = reconcile(&config, &app).await {
+                        tracing::warn!(%error, "reconcile failed");
+                    }
                 }
+                .instrument(tracing::info_span!("reconcile"))
+                .await;
             }
         })
     };
@@ -1540,10 +2230,12 @@ mod tests {
     }
 
     fn config(l1: &str, er: &str) -> Config {
+        // The senders the service itself builds.
+        let (l1_rpc, er_rpc) = ledgers(l1, None, er).unwrap();
         Config {
             program: Program { id: [9; 32] },
-            l1: Rpc::new(l1).unwrap(),
-            er: Rpc::new(er).unwrap(),
+            l1: l1_rpc,
+            er: er_rpc,
             l1_url: l1.into(),
             send_url: l1.into(),
             er_url: er.into(),
@@ -1557,6 +2249,10 @@ mod tests {
             // `devnet-as`, and the one index the tests below keep alive.
             slot_ms: 10.0,
             pinned: vec![1],
+            max_live: 5,
+            visitor_ttl_s: 172_800,
+            sponsor: None,
+            preview_calls_per_hour: None,
         }
     }
 
@@ -1810,36 +2506,32 @@ mod tests {
         assert_eq!(totals.live, 0);
     }
 
-    #[test]
-    fn previews_are_rationed_to_what_the_polling_leaves() {
-        let polls = config("http://127.0.0.1:1", "http://127.0.0.1:2").polls();
-        // The hackathon key, with the service's own polling planned on it.
-        let budget = Budget::new(500, 500_000);
-        budget.plan(&polls).unwrap();
-        let status = budget.status();
-        let per_hour = preview_allowance(&status);
-        // A preview may spend a depth pass's worth of calls: a month of
-        // previews at the allowance fits what the polling leaves.
-        let spare = status.monthly - status.planned_per_month;
-        assert!(
-            u64::from(per_hour) * 30 * 24 * u64::from(DEPTH_PASS_CALLS) <= spare,
-            "{per_hour} previews an hour spend more than the {spare} calls the prices leave"
-        );
-        assert_eq!(per_hour, 1);
-        // A budget the polling fills leaves none.
-        let full = Budget::new(500, status.planned_per_month);
-        full.plan(&polls).unwrap();
-        assert_eq!(preview_allowance(&full.status()), 0);
-    }
-
     #[tokio::test]
     async fn the_service_rations_previews_from_its_budget_when_it_starts() {
         // No registry to read: `run` stops there, after the budget's checks.
         let (url, _) = rpc_server(vec![]).await;
+        let allowance = |app: &App| {
+            (
+                app.preview_calls_per_hour.load(Ordering::Relaxed),
+                app.preview_calls_per_month.load(Ordering::Relaxed),
+            )
+        };
         let app = App::new(crate::source::Source::Dir("/nonexistent".into()), None);
+        // Before `run`, and in the demo: no limit.
+        assert_eq!(allowance(&app), (u64::MAX, u64::MAX));
+        // One pinned index and five places on the 500,000 key: 216,000
+        // calls for prices and 108,000 for depth leave 176,000 a month,
+        // 244 an hour; the floor is 300.
         let budget = Budget::new(500, 500_000);
         assert!(run(config(&url, &url), app.clone(), &budget).await.is_err());
-        assert_eq!(app.previews_per_hour.load(Ordering::Relaxed), 1);
+        assert_eq!(allowance(&app), (300, 176_000));
+        // `PREVIEW_CALLS_PER_HOUR` replaces the hour's; the month's stays.
+        let configured = Config {
+            preview_calls_per_hour: Some(1_000),
+            ..config(&url, &url)
+        };
+        assert!(run(configured, app.clone(), &budget).await.is_err());
+        assert_eq!(allowance(&app), (1_000, 176_000));
     }
 
     #[tokio::test]
@@ -1847,7 +2539,7 @@ mod tests {
         use crate::chain::tests::{fixture, unhex};
         let bytes = unhex(fixture()["samples"]["registry"]["hex"].as_str().unwrap());
         let mut registry = read::<Registry>(&bytes).unwrap();
-        let chain = Arc::new(Mutex::new(Chain::default()));
+        let chain = Arc::new(Mutex::new(Ledger::default()));
         let l1 = chain_server([9; 32], chain.clone()).await;
         let (er, seen) =
             rpc_server(vec![("getIdentity", json!({"identity": b58(&[8; 32])}))]).await;
@@ -1877,7 +2569,9 @@ mod tests {
     /// sent to it (the program's opcode and the wire bytes), and the
     /// opcodes whose transactions it lets fail.
     #[derive(Default)]
-    struct Chain {
+    struct Ledger {
+        /// `getMultipleAccounts` calls answered.
+        reads: usize,
         accounts: HashMap<Pubkey, Vec<u8>>,
         sent: Vec<(u8, Vec<u8>)>,
         fail: Vec<u8>,
@@ -1885,9 +2579,9 @@ mod tests {
     }
 
     /// A JSON-RPC server for both layers: account reads from the shared
-    /// `Chain`, and every transaction lands at once unless its opcode for
-    /// `program` is one `Chain::fail` names.
-    async fn chain_server(program: Pubkey, chain: Arc<Mutex<Chain>>) -> String {
+    /// `Ledger`, and every transaction lands at once unless its opcode for
+    /// `program` is one `Ledger::fail` names.
+    async fn chain_server(program: Pubkey, chain: Arc<Mutex<Ledger>>) -> String {
         use base64::Engine;
         let b64 = base64::engine::general_purpose::STANDARD;
         let app = axum::Router::new().route(
@@ -1899,6 +2593,7 @@ mod tests {
                     let params = &body["params"];
                     let result = match body["method"].as_str().unwrap_or_default() {
                         "getMultipleAccounts" => {
+                            chain.reads += 1;
                             let value: Vec<Value> = params[0]
                                 .as_array()
                                 .unwrap()
@@ -1978,7 +2673,7 @@ mod tests {
     #[tokio::test]
     async fn a_crank_whose_replacement_did_not_land_is_made_on_a_later_pass() {
         let config_program = config("http://127.0.0.1:1", "http://127.0.0.1:1").program;
-        let chain = Arc::new(Mutex::new(Chain::default()));
+        let chain = Arc::new(Mutex::new(Ledger::default()));
         let url = chain_server(config_program.id, chain.clone()).await;
         let config = config(&url, &url);
         let program = config.program;
@@ -2104,22 +2799,26 @@ mod tests {
     fn the_default_polling_fits_the_hackathon_key() {
         let mut config = config("http://127.0.0.1:1", "http://127.0.0.1:2");
         let month = |config: &Config| -> u64 { config.polls().iter().map(Poll::per_month).sum() };
-        // One pinned index: a price call a minute (its 25 constituents at
-        // most fit one request) and 300 calls a depth pass, every 2 hours.
-        assert_eq!(month(&config), 43_200 + 108_000);
-        // Three, measured every 4 hours: 75 mints are 3 calls a tick, and
-        // a pass is 900 calls.
+        // One pinned index and five places: up to 125 mints are 5 price
+        // calls a minute, and 300 calls a depth pass, every 2 hours.
+        assert_eq!(month(&config), 216_000 + 108_000);
+        // Three pinned, measured every 4 hours: a pass is 900 calls.
+        // Visitors' indices are priced, and never measured again.
         config.pinned = vec![2, 3, 4];
         config.depth_every = Duration::from_secs(14_400);
         let calls: Vec<u32> = config.polls().iter().map(|poll| poll.calls).collect();
-        assert_eq!(calls, [3, 900]);
-        assert_eq!(month(&config), 129_600 + 162_000);
+        assert_eq!(calls, [5, 900]);
+        assert_eq!(month(&config), 216_000 + 162_000);
         assert!(Budget::new(500, 500_000).plan(&config.polls()).is_ok());
         // The demo plan's 10,000 calls a month cannot carry it, and the
         // service says so at startup instead of running dry mid-month.
         assert!(Budget::new(30, 10_000).plan(&config.polls()).is_err());
-        // Nothing pinned is nothing polled: the service starts on any key.
-        config.pinned = vec![];
+        // More pinned than places: every pinned index is still priced.
+        config.max_live = 2;
+        assert_eq!((config.places(), config.polls()[0].calls), (3, 3));
+        // Nothing pinned and no place is nothing polled: the service
+        // starts on any key.
+        (config.pinned, config.max_live) = (vec![], 0);
         assert_eq!(month(&config), 0);
         assert!(Budget::new(30, 10_000).plan(&config.polls()).is_ok());
         // A request carries 30 mints.
@@ -2131,7 +2830,7 @@ mod tests {
     async fn retained_payer_rebuilds_its_pages_then_reseeds_from_last_fresh_level() {
         use crate::chain::tests::{fixture, unhex};
         use depthmark::opcode::{INIT_PAGE, RESEED, SCHEDULE_CRANK};
-        let chain = Arc::new(Mutex::new(Chain::default()));
+        let chain = Arc::new(Mutex::new(Ledger::default()));
         let url = chain_server([9; 32], chain.clone()).await;
         let config = config(&url, &url);
         let p = config.program;
@@ -2216,7 +2915,7 @@ mod tests {
         use axum::{body::Body, http::Request};
         use tower::ServiceExt;
 
-        let chain = Arc::new(Mutex::new(Chain::default()));
+        let chain = Arc::new(Mutex::new(Ledger::default()));
         let url = chain_server([9; 32], chain.clone()).await;
         let config = config(&url, &url);
         let p = config.program;
@@ -2236,7 +2935,7 @@ mod tests {
             Source::Dir(concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures").into()),
             None,
         );
-        app.previews_per_hour.store(1, Ordering::Relaxed);
+        app.preview_calls_per_hour.store(300, Ordering::Relaxed);
         reconcile(&config, &app).await.unwrap();
         assert!(chain.lock().unwrap().sent.is_empty());
         let body = json!({"rule":f["inputs"]["index"]["rule"]});
@@ -2261,20 +2960,26 @@ mod tests {
         assert!(chain.lock().unwrap().sent.is_empty());
         chain.lock().unwrap().accounts.insert(p.spec(1), raw(&spec));
         reconcile(&config, &app).await.unwrap();
-        let chain = chain.lock().unwrap();
-        assert_eq!(chain.sent.len(), 1);
-        let (_, instructions) = decode(&chain.sent[0].1);
-        let view = app.indices.read().unwrap();
-        let snapshot = view[&1].snapshot.as_ref().unwrap();
-        let expected = p.set_weights(
-            &config.reporter.pubkey(),
-            1,
-            1,
-            false,
-            &snapshot.selection.weights(),
-        );
-        assert_eq!(instructions[0].2, expected.data);
-        assert_eq!(view[&1].history.len(), 30);
+        {
+            let chain = chain.lock().unwrap();
+            assert_eq!(chain.sent.len(), 1);
+            let (_, instructions) = decode(&chain.sent[0].1);
+            let view = app.indices.read().unwrap();
+            let snapshot = view[&1].snapshot.as_ref().unwrap();
+            let expected = p.set_weights(
+                &config.reporter.pubkey(),
+                1,
+                1,
+                false,
+                &snapshot.selection.weights(),
+            );
+            assert_eq!(instructions[0].2, expected.data);
+            assert_eq!(view[&1].history.len(), 30);
+        }
+        // Solana goes on showing the draft for a moment: the weights that
+        // landed are not sent again.
+        reconcile(&config, &app).await.unwrap();
+        assert_eq!(chain.lock().unwrap().sent.len(), 1);
     }
 
     /// A spec as Solana holds it, with the parameters of the sample rule.
@@ -2418,7 +3123,7 @@ mod tests {
 
     impl World {
         /// Puts every account where the program derives it.
-        fn install(&self, program: &Program, chain: &mut Chain) {
+        fn install(&self, program: &Program, chain: &mut Ledger) {
             let accounts = &mut chain.accounts;
             accounts.insert(program.registry(), raw(&self.registry));
             accounts.insert(program.spec(1), raw(&self.spec));
@@ -2432,7 +3137,7 @@ mod tests {
         }
     }
 
-    fn opcodes(chain: &Mutex<Chain>) -> Vec<u8> {
+    fn opcodes(chain: &Mutex<Ledger>) -> Vec<u8> {
         chain
             .lock()
             .unwrap()
@@ -2530,7 +3235,7 @@ mod tests {
     #[tokio::test]
     async fn no_roll_crank_is_scheduled_and_roll_is_sent_only_when_due() {
         use depthmark::opcode::{CANCEL_CRANK, ROLL, SCHEDULE_CRANK};
-        let chain = Arc::new(Mutex::new(Chain::default()));
+        let chain = Arc::new(Mutex::new(Ledger::default()));
         let url = chain_server([9; 32], chain.clone()).await;
         let config = config(&url, &url);
         let program = config.program;
@@ -2620,6 +3325,7 @@ mod tests {
             spec,
             state,
             level: None,
+            pinned: false,
             served,
         }
     }
@@ -2681,7 +3387,7 @@ mod tests {
             board(1, &[(0, priced(2, now)), (1, priced(40, now))]),
         ];
         assert_eq!(
-            priced_mints(&boards, &indices),
+            priced_mints(&boards, &held_mints(&indices)),
             [[1; 32], [2; 32], [3; 32], [9; 32]]
         );
         // Nothing served is nothing asked.
@@ -2692,25 +3398,46 @@ mod tests {
                 ..index
             })
             .collect();
-        assert!(priced_mints(&boards, &nobody).is_empty());
+        assert!(priced_mints(&boards, &held_mints(&nobody)).is_empty());
     }
 
     #[test]
-    fn the_served_set_is_the_pinned_ids_that_exist_and_are_not_retired() {
+    fn the_served_set_is_the_pinned_ids_then_young_visitors_oldest_first() {
         let now = 1_800_000_000;
+        let ttl = 172_800;
+        let pinned = [1, 2, 3, 4, 5];
+        // `(id, status, seconds since it was created)`.
         let indices: Vec<OnChain> = [
-            (2, status::DRAFT),
-            (3, status::ACTIVE),
-            (4, status::SUSPENDED),
-            (5, status::RETIRED),
-            (6, status::ACTIVE),
+            (2, status::DRAFT, 10),
+            (3, status::ACTIVE, 900_000),
+            (4, status::SUSPENDED, 10),
+            (5, status::RETIRED, 10),
+            (6, status::ACTIVE, 3_000),
+            (7, status::ACTIVE, ttl),
+            (8, status::ACTIVE, ttl - 1),
+            (9, status::DRAFT, 5),
+            (10, status::SUSPENDED, 5),
+            (11, status::ACTIVE, 2_000),
+            (12, status::ACTIVE, 1_000),
         ]
         .into_iter()
-        .map(|(id, status)| on_chain(spec_of(id, status, 1, &[], now), None, false))
+        .map(|(id, status, age)| OnChain {
+            pinned: pinned.contains(&id),
+            ..on_chain(spec_of(id, status, 1, &[], now - age), None, false)
+        })
         .collect();
-        // 1 was closed (no spec), 5 is retired, 6 is nobody's.
-        assert_eq!(served(&[1, 2, 3, 4, 5], &indices), [2, 3, 4]);
-        assert_eq!(served(&[], &indices), Vec::<u32>::new());
+        let serve = |pinned: &[u32], max_live| served(pinned, max_live, ttl, &indices, now);
+        // Pinned: 1 was closed (no spec) and 5 is retired; a draft, an old
+        // index and a suspended one are served all the same.
+        assert_eq!(serve(&pinned, 0), [2, 3, 4]);
+        assert_eq!(serve(&pinned, 3), [2, 3, 4]);
+        // Visitors take what is left, the oldest first: 8, then 6. Never
+        // a draft, a suspended index or one that has had its two days (7).
+        assert_eq!(serve(&pinned, 4), [2, 3, 4, 8]);
+        assert_eq!(serve(&pinned, 5), [2, 3, 4, 6, 8]);
+        // The newest is the one that waits, and nothing older gives way.
+        assert_eq!(serve(&pinned, 6), [2, 3, 4, 6, 8, 11]);
+        assert_eq!(serve(&pinned, 99), [2, 3, 4, 6, 8, 11, 12]);
     }
 
     /// `CreateIndex` is permissionless. An index nobody pinned must cost
@@ -2723,10 +3450,12 @@ mod tests {
         use depthmark::opcode::{INIT_PAGE, POST_PRICES, SET_WEIGHTS};
         use tower::ServiceExt;
 
-        let chain = Arc::new(Mutex::new(Chain::default()));
+        let chain = Arc::new(Mutex::new(Ledger::default()));
         let url = chain_server([9; 32], chain.clone()).await;
+        // No place beside the pinned ones: nothing else is served.
         let serving = |pinned: &[u32]| Config {
             pinned: pinned.to_vec(),
+            max_live: pinned.len(),
             ..config(&url, &url)
         };
         let p = serving(&[]).program;
@@ -2775,7 +3504,7 @@ mod tests {
         // A fresh preview of the draft's rule: all a pinned draft needs.
         let previewed = || async {
             let app = App::new(fixtures(), None);
-            app.previews_per_hour.store(1, Ordering::Relaxed);
+            app.preview_calls_per_hour.store(300, Ordering::Relaxed);
             let body = json!({ "rule": rule });
             let preview = crate::http::routes(app.clone())
                 .oneshot(
@@ -2811,7 +3540,7 @@ mod tests {
         }
 
         // The same chain, pinned: each of those loops had work to do.
-        let sent = |chain: &Mutex<Chain>| std::mem::take(&mut chain.lock().unwrap().sent);
+        let sent = |chain: &Mutex<Ledger>| std::mem::take(&mut chain.lock().unwrap().sent);
         reconcile(&serving(&[1]), &app).await.unwrap();
         let first = sent(&chain);
         assert_eq!(
@@ -2847,7 +3576,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_view_of_an_index_carries_what_the_chain_holds() {
-        let chain = Arc::new(Mutex::new(Chain::default()));
+        let chain = Arc::new(Mutex::new(Ledger::default()));
         let url = chain_server([9; 32], chain.clone()).await;
         let config = config(&url, &url);
         let p = config.program;
@@ -2868,8 +3597,10 @@ mod tests {
                 .insert(p.spec(id), raw(&draft));
         }
         let found = refresh_chain(&config, &app, &world.payer).await.unwrap();
+        assert!(found.orphans.is_empty());
         assert_eq!(
             found
+                .indices
                 .iter()
                 .map(|index| (index.id, index.served))
                 .collect::<Vec<_>>(),
@@ -2984,5 +3715,792 @@ mod tests {
             .await
             .is_err());
         assert_eq!(lamports(), Some(48_000_000));
+    }
+
+    /// The sample rule, canonical, with a snapshot of it over the fixtures.
+    async fn measured() -> (String, Snapshot, Vec<Point>) {
+        let fixtures =
+            crate::source::Source::Dir(concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures").into());
+        let text = crate::chain::tests::fixture()["inputs"]["index"]["rule"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let rule = Rule::parse(&text).unwrap();
+        let snapshot = snapshot::build(&fixtures, &rule, &[], 1_796_817_600)
+            .await
+            .unwrap();
+        let history = history_of(&fixtures, &snapshot).await.unwrap();
+        assert!(snapshot.selection.active);
+        (rule.canonical(), snapshot, history)
+    }
+
+    /// A visitor's wallet.
+    const VISITOR: Pubkey = [0xC7; 32];
+
+    /// A visitor's spec of the sample rule.
+    fn visitor(id: u32, status: u8, epoch: u32, mints: &[Pubkey], created_at: i64) -> IndexSpec {
+        let rule = crate::chain::tests::fixture()["inputs"]["index"]["rule"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let mut spec = with_rule(spec_of(id, status, epoch, mints, created_at), &rule);
+        spec.creator = VISITOR;
+        spec
+    }
+
+    /// [`world`], with index 1 pinned and at rest: its crank is the one
+    /// its state names, so a pass has nothing to send for it.
+    fn resting(now: i64) -> World {
+        let mut world = world(now);
+        world.held.cranks[usize::from(crank_kind::UPDATE_LEVEL)] = crank_nonce(1);
+        world
+    }
+
+    fn taken(chain: &Mutex<Ledger>) -> Vec<(u8, Vec<u8>)> {
+        std::mem::take(&mut chain.lock().unwrap().sent)
+    }
+
+    fn ops(sent: &[(u8, Vec<u8>)]) -> Vec<u8> {
+        sent.iter().map(|(op, _)| *op).collect()
+    }
+
+    fn waiting(app: &App, id: u32) -> Option<&'static str> {
+        app.indices.read().unwrap()[&id].waiting
+    }
+
+    fn served_ids(app: &App) -> Vec<u32> {
+        let views = app.indices.read().unwrap();
+        views.values().filter(|v| v.served).map(|v| v.id).collect()
+    }
+
+    fn mints_of(snapshot: &Snapshot) -> Vec<Pubkey> {
+        let weights = snapshot.selection.weights();
+        weights.iter().map(|(mint, _, _)| *mint).collect()
+    }
+
+    #[tokio::test]
+    async fn a_visitors_draft_gets_its_weights_from_its_admission_and_nowhere_else() {
+        use depthmark::opcode::{SET_TOKEN, SET_WEIGHTS};
+        let chain = Arc::new(Mutex::new(Ledger::default()));
+        let url = chain_server([9; 32], chain.clone()).await;
+        let config = config(&url, &url);
+        let p = config.program;
+        // A source every rule could be measured from, were anyone to.
+        let app = App::new(
+            crate::source::Source::Dir(concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures").into()),
+            None,
+        );
+        let now = feed_kit::now_s() as i64;
+        let (key, snapshot, history) = measured().await;
+        let mut world = resting(now);
+        world.registry.index_count = 2;
+        {
+            let mut chain = chain.lock().unwrap();
+            world.install(&p, &mut chain);
+            let draft = visitor(2, status::DRAFT, 0, &[], now);
+            chain.accounts.insert(p.spec(2), raw(&draft));
+        }
+
+        // Nobody admitted it: no weights, from any loop.
+        reconcile(&config, &app).await.unwrap();
+        depth_pass(&config, &app).await.unwrap();
+        assert_eq!(opcodes(&chain), Vec::<u8>::new());
+        assert_eq!(waiting(&app, 2), Some("admission"));
+        // A preview of its rule is not an admission...
+        app.prepared
+            .insert(key.clone(), (snapshot.clone(), history.clone()));
+        // ...nor is another wallet's admission of the same rule.
+        let pin = |creator: &Pubkey| {
+            let (snapshot, history) = (snapshot.clone(), history.clone());
+            app.admissions
+                .pin(key.clone(), b58(creator), snapshot, history, now as u64)
+        };
+        pin(&[0xAA; 32]);
+        reconcile(&config, &app).await.unwrap();
+        depth_pass(&config, &app).await.unwrap();
+        assert_eq!(opcodes(&chain), Vec::<u8>::new());
+        assert_eq!(waiting(&app, 2), Some("admission"));
+        assert_eq!(served_ids(&app), [1]);
+
+        // Its own: the first weights are the admitted snapshot's.
+        pin(&VISITOR);
+        reconcile(&config, &app).await.unwrap();
+        let sent = taken(&chain);
+        assert_eq!(ops(&sent), [SET_WEIGHTS]);
+        let (keys, instructions) = decode(&sent[0].1);
+        let expected = p.set_weights(
+            &config.reporter.pubkey(),
+            2,
+            1,
+            false,
+            &snapshot.selection.weights(),
+        );
+        assert_eq!(instructions[0].2, expected.data);
+        assert!(keys.contains(&p.spec(2)));
+        {
+            let views = app.indices.read().unwrap();
+            assert_eq!(views[&2].waiting, None);
+            assert_eq!(views[&2].history.len(), 30);
+            let shown = views[&2].snapshot.as_ref().unwrap();
+            assert_eq!(shown.selection.weights(), snapshot.selection.weights());
+        }
+        // It has its place before Solana says so; the other wallet's
+        // admission still holds one.
+        let room = app.capacity.read().unwrap().clone().unwrap();
+        assert_eq!((room.served, room.max_live), (2, 5));
+        assert_eq!(app.admissions.reserved(now as u64, |_| false).len(), 1);
+
+        // Solana still shows a draft: it is not sent its weights twice.
+        reconcile(&config, &app).await.unwrap();
+        assert_eq!(opcodes(&chain), Vec::<u8>::new());
+        assert_eq!(app.capacity.read().unwrap().as_ref().unwrap().served, 2);
+
+        // Active on Solana: served like any index, starting with a slot
+        // for each of its tokens that has none (the sample sector shares
+        // four with index 1). The admission is spent.
+        let mut active = visitor(2, status::ACTIVE, 1, &mints_of(&snapshot), now);
+        chain
+            .lock()
+            .unwrap()
+            .accounts
+            .insert(p.spec(2), raw(&active));
+        reconcile(&config, &app).await.unwrap();
+        assert_eq!(served_ids(&app), [1, 2]);
+        assert!(app.admissions.in_flight().is_empty());
+        assert_eq!(ops(&taken(&chain)), [SET_TOKEN; 3]);
+        // No depth pass measures it again, a week on either: it keeps the
+        // weights, and the snapshot, it was activated with.
+        active.rebalanced_at = now - 8 * 86_400;
+        chain
+            .lock()
+            .unwrap()
+            .accounts
+            .insert(p.spec(2), raw(&active));
+        depth_pass(&config, &app).await.unwrap();
+        assert_eq!(opcodes(&chain), Vec::<u8>::new());
+        let views = app.indices.read().unwrap();
+        assert_eq!(views[&2].snapshot.as_ref().unwrap().as_of, snapshot.as_of);
+    }
+
+    #[tokio::test]
+    async fn the_board_grows_for_a_pinned_index_and_not_for_a_visitors() {
+        use depthmark::opcode::INIT_PAGE;
+        let chain = Arc::new(Mutex::new(Ledger::default()));
+        let url = chain_server([9; 32], chain.clone()).await;
+        let config = config(&url, &url);
+        let p = config.program;
+        let app = App::new(crate::source::Source::Dir("/nowhere".into()), None);
+        let now = feed_kit::now_s() as i64;
+        // The one page is full, every slot counted on by some state, and
+        // index 2 is active on five tokens that have no slot.
+        let mut world = resting(now);
+        world.registry.index_count = 2;
+        let counted = TokenSlot {
+            refs: 1,
+            ..priced(200, now)
+        };
+        world
+            .tokens
+            .extend((5..TOKENS_PER_PAGE).map(|slot| (slot, counted)));
+        let mints: Vec<Pubkey> = (50..55u8).map(|mint| [mint; 32]).collect();
+        {
+            let mut chain = chain.lock().unwrap();
+            world.install(&p, &mut chain);
+            let second = visitor(2, status::ACTIVE, 1, &mints, now);
+            chain.accounts.insert(p.spec(2), raw(&second));
+        }
+        // A visitor's: it waits for slots; nothing is made for it.
+        reconcile(&config, &app).await.unwrap();
+        assert_eq!(served_ids(&app), [1, 2]);
+        assert_eq!(opcodes(&chain), Vec::<u8>::new());
+        // Pinned: another token page, the first the payer has none for.
+        let pinned = Config {
+            pinned: vec![1, 2],
+            ..config
+        };
+        reconcile(&pinned, &app).await.unwrap();
+        let sent = taken(&chain);
+        assert_eq!(ops(&sent), [INIT_PAGE]);
+        let data = &decode(&sent[0].1).1[0].2;
+        assert_eq!((data[1], data[2]), (page_kind::TOKEN_BOARD, 1));
+    }
+
+    #[tokio::test]
+    async fn a_full_served_set_leaves_a_draft_waiting_and_ends_nothing_early() {
+        use depthmark::opcode::SET_WEIGHTS;
+        let chain = Arc::new(Mutex::new(Ledger::default()));
+        let url = chain_server([9; 32], chain.clone()).await;
+        // Two places: the pinned index and one visitor's.
+        let config = Config {
+            max_live: 2,
+            ..config(&url, &url)
+        };
+        let p = config.program;
+        let app = App::new(crate::source::Source::Dir("/nowhere".into()), None);
+        let now = feed_kit::now_s() as i64;
+        let (key, snapshot, history) = measured().await;
+        let mut world = resting(now);
+        world.registry.index_count = 3;
+        // Index 2: a visitor's, an hour old, on the tokens index 1 holds.
+        let held: Vec<Pubkey> = (1..=5u8).map(|mint| [mint; 32]).collect();
+        let older = |created_at| visitor(2, status::ACTIVE, 3, &held, created_at);
+        {
+            let mut chain = chain.lock().unwrap();
+            world.install(&p, &mut chain);
+            chain.accounts.insert(p.spec(2), raw(&older(now - 3_600)));
+            let draft = visitor(3, status::DRAFT, 0, &[], now);
+            chain.accounts.insert(p.spec(3), raw(&draft));
+        }
+        app.admissions
+            .pin(key, b58(&VISITOR), snapshot.clone(), history, now as u64);
+
+        // Admitted, and still it waits: nothing gives way to it.
+        for _ in 0..2 {
+            reconcile(&config, &app).await.unwrap();
+            let sent = taken(&chain);
+            assert!(!ops(&sent).contains(&SET_WEIGHTS), "{:?}", ops(&sent));
+            assert_eq!(waiting(&app, 3), Some("capacity"));
+            assert_eq!(served_ids(&app), [1, 2]);
+        }
+        let (_, status) = status_of(&app).await;
+        assert_eq!(status["waiting"], json!([{"id": 3, "reason": "capacity"}]));
+        assert_eq!(
+            json!([status["served"], status["maxLive"]]),
+            json!([[1, 2], 2])
+        );
+
+        // The older index reaches its two days: it is suspended, and the
+        // draft has its place in the same pass.
+        chain
+            .lock()
+            .unwrap()
+            .accounts
+            .insert(p.spec(2), raw(&older(now - config.visitor_ttl_s)));
+        reconcile(&config, &app).await.unwrap();
+        let sent = taken(&chain);
+        let weights: Vec<&(u8, Vec<u8>)> =
+            sent.iter().filter(|(op, _)| *op == SET_WEIGHTS).collect();
+        assert_eq!(weights.len(), 2, "{:?}", ops(&sent));
+        let reporter = config.reporter.pubkey();
+        let ended = p.set_weights(&reporter, 2, 4, true, &[]);
+        let first = p.set_weights(&reporter, 3, 1, false, &snapshot.selection.weights());
+        assert_eq!(decode(&weights[0].1).1[0].2, ended.data);
+        assert_eq!(decode(&weights[1].1).1[0].2, first.data);
+        assert_eq!(waiting(&app, 3), None);
+    }
+
+    async fn status_of(app: &Arc<App>) -> (axum::http::StatusCode, Value) {
+        use axum::{body::Body, http::Request};
+        use tower::ServiceExt;
+        let response = crate::http::router(app.clone(), 120)
+            .oneshot(Request::get("/status").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    #[tokio::test]
+    async fn a_draft_whose_tokens_do_not_fit_the_board_is_not_activated() {
+        use depthmark::opcode::{INIT_PAGE, SET_TOKEN, SET_WEIGHTS};
+        let chain = Arc::new(Mutex::new(Ledger::default()));
+        let url = chain_server([9; 32], chain.clone()).await;
+        let config = config(&url, &url);
+        let p = config.program;
+        let app = App::new(crate::source::Source::Dir("/nowhere".into()), None);
+        let now = feed_kit::now_s() as i64;
+        let (key, snapshot, history) = measured().await;
+        // Of its seven tokens, four are index 1's and have a slot.
+        let mints = mints_of(&snapshot);
+        let new: Vec<Pubkey> = mints
+            .iter()
+            .copied()
+            .filter(|mint| !(1..=5u8).any(|held| *mint == [held; 32]))
+            .collect();
+        assert_eq!((mints.len(), new.len()), (7, 3));
+        let mut world = resting(now);
+        world.registry.index_count = 2;
+        // The one board page is full of tokens some state still counts
+        // on (a suspended index's, say), but for its last slot.
+        let counted = TokenSlot {
+            refs: 1,
+            ..priced(200, now)
+        };
+        world
+            .tokens
+            .extend((5..TOKENS_PER_PAGE - 1).map(|slot| (slot, counted)));
+        {
+            let mut chain = chain.lock().unwrap();
+            world.install(&p, &mut chain);
+            let draft = visitor(2, status::DRAFT, 0, &[], now);
+            chain.accounts.insert(p.spec(2), raw(&draft));
+        }
+        app.admissions
+            .pin(key, b58(&VISITOR), snapshot.clone(), history, now as u64);
+
+        // Three new tokens, one free slot: no weights.
+        reconcile(&config, &app).await.unwrap();
+        assert_eq!(opcodes(&chain), Vec::<u8>::new());
+        assert_eq!(waiting(&app, 2), Some("capacity"));
+        assert_eq!(status_of(&app).await.1["freeBoardSlots"], 1);
+
+        // Two slots lose their last holder (its state was closed): the
+        // tokens in them are nobody's, and the three fit.
+        let dropped = TokenSlot {
+            refs: 0,
+            ..priced(201, now)
+        };
+        for slot in 10..12 {
+            world.tokens[slot].1 = dropped;
+        }
+        world.install(&p, &mut chain.lock().unwrap());
+        reconcile(&config, &app).await.unwrap();
+        assert_eq!(ops(&taken(&chain)), [SET_WEIGHTS]);
+        assert_eq!(waiting(&app, 2), None);
+        // Those slots are spoken for: nothing is left for another index.
+        let room = app.capacity.read().unwrap().clone().unwrap();
+        assert_eq!((room.served, room.free_slots), (2, 0));
+
+        // Active: the nobody's slots are retired in one transaction, then
+        // named again with the empty ones. The board does not grow for a
+        // visitor's index.
+        let active = visitor(2, status::ACTIVE, 1, &mints, now);
+        chain
+            .lock()
+            .unwrap()
+            .accounts
+            .insert(p.spec(2), raw(&active));
+        reconcile(&config, &app).await.unwrap();
+        let sent = taken(&chain);
+        assert!(!ops(&sent).contains(&INIT_PAGE));
+        assert_eq!(ops(&sent), [SET_TOKEN; 4]);
+        let retired: Vec<(u8, Pubkey)> = decode(&sent[0].1)
+            .1
+            .iter()
+            .map(|(_, _, data)| (data[1], data[2..34].try_into().unwrap()))
+            .collect();
+        assert_eq!(retired, [(10, [0; 32]), (11, [0; 32])]);
+        let named: Vec<(u8, Pubkey)> = sent[1..]
+            .iter()
+            .map(|(_, wire)| {
+                let data = &decode(wire).1[0].2;
+                (data[1], data[2..34].try_into().unwrap())
+            })
+            .collect();
+        let slots: Vec<u8> = named.iter().map(|(slot, _)| *slot).collect();
+        assert_eq!(slots, [10, 11, 149]);
+        assert_eq!(named.iter().map(|(_, mint)| *mint).collect::<Vec<_>>(), new);
+    }
+
+    #[tokio::test]
+    async fn a_visitors_index_is_suspended_once_when_its_time_is_up() {
+        use depthmark::opcode::{CANCEL_CRANK, SET_WEIGHTS};
+        let chain = Arc::new(Mutex::new(Ledger::default()));
+        let url = chain_server([9; 32], chain.clone()).await;
+        let config = config(&url, &url);
+        let p = config.program;
+        let app = App::new(crate::source::Source::Dir("/nowhere".into()), None);
+        let now = feed_kit::now_s() as i64;
+        // Index 1 is a visitor's this time: nothing is pinned.
+        let config = Config {
+            pinned: vec![],
+            ..config
+        };
+        let ttl = config.visitor_ttl_s;
+        let mut world = resting(now);
+        world.spec.creator = VISITOR;
+        let crank = world.held.cranks[0];
+        let install = |world: &World| {
+            let mut chain = chain.lock().unwrap();
+            world.install(&p, &mut chain);
+            chain
+                .accounts
+                .insert(p.crank(crank_kind::UPDATE_LEVEL, 1, &crank), vec![0; 322]);
+        };
+
+        // A second short of two days: served, and left as it is.
+        world.spec.created_at = now - ttl + 30;
+        install(&world);
+        reconcile(&config, &app).await.unwrap();
+        assert_eq!(opcodes(&chain), Vec::<u8>::new());
+        assert_eq!(served_ids(&app), [1]);
+
+        // Two days: Solana refuses the suspension at first (simulated, so
+        // nothing is paid), and it is not offered again every pass.
+        world.spec.created_at = now - ttl;
+        install(&world);
+        chain.lock().unwrap().fail = vec![SET_WEIGHTS];
+        reconcile(&config, &app).await.unwrap();
+        assert_eq!(ops(&taken(&chain)), [SET_WEIGHTS]);
+        reconcile(&config, &app).await.unwrap();
+        assert_eq!(opcodes(&chain), Vec::<u8>::new());
+        assert_eq!(served_ids(&app), Vec::<u32>::new());
+        assert_eq!(app.indices.read().unwrap()[&1].status, "active");
+
+        // Its wait over, it lands: weights of the next epoch, flagged an
+        // emergency, with no constituents. That suspends it (`spec.rs`).
+        chain.lock().unwrap().fail.clear();
+        app.notes.lock().unwrap().backoff = Default::default();
+        reconcile(&config, &app).await.unwrap();
+        let sent = taken(&chain);
+        assert_eq!(ops(&sent), [SET_WEIGHTS]);
+        let (keys, instructions) = decode(&sent[0].1);
+        let end = p.set_weights(
+            &config.reporter.pubkey(),
+            1,
+            world.spec.epoch + 1,
+            true,
+            &[],
+        );
+        assert_eq!(instructions[0].2, end.data);
+        assert_eq!(*instructions[0].2.last().unwrap(), 0, "n = 0");
+        assert!(keys.contains(&p.spec(1)));
+        // Solana still shows it active for a moment, where the program
+        // would take the same instruction again: it is not sent twice.
+        for _ in 0..3 {
+            reconcile(&config, &app).await.unwrap();
+        }
+        assert_eq!(opcodes(&chain), Vec::<u8>::new());
+
+        // Suspended: its crank is cancelled, once, and nothing gives it
+        // weights again, whatever is on record for its rule.
+        world.spec.status = status::SUSPENDED;
+        install(&world);
+        let (key, snapshot, history) = measured().await;
+        app.prepared
+            .insert(key.clone(), (snapshot.clone(), history.clone()));
+        app.admissions
+            .pin(key, b58(&VISITOR), snapshot, history, now as u64);
+        reconcile(&config, &app).await.unwrap();
+        assert_eq!(ops(&taken(&chain)), [CANCEL_CRANK]);
+        for _ in 0..2 {
+            reconcile(&config, &app).await.unwrap();
+            depth_pass(&config, &app).await.unwrap();
+        }
+        assert_eq!(opcodes(&chain), Vec::<u8>::new());
+        assert_eq!(waiting(&app, 1), None);
+    }
+
+    #[tokio::test]
+    async fn the_state_of_a_retired_and_of_a_closed_index_is_swept_away() {
+        use depthmark::opcode::{CANCEL_CRANK, CLOSE_STATE};
+        let chain = Arc::new(Mutex::new(Ledger::default()));
+        let url = chain_server([9; 32], chain.clone()).await;
+        let config = config(&url, &url);
+        let p = config.program;
+        let app = App::new(crate::source::Source::Dir("/nowhere".into()), None);
+        let now = feed_kit::now_s() as i64;
+        // Index 1, pinned, was retired by its creator with both cranks
+        // still scheduled. Index 2's spec was retired and closed: all that
+        // is left of it is a state, on board page 1, and its level crank.
+        let mut world = world(now);
+        world.registry.index_count = 2;
+        world.spec.status = status::RETIRED;
+        world.held.cranks = [[0xC0; 8], [0xC1; 8]];
+        let orphan_nonce = [0x0F; 8];
+        let mut orphan = state(&[(6, 1, 0), (7, 1, 1)]);
+        orphan.id = 2;
+        orphan.cranks[0] = [0xC2; 8];
+        world.levels.slots[2] = LevelSlot {
+            index_id: 2,
+            state_nonce: orphan_nonce,
+            ..LevelSlot::default()
+        };
+        world.payer.boards[1] = [0xB1; 8];
+        let cranks = [
+            p.crank(crank_kind::UPDATE_LEVEL, 1, &[0xC0; 8]),
+            p.crank(crank_kind::ROLL, 1, &[0xC1; 8]),
+            p.crank(crank_kind::UPDATE_LEVEL, 2, &[0xC2; 8]),
+        ];
+        {
+            let mut chain = chain.lock().unwrap();
+            world.install(&p, &mut chain);
+            let second = board(1, &[(0, priced(6, now)), (1, priced(7, now))]);
+            chain.accounts.insert(p.board(1, &[0xB1; 8]), raw(&second));
+            chain
+                .accounts
+                .insert(p.state(2, &orphan_nonce), raw(&orphan));
+            for crank in cranks {
+                chain.accounts.insert(crank, vec![0; 322]);
+            }
+            // A crank that cannot be cancelled: its state is not closed
+            // over it, or nothing would name the crank again.
+            chain.fail = vec![CANCEL_CRANK];
+        }
+        reconcile(&config, &app).await.unwrap();
+        assert_eq!(ops(&taken(&chain)), [CANCEL_CRANK; 3]);
+        // The closed spec is not listed; the retired one is, unserved.
+        assert_eq!(
+            app.indices
+                .read()
+                .unwrap()
+                .keys()
+                .copied()
+                .collect::<Vec<_>>(),
+            [1]
+        );
+        assert_eq!(served_ids(&app), Vec::<u32>::new());
+
+        chain.lock().unwrap().fail.clear();
+        reconcile(&config, &app).await.unwrap();
+        let sent = taken(&chain);
+        assert_eq!(
+            ops(&sent),
+            [
+                CANCEL_CRANK,
+                CANCEL_CRANK,
+                CLOSE_STATE,
+                CANCEL_CRANK,
+                CLOSE_STATE
+            ]
+        );
+        let reporter = config.reporter.pubkey();
+        let sent_as = |wire: &[u8]| {
+            let (keys, instructions) = decode(wire);
+            let (_, accounts, data) = &instructions[0];
+            let keys: Vec<Pubkey> = accounts.iter().map(|i| keys[*i]).collect();
+            (data.clone(), keys)
+        };
+        let built = |ix: Instruction| {
+            let keys: Vec<Pubkey> = ix.accounts.iter().map(|meta| meta.pubkey).collect();
+            (ix.data, keys)
+        };
+        for (wire, crank) in [&sent[0].1, &sent[1].1, &sent[3].1].into_iter().zip(cranks) {
+            assert!(sent_as(wire).1.contains(&crank));
+        }
+        // The retired index's state, with the page it draws on...
+        assert_eq!(
+            sent_as(&sent[2].1),
+            built(p.close_state(&reporter, &world.payer, 1, &world.state_nonce, &[0]))
+        );
+        // ...and the closed one's, named by the address its spec had.
+        let closed = p.close_state(&reporter, &world.payer, 2, &orphan_nonce, &[1]);
+        assert!(closed.accounts.iter().any(|meta| meta.pubkey == p.spec(2)));
+        assert_eq!(sent_as(&sent[4].1), built(closed));
+
+        // Closed in the rollup: nothing is left to do, or to look for.
+        {
+            let mut chain = chain.lock().unwrap();
+            chain.accounts.remove(&p.state(1, &world.state_nonce));
+            chain.accounts.remove(&p.state(2, &orphan_nonce));
+            for crank in cranks {
+                chain.accounts.remove(&crank);
+            }
+            world.levels.slots[1] = LevelSlot::default();
+            world.levels.slots[2] = LevelSlot::default();
+            chain
+                .accounts
+                .insert(p.levels(0, &world.levels_nonce), raw(&world.levels));
+        }
+        reconcile(&config, &app).await.unwrap();
+        assert_eq!(opcodes(&chain), Vec::<u8>::new());
+    }
+
+    #[tokio::test]
+    async fn a_sponsored_draft_without_a_snapshot_is_measured_exactly_once() {
+        use crate::source::tests::{live_over, mock_coingecko};
+        use depthmark::opcode::SET_WEIGHTS;
+        let chain = Arc::new(Mutex::new(Ledger::default()));
+        let url = chain_server([9; 32], chain.clone()).await;
+        let sponsor = [0x5A; 32];
+        let config = Config {
+            sponsor: Some(sponsor),
+            ..config(&url, &url)
+        };
+        let p = config.program;
+        let (base, asked) = mock_coingecko().await;
+        let source = live_over(&base, PRICE_CACHE, Duration::from_secs(900));
+        let app = App::new(source, None);
+        let calls = || asked.lock().unwrap().len() as u64;
+        let now = feed_kit::now_s() as i64;
+        let mut world = resting(now);
+        world.registry.index_count = 3;
+        // Draft 2 was paid for by the relayer; draft 3, the same rule, by
+        // its own creator. Neither has an admission: the service restarted.
+        let mut sponsored = visitor(2, status::DRAFT, 0, &[], now);
+        sponsored.payer = sponsor;
+        {
+            let mut chain = chain.lock().unwrap();
+            world.install(&p, &mut chain);
+            chain.accounts.insert(p.spec(2), raw(&sponsored));
+            let own = visitor(3, status::DRAFT, 0, &[], now);
+            chain.accounts.insert(p.spec(3), raw(&own));
+            // Its weights do not land at first.
+            chain.fail = vec![SET_WEIGHTS];
+        }
+
+        reconcile(&config, &app).await.unwrap();
+        // One measurement, of the sponsored draft, counted with the
+        // previews; its weights were sent from it.
+        let measured = calls();
+        assert!(measured > 20, "{measured} calls");
+        assert_eq!(
+            app.meter.lock().unwrap().used(now as u64),
+            (measured, measured)
+        );
+        let sent = taken(&chain);
+        assert_eq!(ops(&sent), [SET_WEIGHTS]);
+        assert!(decode(&sent[0].1).0.contains(&p.spec(2)));
+        // The self-paid draft is nobody's to measure.
+        assert_eq!(waiting(&app, 3), Some("admission"));
+
+        // The send is offered again after its wait, from the same
+        // snapshot: no second measurement, however many passes.
+        for _ in 0..3 {
+            reconcile(&config, &app).await.unwrap();
+        }
+        assert_eq!((opcodes(&chain), calls()), (vec![], measured));
+        app.notes.lock().unwrap().backoff = Default::default();
+        chain.lock().unwrap().fail.clear();
+        reconcile(&config, &app).await.unwrap();
+        let again = taken(&chain);
+        assert_eq!(ops(&again), [SET_WEIGHTS]);
+        assert_eq!(decode(&again[0].1).1[0].2, decode(&sent[0].1).1[0].2);
+        assert_eq!(calls(), measured);
+        assert_eq!(waiting(&app, 2), None);
+
+        // A sponsored draft whose one measurement is used up or has
+        // lapsed is not measured again; it says what it waits for.
+        let mut late = visitor(4, status::DRAFT, 0, &[], now);
+        late.payer = sponsor;
+        late.creator = [0xC8; 32];
+        world.registry.index_count = 4;
+        {
+            let mut chain = chain.lock().unwrap();
+            chain.accounts.insert(p.registry(), raw(&world.registry));
+            chain.accounts.insert(p.spec(4), raw(&late));
+            chain.fail = vec![SET_WEIGHTS];
+        }
+        reconcile(&config, &app).await.unwrap();
+        // The sector's documents are 30 s fresh: only what is not shared
+        // was fetched, and the weights were offered once.
+        let second = calls();
+        assert_eq!(ops(&taken(&chain)), [SET_WEIGHTS]);
+        app.admissions
+            .purge(now as u64 + admit::ADMISSION_TTL_S + 1);
+        app.notes.lock().unwrap().backoff = Default::default();
+        for _ in 0..2 {
+            reconcile(&config, &app).await.unwrap();
+        }
+        assert_eq!((opcodes(&chain), calls()), (vec![], second));
+        assert_eq!(waiting(&app, 4), Some("a measurement"));
+    }
+
+    #[tokio::test]
+    async fn the_solana_sender_simulates_first_and_the_rollup_sender_does_not() {
+        let answers = || vec![("sendTransaction", json!("sig"))];
+        let (l1, l1_seen) = rpc_server(answers()).await;
+        let (send, send_seen) = rpc_server(vec![]).await;
+        let (er, er_seen) = rpc_server(answers()).await;
+        let options = |seen: &Mutex<Vec<Value>>| seen.lock().unwrap()[0]["params"][1].clone();
+
+        // What `Config::from_env` builds, and the tests' `config` with it.
+        let (to_l1, to_er) = ledgers(&l1, Some(&send), &er).unwrap();
+        to_l1.send_transaction(&[1]).await.unwrap();
+        to_er.send_transaction(&[1]).await.unwrap();
+        assert_eq!(options(&l1_seen)["skipPreflight"], json!(false));
+        assert_eq!(options(&l1_seen)["preflightCommitment"], json!("confirmed"));
+        assert_eq!(options(&er_seen)["skipPreflight"], json!(true));
+        assert!(send_seen.lock().unwrap().is_empty());
+
+        // The fallback Solana endpoint is asked the same way: a refusal
+        // by simulation is never turned into a paid failure there.
+        let (refusing, _) = rpc_server(vec![]).await;
+        let (to_l1, _) = ledgers(&refusing, Some(&send), &er).unwrap();
+        assert!(to_l1.send_transaction(&[1]).await.is_err());
+        assert_eq!(options(&send_seen)["skipPreflight"], json!(false));
+
+        let config = config(&l1, &er);
+        l1_seen.lock().unwrap().clear();
+        er_seen.lock().unwrap().clear();
+        config.l1.send_transaction(&[2]).await.unwrap();
+        config.er.send_transaction(&[2]).await.unwrap();
+        assert_eq!(options(&l1_seen)["skipPreflight"], json!(false));
+        assert_eq!(options(&er_seen)["skipPreflight"], json!(true));
+    }
+
+    #[tokio::test]
+    async fn a_price_tick_does_not_read_every_spec_again() {
+        let chain = Arc::new(Mutex::new(Ledger::default()));
+        let url = chain_server([9; 32], chain.clone()).await;
+        let config = config(&url, &url);
+        let app = App::new(
+            crate::source::Source::Dir(concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures").into()),
+            None,
+        );
+        let now = feed_kit::now_s() as i64;
+        resting(now).install(&config.program, &mut chain.lock().unwrap());
+        let reads = |chain: &Mutex<Ledger>| std::mem::take(&mut chain.lock().unwrap().reads);
+
+        // A reconcile pass reads the payer, the boards, the registry, and
+        // each batch of specs with its level pages and states.
+        reconcile(&config, &app).await.unwrap();
+        assert_eq!(reads(&chain), 6);
+        let held = app.held.read().unwrap().clone().unwrap().1;
+        assert_eq!(held, (1..=5u8).map(|mint| [mint; 32]).collect::<Vec<_>>());
+        // A price tick after it reads the payer and the boards only.
+        price_tick(&config, &app).await.unwrap();
+        assert_eq!(reads(&chain), 2);
+        // Unless that pass is too long ago to go by, or never ran.
+        let old = feed_kit::now_s() - HELD_MAX_AGE_S - 1;
+        *app.held.write().unwrap() = Some((old, vec![]));
+        price_tick(&config, &app).await.unwrap();
+        assert_eq!(reads(&chain), 6);
+        assert_eq!(app.held.read().unwrap().clone().unwrap().1, held);
+        *app.held.write().unwrap() = None;
+        price_tick(&config, &app).await.unwrap();
+        assert_eq!(reads(&chain), 6);
+    }
+
+    #[test]
+    fn the_room_on_the_board_is_what_no_state_and_no_served_index_holds() {
+        let now = 1_800_000_000;
+        let mints = |from: u8| -> Vec<Pubkey> { (from..from + 5).map(|m| [m; 32]).collect() };
+        // Index 1 is served and holds tokens 1 to 5; 4 and 5 have no slot
+        // yet. Index 2 is not served: its tokens 10 to 14 are nobody's.
+        let indices = [
+            on_chain(spec_of(1, status::ACTIVE, 1, &mints(1), now), None, true),
+            on_chain(spec_of(2, status::ACTIVE, 1, &mints(10), now), None, false),
+        ];
+        let with = |refs: u16, flags: u16, mint: u8| TokenSlot {
+            refs,
+            flags,
+            ..priced(mint, now)
+        };
+        let mut slots = vec![
+            (0, with(1, 0, 1)),
+            (1, with(0, 0, 2)),
+            (2, with(0, 0, 3)),
+            // Nobody's: no state counts on it, no served index wants it.
+            (3, with(0, 0, 10)),
+            // Retired and let go of.
+            (4, with(0, TOKEN_RETIRED, 11)),
+            // A suspended index's state still counts on these, retired or not.
+            (5, with(1, 0, 12)),
+            (6, with(2, TOKEN_RETIRED, 13)),
+        ];
+        // Every other slot of the page but two is counted on as well.
+        slots.extend((7..TOKENS_PER_PAGE - 2).map(|slot| (slot, with(1, 0, 99))));
+        let boards = [board(0, &slots)];
+        let room = capacity_of(5, &boards, &indices, 77);
+        // Two empty, one nobody's, one retired: four, less the two slots
+        // tokens 4 and 5 are waiting for.
+        assert_eq!((room.read_at, room.max_live, room.served), (77, 5, 1));
+        assert_eq!(room.free_slots, 2);
+        let placed: Vec<String> = mints(1).iter().map(|mint| b58(mint)).collect();
+        assert_eq!(room.placed, placed.into_iter().collect());
+        // Tokens the served index holds cost a newcomer nothing.
+        let newcomer =
+            |names: &[u8]| -> Vec<String> { names.iter().map(|mint| b58(&[*mint; 32])).collect() };
+        assert_eq!(room.check(&newcomer(&[1, 2, 3, 4, 5, 20, 21]), &[]), Ok(()));
+        assert_eq!(
+            room.check(&newcomer(&[1, 2, 3, 20, 21, 22]), &[]),
+            Err(admit::Full::Slots)
+        );
+        // No page at all is no room.
+        assert_eq!(capacity_of(5, &[], &indices, 77).free_slots, 0);
     }
 }

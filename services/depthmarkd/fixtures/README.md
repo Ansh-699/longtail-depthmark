@@ -18,6 +18,6 @@ The original AI sector exercises every branch of the depth method in one snapsho
 | GGG | concentrated, 9 trades | too short a tape to measure: not counted; left out |
 | HHH, III | constant product against SOL and USDT | small caps that are easy to exit |
 
-`token-pools.<mint>.sample.json` is each token's list of pools as `tokens/{mint}/pools` answers it (no composition: that comes from `pools-multi`). `jupiter-quotes.sample.json` is in Jupiter's quote shape and is likewise made up: each token's quotes are what a pool of its true depth would pay at four sizes. `depthmarkd audit --quotes` reads it.
+`coins-categories.sample.json` is the category list as `coins/categories/list` answers it: the three sample sectors and one empty category. `token-pools.<mint>.sample.json` is each token's list of pools as `tokens/{mint}/pools` answers it (no composition: that comes from `pools-multi`). `jupiter-quotes.sample.json` is in Jupiter's quote shape and is likewise made up: each token's quotes are what a pool of its true depth would pay at four sizes. `depthmarkd audit --quotes` reads it.
 
 The field names of every file were checked against the live API on 10 Dec 2026 (`cargo test -p depthmarkd live -- --ignored`); the values stay invented, because CoinGecko's terms do not allow its data to be stored.
