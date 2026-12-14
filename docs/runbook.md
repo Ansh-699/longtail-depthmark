@@ -144,7 +144,7 @@ Two visitor indices are served at a time, each for 48 hours. Four settings decid
 | Setting | Where | Value on 14 Dec 2026 | Does |
 | --- | --- | --- | --- |
 | `MAX_LIVE_INDICES` | the service's env file | 5 (`maxLive` on `/status`) | Indices served at once, the 3 persistent ones included: 2 visitor places |
-| `VISITOR_TTL_S` | the service's env file | not read from the VM; the example and the default are 172,800 (48 hours). `visitorTtlS` on `/status` once this tree is deployed | How long a visitor's index holds its place |
+| `VISITOR_TTL_S` | the service's env file | not read from the VM; the example and the default are 172,800 (48 hours). A service built from commit `5cfdbec` or later reports it as `visitorTtlS` on `/status` | How long a visitor's index holds its place |
 | `RELAY_MAX_PER_DAY` | `wrangler.json`, `vars` | 5 | Sponsored publishes in one UTC day |
 | `RELAY_MAX_PER_WALLET` | `wrangler.json`, `vars` | 2 | Sponsored publishes of one wallet, for good |
 

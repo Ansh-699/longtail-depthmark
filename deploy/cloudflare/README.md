@@ -14,6 +14,8 @@ The level on an index page does not pass through the Worker: the browser reads i
 
 On 14 Dec 2026 the deployment has the relayer's key, the database and the service token, so previews and publishing are open. The relayer is `DfGZ1sSVUGdrXkTR3V2h6QYJq6S4YVmjD9cpskbAHF1r`.
 
+The Worker and the site were last deployed on 14 Dec 2026 at 18:06 UTC from commit `5cfdbec`, as version `ffe6bc99-5a3c-4e79-b4ec-af6b1b4d333e`. The version before it, the one to roll back to, is `e8ffbc95`. `node verify.mjs https://depthmark.ansht.in` passed right after the deploy. The time, the commit, both version ids and the verifier's result are the operator's record and were not rechecked for this document.
+
 ## Two Solana endpoints
 
 The browser and the Worker reach Solana devnet through different nodes.
