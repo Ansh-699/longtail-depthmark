@@ -139,10 +139,11 @@ pub fn plan_posts(
 /// `(page, slot, mint)` to send first.
 ///
 /// A mint that already has a live slot keeps it. A new one takes the first
-/// empty slot, then a retired slot no index holds. `Reseed` refuses an
-/// index on more than four pages: once the index draws on four, a mint
-/// that lives on another page is named again on one of them. `None` when
-/// the pages given have no room: the caller creates another page.
+/// retired slot no index holds, then the first empty one: what a retired
+/// token left behind is written over before the board grows. `Reseed`
+/// refuses an index on more than four pages: once the index draws on four,
+/// a mint that lives on another page is named again on one of them. `None`
+/// when the pages given have no room: the caller creates another page.
 #[allow(clippy::type_complexity)]
 pub fn assign_slots(
     boards: &[TokenBoard],
@@ -177,7 +178,7 @@ pub fn assign_slots(
                         })
                     })
                 };
-                let place = free(true).or_else(|| free(false))?;
+                let place = free(false).or_else(|| free(true))?;
                 new.push((place.0, place.1, *mint));
                 place
             }
@@ -426,20 +427,67 @@ mod tests {
         let boards = [board(0, &full), board(1, &[(0, slot(9, USD, 10))])];
 
         let (places, new) = assign_slots(&boards, &[[1; 32], [9; 32], [50; 32], [51; 32]]).unwrap();
-        // 1 and 9 keep their slots; 50 and 51 take the first empty slots,
-        // which are on page 1, each its own.
-        assert_eq!(places, [(0, 5), (1, 0), (1, 1), (1, 2)]);
-        assert_eq!(new, [(1, 1, [50; 32]), (1, 2, [51; 32])]);
+        // 1 and 9 keep their slots. 50 writes over the retired slot nobody
+        // holds, though page 1 has empty ones; one an index still holds is
+        // not reused, so 51 takes the first empty slot.
+        assert_eq!(places, [(0, 5), (1, 0), (0, 7), (1, 1)]);
+        assert_eq!(new, [(0, 7, [50; 32]), (1, 1, [51; 32])]);
 
-        // With no empty slot left, a retired slot nobody holds is reused;
-        // one an index still holds is not.
+        // With no empty slot there is room for that one alone.
         let only = [board(0, &full)];
         let (places, new) = assign_slots(&only, &[[50; 32]]).unwrap();
         assert_eq!((places, new), (vec![(0, 7)], vec![(0, 7, [50; 32])]));
         assert_eq!(assign_slots(&only, &[[50; 32], [51; 32]]), None);
-        // A retired token that comes back gets a new slot, not its old one.
-        let (places, _) = assign_slots(&boards, &[[3; 32]]).unwrap();
-        assert_eq!(places, [(1, 1)]);
+        // A retired token that comes back is named again: on the slot it
+        // left, if nobody took it, since that is the first reusable one.
+        let (places, new) = assign_slots(&boards, &[[3; 32]]).unwrap();
+        assert_eq!((places, new), (vec![(0, 7)], vec![(0, 7, [3; 32])]));
+    }
+
+    /// Devnet's board page 0 holds five made-up mints a script retired
+    /// (slots 100 to 104, `refs` 0) on an otherwise empty page.
+    #[test]
+    fn a_retired_slot_nobody_holds_is_reused_before_an_empty_one() {
+        let made_up: Vec<(usize, TokenSlot)> = (100..105)
+            .map(|i| {
+                let slot = TokenSlot {
+                    flags: TOKEN_RETIRED,
+                    ..slot(200 + (i - 100) as u8, USD, 10)
+                };
+                (i, slot)
+            })
+            .collect();
+        let boards = [board(0, &made_up)];
+        let mints: Vec<Pubkey> = (1..=7u8).map(|m| [m; 32]).collect();
+        let (places, new) = assign_slots(&boards, &mints).unwrap();
+        // The first five real tokens write over them, in order; the rest
+        // start at the first empty slot.
+        assert_eq!(
+            places,
+            [
+                (0, 100),
+                (0, 101),
+                (0, 102),
+                (0, 103),
+                (0, 104),
+                (0, 0),
+                (0, 1)
+            ]
+        );
+        assert_eq!(new.len(), 7);
+        assert!(new
+            .iter()
+            .zip(&places)
+            .zip(&mints)
+            .all(|((new, place), mint)| (new.0, new.1) == *place && new.2 == *mint));
+        // Once written, each keeps its slot and nothing is sent.
+        let named: Vec<(usize, TokenSlot)> = places
+            .iter()
+            .zip(&mints)
+            .map(|((_, i), mint)| (usize::from(*i), slot(mint[0], 0, 0)))
+            .collect();
+        let (again, new) = assign_slots(&[board(0, &named)], &mints).unwrap();
+        assert_eq!((again, new), (places, vec![]));
     }
 
     #[test]

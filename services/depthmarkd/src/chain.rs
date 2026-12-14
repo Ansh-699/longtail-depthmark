@@ -293,8 +293,8 @@ impl Program {
         self.ix(vec![opcode::UPDATE_LEVEL], accounts)
     }
 
-    /// 13 `Roll`. A crank sends it; the service only builds it in tests.
-    #[allow(dead_code)]
+    /// 13 `Roll`: no signer but the fee payer. No crank sends it: `run`
+    /// does, once a day.
     pub fn roll(&self, payer: &Payer, id: u32, state_nonce: &Nonce, pages: &[u8]) -> Instruction {
         let mut accounts = vec![r(self.spec(id))];
         accounts.extend(self.index_accounts(payer, id, state_nonce, true));

@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use anyhow::{anyhow, Context, Result};
 use feed_kit::{
+    budget::BudgetStatus,
     cache::Cache,
     client::Client,
     rpc::Rpc,
@@ -57,6 +58,15 @@ impl Source {
             },
             dir => dir,
         })
+    }
+
+    /// The CoinGecko call budget the live client spends from; a fixture
+    /// directory has none.
+    pub fn budget(&self) -> Option<BudgetStatus> {
+        match self {
+            Self::Live { client, .. } => Some(client.budget().status()),
+            Self::Dir(_) => None,
+        }
     }
 
     /// The accounts at `keys`, `None` where there is none (or no chain to

@@ -99,6 +99,28 @@ pub fn slug(name: &str, id: u32) -> String {
         .to_string()
 }
 
+/// One constituent as the `IndexSpec` on Solana holds it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Weight {
+    pub mint: String,
+    pub w_sell_bps: u16,
+    pub w_cap_bps: u16,
+}
+
+/// Where an index lives, in base58: the registry and its spec on Solana,
+/// the payer, and in the rollup its level page and state, each `None`
+/// until the account exists.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Accounts {
+    pub registry: String,
+    pub spec: String,
+    pub payer: String,
+    pub level_page: Option<String>,
+    pub state: Option<String>,
+}
+
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IndexView {
@@ -114,6 +136,22 @@ pub struct IndexView {
     /// The rule exactly as published.
     pub rule: String,
     pub rebalanced_at: i64,
+    pub created_at: i64,
+    /// The parameters the spec was created with.
+    pub min_n: u8,
+    pub top_n: u8,
+    pub cap_bps: u16,
+    pub impact_bps: u16,
+    /// The weights the spec holds now: what the level is computed from.
+    /// `snapshot.selection` is the latest measurement, which becomes the
+    /// weights only at the next rebalance.
+    pub weights: Vec<Weight>,
+    /// Named in `PINNED_INDEX_IDS`.
+    pub pinned: bool,
+    /// Kept alive by this service: measured, priced and reseeded. An index
+    /// that is not served is only listed.
+    pub served: bool,
+    pub accounts: Accounts,
     pub level: Option<LevelView>,
     /// The latest depth pass.
     pub snapshot: Option<Snapshot>,
@@ -133,6 +171,11 @@ pub fn summary(view: &IndexView) -> Value {
         "name": view.name,
         "slug": view.slug,
         "status": view.status,
+        "pinned": view.pinned,
+        "served": view.served,
+        "createdAt": view.created_at,
+        // When the depth behind this row was measured.
+        "asOf": view.snapshot.as_ref().map(|s| s.as_of),
         "level": view.level.as_ref().map(|l| l.level),
         "capLevel": view.level.as_ref().map(|l| l.cap_level),
         "state": view.level.as_ref().map(|l| l.state),
@@ -215,6 +258,12 @@ pub struct App {
     pub resume: Cache<u32, (u64, u64)>,
     /// The program's delegated payer; `None` until the service knows it.
     pub payer: RwLock<Option<PayerStatus>>,
+    /// The reporter's key; `None` until `run` has one.
+    pub reporter: RwLock<Option<ReporterStatus>>,
+    /// The rollup's slot time `run` started with, in milliseconds.
+    pub slot_ms: RwLock<Option<f64>>,
+    /// `PINNED_INDEX_IDS` as `run` read them.
+    pub pinned: RwLock<Vec<u32>>,
 }
 
 impl App {
@@ -229,6 +278,9 @@ impl App {
             prepared: Cache::new(std::time::Duration::from_secs(600)),
             resume: Cache::new(std::time::Duration::from_secs(600)),
             payer: RwLock::new(None),
+            reporter: RwLock::new(None),
+            slot_ms: RwLock::new(None),
+            pinned: RwLock::new(vec![]),
         })
     }
 
@@ -285,6 +337,34 @@ impl PayerStatus {
         value["low"] = json!(self.low());
         value
     }
+}
+
+/// The key that signs weights and prices, as `/status` shows it: its
+/// address, and its balance on Solana at the last read.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ReporterStatus {
+    pub address: String,
+    pub lamports: Option<u64>,
+}
+
+/// The body of `/status`.
+fn status(app: &App) -> Value {
+    let payer = app.payer.read().expect("payer lock").clone();
+    let reporter = app.reporter.read().expect("reporter lock").clone();
+    let indices = app.indices.read().expect("index lock");
+    json!({
+        "indices": indices.len(),
+        // The ids this service keeps alive, and the ones it was told to.
+        "served": indices.values().filter(|view| view.served).map(|view| view.id).collect::<Vec<_>>(),
+        "pinned": *app.pinned.read().expect("pinned lock"),
+        "lastLanded": app.last_landed.load(Ordering::Relaxed),
+        "payer": payer.as_ref().map(PayerStatus::json),
+        "reporter": reporter.as_ref().map(|reporter| reporter.address.clone()),
+        "reporterLamports": reporter.as_ref().and_then(|reporter| reporter.lamports),
+        "slotMs": *app.slot_ms.read().expect("slot lock"),
+        // CoinGecko calls: the limits, the plan and what was spent.
+        "budget": app.source.budget(),
+    })
 }
 
 type Refusal = (StatusCode, Json<Value>);
@@ -479,6 +559,9 @@ pub async fn load_demo(app: &App, rule: &Rule, as_of: u64, now: i64) -> anyhow::
     Ok(())
 }
 
+/// Stands for every address in the samples: no account is behind them.
+const SAMPLE_ADDRESS: &str = "SampLe1111111111111111111111111111111111111";
+
 /// Recompute every level and weight from the rule and the local pool histories.
 async fn sample_view(
     source: &Source,
@@ -491,6 +574,18 @@ async fn sample_view(
     let snapshot = snapshot::build(source, rule, &[], as_of).await?;
     let history = history_of(source, &snapshot).await?;
     let n = snapshot.selection.constituents.len() as u8;
+    let params = rule.params();
+    // No chain behind the samples: the weights are the measurement's.
+    let weights = snapshot
+        .selection
+        .constituents
+        .iter()
+        .map(|c| Weight {
+            mint: c.mint.clone(),
+            w_sell_bps: c.w_sell_bps,
+            w_cap_bps: c.w_cap_bps,
+        })
+        .collect();
     let level = history.last().map(|last| LevelView {
         level: last.level,
         cap_level: last.cap_level,
@@ -510,10 +605,25 @@ async fn sample_view(
         slug: slug(name, id),
         status: "active",
         epoch: 1,
-        creator: "SampLe1111111111111111111111111111111111111".into(),
-        spec: "SampLe1111111111111111111111111111111111111".into(),
+        creator: SAMPLE_ADDRESS.into(),
+        spec: SAMPLE_ADDRESS.into(),
         rule: rule.canonical(),
         rebalanced_at: now - 86_400,
+        created_at: now - 86_400,
+        min_n: params.min_n,
+        top_n: params.top_n,
+        cap_bps: params.cap_bps,
+        impact_bps: params.impact_bps,
+        weights,
+        pinned: true,
+        served: true,
+        accounts: Accounts {
+            registry: SAMPLE_ADDRESS.into(),
+            spec: SAMPLE_ADDRESS.into(),
+            payer: SAMPLE_ADDRESS.into(),
+            level_page: None,
+            state: None,
+        },
         level,
         snapshot: Some(snapshot),
         history,
@@ -575,14 +685,7 @@ pub fn routes(app: Arc<App>) -> Router {
 pub fn router(app: Arc<App>, max_silence_s: u64) -> Router {
     let (for_status, for_health) = (app.clone(), app.clone());
     feed_kit::status::router(
-        move || {
-            let payer = for_status.payer.read().expect("payer lock").clone();
-            json!({
-                "indices": for_status.indices.read().expect("index lock").len(),
-                "lastLanded": for_status.last_landed.load(Ordering::Relaxed),
-                "payer": payer.as_ref().map(PayerStatus::json),
-            })
-        },
+        move || status(&for_status),
         move || Some(for_health.last_landed.load(Ordering::Relaxed)).filter(|at| *at > 0),
         max_silence_s,
     )
@@ -1142,6 +1245,197 @@ mod tests {
         assert_eq!(
             (&status["payer"]["low"], &status["payer"]["rollupLamports"]),
             (&json!(false), &Value::Null)
+        );
+    }
+
+    #[tokio::test]
+    async fn an_index_says_whether_it_is_served_and_where_it_lives() {
+        let app = app().await;
+        {
+            let mut indices = app.indices.write().unwrap();
+            let view = indices.get_mut(&3).unwrap();
+            view.created_at = 1_796_000_000;
+            (view.min_n, view.top_n, view.cap_bps, view.impact_bps) = (5, 20, 2_500, 200);
+            view.weights = vec![Weight {
+                mint: "Mint11111111111111111111111111111111111111".into(),
+                w_sell_bps: 2_500,
+                w_cap_bps: 1_200,
+            }];
+            (view.pinned, view.served) = (true, true);
+            view.accounts = Accounts {
+                registry: "Registry11111111111111111111111111111111111".into(),
+                spec: "Spec111111111111111111111111111111111111111".into(),
+                payer: "Payer11111111111111111111111111111111111111".into(),
+                level_page: Some("Levels1111111111111111111111111111111111111".into()),
+                state: None,
+            };
+            // Listed beside it: an index this service does not keep alive.
+            indices.insert(
+                9,
+                IndexView {
+                    id: 9,
+                    status: "draft",
+                    ..IndexView::default()
+                },
+            );
+        }
+        let (_, one) = get_(&app, "/v1/index/3").await;
+        let index = &one["index"];
+        let mut fields: Vec<&str> = index
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        fields.sort_unstable();
+        assert_eq!(
+            fields,
+            [
+                "accounts",
+                "capBps",
+                "createdAt",
+                "creator",
+                "epoch",
+                "history",
+                "id",
+                "impactBps",
+                "level",
+                "minN",
+                "name",
+                "pinned",
+                "rebalancedAt",
+                "rule",
+                "served",
+                "slug",
+                "snapshot",
+                "spec",
+                "status",
+                "topN",
+                "weights",
+            ]
+        );
+        assert_eq!(
+            index["weights"],
+            json!([{"mint": "Mint11111111111111111111111111111111111111", "wSellBps": 2_500, "wCapBps": 1_200}])
+        );
+        assert_eq!(
+            index["accounts"],
+            json!({
+                "registry": "Registry11111111111111111111111111111111111",
+                "spec": "Spec111111111111111111111111111111111111111",
+                "payer": "Payer11111111111111111111111111111111111111",
+                "levelPage": "Levels1111111111111111111111111111111111111",
+                "state": null,
+            })
+        );
+        assert_eq!(
+            json!([
+                index["createdAt"],
+                index["minN"],
+                index["topN"],
+                index["capBps"],
+                index["impactBps"],
+                index["pinned"],
+                index["served"]
+            ]),
+            json!([1_796_000_000, 5, 20, 2_500, 200, true, true])
+        );
+
+        // The list says the same of each row, and when it was measured.
+        let (_, list) = get_(&app, "/v1/indices").await;
+        let rows = list["indices"].as_array().unwrap();
+        let flags = |row: &Value| json!([row["id"], row["pinned"], row["served"]]);
+        assert_eq!(flags(&rows[0]), json!([3, true, true]));
+        assert_eq!(flags(&rows[1]), json!([9, false, false]));
+        assert_eq!(
+            json!([rows[0]["createdAt"], rows[0]["asOf"]]),
+            json!([1_796_000_000, NOW])
+        );
+        assert_eq!(rows[1]["asOf"], Value::Null);
+        // And `/status` names the ids it keeps alive.
+        assert_eq!(get_(&app, "/status").await.1["served"], json!([3]));
+    }
+
+    #[tokio::test]
+    async fn the_status_shows_the_budget_the_slot_time_and_the_reporter() {
+        use feed_kit::{
+            budget::{Budget, Poll},
+            client::Client,
+            plan::Plan,
+        };
+        use std::time::Duration;
+
+        // Before `run` has started, and over fixtures: nothing to show.
+        let (_, status) = get_(&App::new(fixtures(), None), "/status").await;
+        assert_eq!(
+            status,
+            json!({
+                "indices": 0,
+                "served": [],
+                "pinned": [],
+                "lastLanded": 0,
+                "payer": null,
+                "reporter": null,
+                "reporterLamports": null,
+                "slotMs": null,
+                "budget": null,
+            })
+        );
+
+        // A live source, which is never asked for anything here.
+        let budget = Arc::new(Budget::new(500, 500_000));
+        budget
+            .plan(&[Poll::new("prices", Duration::from_secs(60), 1)])
+            .unwrap();
+        let client = Client::new(Plan::from_vars(Some("public"), None).unwrap(), budget).unwrap();
+        let app = App::new(Source::live(client, Duration::from_secs(30)), None);
+        *app.slot_ms.write().unwrap() = Some(10.0);
+        *app.pinned.write().unwrap() = vec![2, 3];
+        let reporter = |lamports| ReporterStatus {
+            address: "Reporter11111111111111111111111111111111111".into(),
+            lamports,
+        };
+        *app.reporter.write().unwrap() = Some(reporter(None));
+        for (id, served) in [(2, true), (7, false)] {
+            let view = IndexView {
+                id,
+                served,
+                ..IndexView::default()
+            };
+            app.indices.write().unwrap().insert(id, view);
+        }
+        let (_, status) = get_(&app, "/status").await;
+        // The balance is unknown before its first read.
+        assert_eq!(
+            (&status["reporter"], &status["reporterLamports"]),
+            (
+                &json!("Reporter11111111111111111111111111111111111"),
+                &Value::Null
+            )
+        );
+        *app.reporter.write().unwrap() = Some(reporter(Some(48_000_000)));
+        let (_, status) = get_(&app, "/status").await;
+        assert_eq!(
+            status,
+            json!({
+                "indices": 2,
+                // Pinned and on chain; 3 is pinned and does not exist.
+                "served": [2],
+                "pinned": [2, 3],
+                "lastLanded": 0,
+                "payer": null,
+                "reporter": "Reporter11111111111111111111111111111111111",
+                "reporterLamports": 48_000_000u64,
+                "slotMs": 10.0,
+                "budget": {
+                    "perMinute": 500,
+                    "monthly": 500_000u64,
+                    "plannedPerMonth": 43_200u64,
+                    "usedThisMonth": 0,
+                    "usedTotal": 0,
+                    "refused": 0,
+                },
+            })
         );
     }
 }
