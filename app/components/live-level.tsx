@@ -127,7 +127,7 @@ export function LiveLevel({ id, initial, accounts, maxAgeS = DEFAULT_MAX_AGE_S }
         <div className="level" aria-live="polite">
           <strong>{printLevel(current.level)}</strong>
           <span className="muted"> cap-weighted {printLevel(current.capLevel)}</span>
-          <span className="chip">gap {signedPct(current.level / current.capLevel - 1)}</span>
+          <span className="chip">{DEMO ? "gap" : "On-chain gap vs cap"} {signedPct(current.level / current.capLevel - 1)}</span>
           <span className="chip" title={DEMO
             ? "Illustrative confidence for the sample data."
             : "Confidence weighted by sellable value. Stale prices widen the range."}>

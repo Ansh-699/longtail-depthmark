@@ -47,7 +47,7 @@ const routes = [
   ["/", ["What a sector is worth", first.name, 'aria-label="Select a sector by sellable share"', "Sellable share of market cap"]],
   [`/i/${first.slug}`, [first.name, "Sellable-weighted",
     ...(demo ? ["Constituents", "Sample closing level", "Sample rule. No index was published on Solana."]
-      : ["Weights on Solana", "Computed on chain in a MagicBlock rollup", "Not the on-chain level history", "Tokens are mainnet tokens"])]],
+      : ["Weights on Solana devnet", "Computed on chain in a MagicBlock rollup", "Not the on-chain level history", "Tokens are mainnet tokens"])]],
   // The card names its figure an estimate where it stands, not only in the sentence above it.
   [`/token/${mint}`, ["Estimated exit ratio", "Pool measurements", ...methods, ...(demo ? [] : ["Solana mainnet mint", "(estimate)"])]],
   ["/create", [demo ? "Preview an index" : "Selection rule"]],

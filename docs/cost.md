@@ -40,7 +40,7 @@ Fees are 5,000 lamports a signature on Solana and 0 in the rollup.
 
 `GET /api/relay` reports `perPublishLamports` 4,356,600: the rent the cluster names plus the two signatures.
 
-The three publishes of 14 Dec 2026 (index ids 5, 6 and 7, see the README's journey record) show these amounts on chain. The relayer went from 100,000,000 lamports to 95,643,400, then to 91,286,800. Both closes returned 4,346,600 each, which left 99,980,000. Index 7 (12:11:00 UTC) took it to 95,623,400 and its close (12:22:31 UTC) back to 99,970,000, read from the two transactions and from `getBalance` at 16:52 UTC. Three publishes cost it 30,000 lamports. The reporter paid 5,000 for each `SetWeights`. All three indices were retired before their time-to-live, so none paid the suspension. One visitor index cost all keys together 25,000 lamports.
+The four publishes of 14 Dec 2026 (index ids 5, 6, 7 and 8, see the README's journey record) show these amounts on chain. The relayer went from 100,000,000 lamports to 95,643,400, then to 91,286,800. Both closes returned 4,346,600 each, which left 99,980,000. Index 7 (12:11:00 UTC) took it to 95,623,400 and its close (12:22:31 UTC) back to 99,970,000, read from the two transactions and from `getBalance` at 16:52 UTC. Index 8 (20:24:47 UTC) took it to 95,613,400 and its close (20:31:31 UTC) back to 99,960,000, read from the two transactions and from `getBalance` at 22:33 UTC. Four publishes cost it 40,000 lamports. The reporter paid 5,000 for each `SetWeights`. All four indices were retired before their time-to-live, so none paid the suspension. One visitor index cost all keys together 25,000 lamports.
 
 In the rollup the payer rents an index state and one crank while the index is served and gets both back when the service closes them. The payer's rollup balance was 201,558,448 lamports at 09:22 UTC and at 10:52 UTC on 14 Dec 2026. In between, three cranks ran every 8 seconds and the state and crank of index 6 were made and closed. What Hydra charges for a crank run over a longer period was not measured.
 
@@ -53,7 +53,7 @@ The limits are in `deploy/cloudflare/wrangler.json`: `RELAY_MAX_PER_DAY` 5, `REL
 | Fees, gone for good (5 publishes) | 50,000 | 0.00005 |
 | Rent locked until the indices are closed (5 publishes) | 21,733,000 | 0.021733 |
 
-* The relayer was funded with 0.1 SOL on 14 Dec 2026 and holds 99,970,000 lamports (14 Dec 2026, 16:52 UTC). With nothing reclaimed it can pay for 19 publishes before its balance is under the 20,000,000 floor: the 19th starts at 21,551,200. The relay then answers 503 "Sponsor wallet is empty today".
+* The relayer was funded with 0.1 SOL on 14 Dec 2026 and holds 99,960,000 lamports (14 Dec 2026, 22:33 UTC). With nothing reclaimed it can pay for 19 publishes before its balance is under the 20,000,000 floor: the 19th starts at 21,541,200. The relay then answers 503 "Sponsor wallet is empty today".
 * The daily limit is seldom the binding one. The service serves at most 5 indices (`maxLive` on `/status`), 3 of them persistent, so 2 visitor indices at a time. `POST /v1/admit` refuses a third before the relayer pays. A place frees when a visitor index reaches its time-to-live (`VISITOR_TTL_S`, 48 hours by default) or is retired.
 * The rent comes back only when someone runs `scripts/reclaim.mjs`. Nothing does that on a schedule.
 * The per-wallet limit is not a spending bound. Wallets are free to make.

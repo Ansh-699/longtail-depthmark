@@ -68,7 +68,7 @@ export function Sector({ view, weekly }: { view: IndexView; weekly: Note | null 
       {view.snapshot && <Venues key={id} amounts={venues(rows, view.snapshot.tokens)} rows={rows}
         tokens={view.snapshot.tokens} indexId={id} impact={impact} />}
       <h2>{onChain
-        ? <>Weights on Solana · epoch {view.epoch}{view.rebalancedAt > 0 && <> · set {utcDate(view.rebalancedAt)}</>}</>
+        ? <>Weights on Solana devnet · epoch {view.epoch}{view.rebalancedAt > 0 && <> · set {utcDate(view.rebalancedAt)}</>}</>
         : DEMO ? "Constituents" : "Constituents of the latest measurement"}</h2>
       {!DEMO && !onChain && <p className="muted">This service does not report the weights stored on Solana. The table shows what the latest depth measurement selected.</p>}
       {differs && <p className="muted">

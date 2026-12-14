@@ -5,9 +5,11 @@ import type { IndexView, Summary } from "../lib/api";
 import { DEMO } from "../lib/mode";
 import { holdings, reweighted, totals } from "../lib/analysis";
 import { featured } from "../lib/landscape";
+import { withHeld } from "../lib/sectors";
 
 export function Overview({ rows, views }: { rows: Summary[]; views: (IndexView | null)[] }) {
-  const sectors = featured(views.filter((view) => view !== null)).flatMap((view) => {
+  const loaded = views.filter((view) => view !== null);
+  const figures = loaded.flatMap((view) => {
     if (!view.snapshot) return [];
     const { selection } = view.snapshot;
     // The figures are those of the weights the level uses. Where the latest
@@ -23,10 +25,12 @@ export function Overview({ rows, views }: { rows: Summary[]; views: (IndexView |
       weights: DEMO ? undefined : stored && !differs ? "onchain" as const : "measured" as const,
     }];
   });
+  const sectors = featured(loaded).flatMap((view) => figures.filter((sector) => sector.id === view.id));
   return (
     <>
       <Landscape sectors={sectors}/>
-      <Leaderboard rows={rows} />
+      {/* The table prints the count and share the panel above it and each index's own page print. */}
+      <Leaderboard rows={withHeld(rows, figures)} />
       {rows.length > 0 && <Attribution />}
     </>
   );

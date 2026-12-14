@@ -7,7 +7,9 @@ import { level, pct, signedPct } from "../lib/format";
 import { sortSectors, type SectorColumn } from "../lib/sectors";
 
 // The fixture demo has no chain: its level is a sample close.
-const LEVEL = DEMO ? "Level" : "On-chain level";
+const LEVEL = DEMO ? "Level" : "On-chain level (devnet)";
+// The chart above the table has a gap of its own, a backtest's: this one is the on-chain level against its twin.
+const GAP = DEMO ? "Gap vs cap" : "On-chain gap vs cap";
 // A sellable figure says that it is an estimate where it stands. The sample figures are invented.
 const SHARE = DEMO ? "Sellable share" : "Sellable share (estimate)";
 const COLUMNS: [SectorColumn, string][] = [
@@ -15,7 +17,7 @@ const COLUMNS: [SectorColumn, string][] = [
   ["level", LEVEL],
   ["change7d", "7D backtest"],
   ["sellableShare", SHARE],
-  ["gap", "Gap vs cap"],
+  ["gap", GAP],
   ["constituents", "Tokens"],
 ];
 
@@ -89,7 +91,7 @@ export function Leaderboard({ rows: all }: { rows: Summary[] }) {
                 <td className="sector-level"><span>{LEVEL}</span>{level(row.level)}</td>
                 <td className={colour(row.change7d)}><span>7D backtest</span>{signedPct(row.change7d)}</td>
                 <td className="sector-share"><span>{SHARE}</span>{pct(row.sellableShare)}</td>
-                <td className={colour(row.gap)}><span>Gap vs cap</span>{signedPct(row.gap)}</td>
+                <td className={colour(row.gap)}><span>{GAP}</span>{signedPct(row.gap)}</td>
                 <td className="sector-count">{row.constituents ?? "–"}<span> {row.constituents === 1 ? "token" : "tokens"}</span></td>
               </tr>
             ))}

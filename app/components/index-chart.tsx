@@ -41,7 +41,7 @@ export function IndexChart({ points, weights }: { points: Point[]; weights?: "on
       <div className="legend">
         <div><span className="key">Sellable-weighted</span><b>{level(current.level)}</b></div>
         <div><span className="key cap-key">Cap-weighted</span><b>{level(current.capLevel)}</b></div>
-        <div className="gap-read"><span>{date} gap</span><b>{gap}</b></div>
+        <div className="gap-read"><span>{date} backtest gap</span><b>{gap}</b></div>
       </div>
       <div className="plot" tabIndex={0} role="slider" aria-label="Inspect daily closes"
         aria-valuemin={0} aria-valuemax={last} aria-valuenow={i}

@@ -20,7 +20,7 @@ The Worker and the site were last deployed on 14 Dec 2026 at 18:06 UTC from comm
 
 The browser and the Worker reach Solana devnet through different nodes.
 
-* The browser reads the registry and the IndexSpecs from `https://api.devnet.solana.com`. `frontend.py` builds that address into the site and the page policy allows it.
+* When publishing, the browser reads the registry and the status of its transaction from `https://api.devnet.solana.com`. `frontend.py` builds that address into the site and the page policy allows it.
 * The Worker's `L1_RPC_URL` is `https://rpc.magicblock.app/devnet`. It reads the relayer's balance and the rent there and sends `CreateIndex` through it. The public Solana node refuses requests from Cloudflare Workers, and the project's Helius key is used up.
 
 `ER_RPC_URL` is set in `wrangler.json` and the Worker does not read it today.
