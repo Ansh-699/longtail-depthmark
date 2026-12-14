@@ -18,7 +18,7 @@
 //   to sign and the signing happens in this process. The visitor previews a
 //   `depin` rule, publishes it through the site's relay, and the site shows
 //   the level the chain holds. This part publishes one index: it uses one
-//   sponsored publish of the day and locks 0.01175 SOL of the relayer's until
+//   sponsored publish of the day and locks the IndexSpec's rent of the relayer's until
 //   the index is reclaimed. There is no --send: the site sends.
 // D (19, only with `--reclaim --keypair <admin>`): RetireIndex and
 //   CloseIndex on Solana for the index this run published, signed by the
@@ -59,6 +59,8 @@ const UI = {
   sectorCheck: (page, id) => page.getByRole("checkbox", { name: id, exact: true }),
   // ... or as a search field with a list of options.
   sectorSearch: (page) => page.getByRole("combobox", { name: /sector|categor/i }).or(page.getByRole("searchbox", { name: /sector|categor/i })).or(page.getByRole("textbox", { name: /sector|categor/i })),
+  // ... and the sectors already chosen, each a list item with its category id and a Remove button.
+  chosenSectors: (page) => page.getByRole("list", { name: /chosen categories/i }).getByRole("listitem"),
   sectorOption: (page, id) => page.getByRole("option", { name: new RegExp(`(^|[^a-z0-9-])${id}($|[^a-z0-9-])`, "i") }),
   preview: (page) => page.getByRole("button", { name: /^preview/i }),
   connect: (page) => page.getByRole("button", { name: /connect wallet/i }),
@@ -85,7 +87,8 @@ const UI = {
 };
 // The only places the site's pages may talk to, besides the site itself (its CSP's connect-src).
 const CLUSTER_ORIGINS = ["https://api.devnet.solana.com", "https://devnet-as.magicblock.app"];
-const PER_PUBLISH_LAMPORTS = 11_758_480;
+// A sponsored publish costs the relayer two signatures and the IndexSpec's rent, which the cluster sets (asked in step 11).
+const PUBLISH_FEE_LAMPORTS = 10_000;
 const GECKOTERMINAL = "https://api.geckoterminal.com/api/v2/networks/solana/tokens/multi/";
 
 // ---------------------------------------------------------------------------
@@ -572,6 +575,15 @@ async function browserPart() {
         const option = UI.sectorOption(page, SECTOR).first();
         if (await option.waitFor({ timeout: 10_000 }).then(() => true, () => false)) await option.click();
         else await search.press("Enter");
+        // The form opens with a sector already chosen. A visitor who wants
+        // only this one removes the others, each by its own Remove button.
+        const rows = UI.chosenSectors(page);
+        for (let guard = 0; guard < 20; guard++) {
+          const ids = await rows.evaluateAll((items) => items.map((item) => (item.querySelector("code")?.textContent ?? item.querySelector("span")?.textContent ?? "").trim()));
+          const other = ids.findIndex((id) => id !== SECTOR);
+          if (other < 0) break;
+          await rows.nth(other).getByRole("button", { name: /^remove/i }).click();
+        }
         journey.sectorChosenBy = "search";
       }
       const before = await getJson(`${api}/status`);
@@ -615,7 +627,8 @@ async function browserPart() {
     await browserStep(11, `Connect "${WALLET_NAME}" holding 0 SOL and publish through the relay`, async (t) => {
       if (!t.check(Boolean(relayInfo), "the site has a relayer to sponsor the publish")) return;
       journey.relayer = x.devnet(relayInfo.relayer);
-      t.check(relayInfo.perPublishLamports === PER_PUBLISH_LAMPORTS, `GET /api/relay says a publish costs ${relayInfo.perPublishLamports} lamports (${PER_PUBLISH_LAMPORTS})`);
+      const specRent = Number(await l1.getMinimumBalanceForRentExemption(BigInt(dm.LAYOUT.IndexSpec.size)).send());
+      t.check(relayInfo.perPublishLamports === specRent + PUBLISH_FEE_LAMPORTS, `GET /api/relay says a publish costs ${relayInfo.perPublishLamports} lamports (the cluster's rent for ${dm.LAYOUT.IndexSpec.size} bytes, ${specRent}, plus two signatures)`);
       if (!t.check(!(relayInfo.remainingToday <= 0), `the relay has sponsored publishes left today (${relayInfo.remainingToday ?? "not stated"})`)) return;
       out.balances.relayer = { address: relayInfo.relayer, before: await balance(relayInfo.relayer) };
       countBefore = (await chain.registry()).indexCount;
