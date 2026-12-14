@@ -23,7 +23,7 @@
   "vars": {
     "DEPTHMARK_API_URL": "https://api.ansht.in/depthmark",
     "DEPTHMARK_PROGRAM_ID": "4n32ENpsAYucUnNH61Gq7Xuac2tde23iZ9f1rUZkcpvb",
-    "L1_RPC_URL": "https://api.devnet.solana.com",
+    "L1_RPC_URL": "https://rpc.magicblock.app/devnet",
     "ER_RPC_URL": "https://devnet-as.magicblock.app",
     "RELAY_MAX_PER_DAY": "5",
     "RELAY_MAX_PER_WALLET": "2",
