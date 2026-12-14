@@ -1,6 +1,110 @@
 # Cost
 
-What running Depthmark costs and where each number comes from. Nothing here was measured on devnet or mainnet. **Local** means measured by `scripts/local-e2e.mjs` on MagicBlock's own software run on this machine (`rollup-kit/scripts/local-rollup.sh`: a Solana test validator carrying MagicBlock's programs, the rollup from `@magicblock-labs/ephemeral-validator` 2.0.3 with 50 ms slots, and Hydra's crank runner when asked); devnet's fees, free allowances and timings may differ.
+What running Depthmark costs and where each number comes from. Three sources, named in each section:
+
+* **Devnet**: read on 14 Dec 2026 from Solana devnet (`https://rpc.magicblock.app/devnet`), from the live service (`GET https://api.ansht.in/depthmark/status`) and from the live relay (`GET https://depthmark.ansht.in/api/relay`). Nothing here was measured on mainnet.
+* **Local**: measured on 10 and 11 Dec 2026 by `scripts/local-e2e.mjs` on MagicBlock's own software run on one machine (`rollup-kit/scripts/local-rollup.sh`, configured at 50 ms a slot).
+* **LiteSVM**: compute units from the program's test suite.
+
+## Rent on Solana devnet
+
+Rent is the cluster's to set. Ask it:
+
+```sh
+curl -s https://rpc.magicblock.app/devnet -H 'content-type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"getMinimumBalanceForRentExemption","params":[1560]}'
+```
+
+On 14 Dec 2026 devnet answers 2,575 lamports for each byte of `size + 128`.
+
+| Account | Bytes | Lamports on devnet | Paid by | Comes back |
+| --- | ---: | ---: | --- | --- |
+| `Registry` | 256 | 988,800 | admin | no |
+| `Payer` (delegated at creation; keeps 32 token-page and 64 level-page nonces) | 784 | 2,348,400 | admin | no |
+| `IndexSpec` | 1,560 | 4,346,600 | the admin for ids 2, 3 and 4; the relayer for a visitor's index | at `CloseIndex`, to whoever paid |
+
+The registry and the three persistent IndexSpecs hold exactly these amounts (`getMultipleAccounts`, 14 Dec 2026, about 11:00 UTC). The local test validator charges 6,960 lamports a byte, which makes an IndexSpec 11,748,480 lamports. Earlier versions of these documents used that figure for devnet. It is wrong there.
+
+## One sponsored publish on devnet
+
+Fees are 5,000 lamports a signature on Solana and 0 in the rollup.
+
+| Who | Pays | Lamports | Comes back |
+| --- | --- | ---: | --- |
+| Relayer | the IndexSpec's rent | 4,346,600 | yes, at `CloseIndex` |
+| Relayer | two signatures of `CreateIndex` (its own and the creator's) | 10,000 | no |
+| Reporter | `SetWeights`, the first weights | 5,000 | no |
+| Reporter | `SetWeights` with no constituents, the suspension at the end of the time-to-live | 5,000 | no |
+| Admin | `RetireIndex` and `CloseIndex` (`scripts/reclaim.mjs`) | 10,000 | no |
+| Visitor | nothing | 0 | |
+
+`GET /api/relay` reports `perPublishLamports` 4,356,600: the rent the cluster names plus the two signatures.
+
+The two publishes of 14 Dec 2026 (index ids 5 and 6, see the README's journey record) show these amounts on chain. The relayer went from 100,000,000 lamports to 95,643,400, then to 91,286,800. Both closes returned 4,346,600 each, and it now holds 99,980,000: two publishes cost it 20,000 lamports. The reporter paid 5,000 for each `SetWeights`. Both indices were retired before their time-to-live, so neither paid the suspension. One visitor index cost all keys together 25,000 lamports.
+
+In the rollup the payer rents an index state and one crank while the index is served and gets both back when the service closes them. The payer's rollup balance was 201,558,448 lamports at 09:22 UTC and at 10:52 UTC on 14 Dec 2026. In between, three cranks ran every 8 seconds and the state and crank of index 6 were made and closed. What Hydra charges for a crank run over a longer period was not measured.
+
+## The relayer per day
+
+The limits are in `deploy/cloudflare/wrangler.json`: `RELAY_MAX_PER_DAY` 5, `RELAY_MAX_PER_WALLET` 2, `RELAY_MIN_LAMPORTS` 20,000,000.
+
+| Per UTC day, at most | Lamports | SOL |
+| --- | ---: | ---: |
+| Fees, gone for good (5 publishes) | 50,000 | 0.00005 |
+| Rent locked until the indices are closed (5 publishes) | 21,733,000 | 0.021733 |
+
+* The relayer was funded with 0.1 SOL on 14 Dec 2026 and holds 99,980,000 lamports. With nothing reclaimed it can pay for 19 publishes before its balance is under the 20,000,000 floor: the 19th starts at 21,561,200. The relay then answers 503 "Sponsor wallet is empty today".
+* The daily limit is seldom the binding one. The service serves at most 5 indices (`maxLive` on `/status`), 3 of them persistent, so 2 visitor indices at a time. `POST /v1/admit` refuses a third before the relayer pays. A place frees when a visitor index reaches its time-to-live (`VISITOR_TTL_S`, 48 hours by default) or is retired.
+* The rent comes back only when someone runs `scripts/reclaim.mjs`. Nothing does that on a schedule.
+* The per-wallet limit is not a spending bound. Wallets are free to make.
+
+## CoinGecko calls on devnet
+
+From `GET https://api.ansht.in/depthmark/status` on 14 Dec 2026, 10:52 UTC:
+
+| Field | Value | Meaning |
+| --- | ---: | --- |
+| `budget.monthly` | 330,000 | the service's allowance for 30 days (`CG_MONTHLY_BUDGET`) |
+| `budget.plannedPerMonth` | 270,000 | the most its own polling may spend. `Budget::plan` refuses to start on a plan above the allowance |
+| `budget.perMinute` | 200 | calls a minute |
+| `budget.usedThisMonth` | 399 | calls counted so far. The count is kept in memory and starts again when the service restarts |
+| `preview.callsPerMonth` | 60,000 | what the plan leaves for previews: 330,000 less 270,000 |
+| `preview.callsPerHour` | 300 | previews' hourly allowance. The floor of 300 applies, because 60,000 over 720 hours is 83 |
+| `preview.usedThisMonth` | 58 | calls previews have made, counted the same way |
+
+How the plan is built (`Config::polls` in `services/depthmarkd/src/run.rs`):
+
+* **Prices.** One `tokens/multi` call for every 30 distinct mints of the served indices, every price tick. The plan assumes the worst case: 5 served indices of 25 tokens with none shared, which is 5 calls a tick. At one tick a minute that is 216,000 calls in 30 days.
+* **Depth.** 300 calls for each persistent index, every depth pass: 900 a pass for three. A visitor's index is not measured again after its preview.
+* 270,000 planned less 216,000 for prices leaves 54,000 for depth, which is 60 passes in 30 days: one every 12 hours. The VM's env file was not read for this document, so the two intervals are inferred from the planned total.
+* A preview is counted at 200 calls before it runs and at what it made afterwards. A preview's result is kept for 600 seconds and reused for the same rule. By 10:52 UTC the `depin` previews of the day's journey runs had made 58 calls in total.
+
+The three persistent indices hold 44 constituents today (5, 19 and 20), 43 distinct tokens, so a price tick makes 2 calls, not the planned 5.
+
+Earlier audit runs (11 Dec 2026, `depthmarkd audit ... --universe 15 --control`, `docs/depth-audit.md`): a pass over a 15-coin sector took 53 calls (meme coins), 33 (AI agents) and 75 (xStocks). Those passes also read the trades of every eligible pool for comparison.
+
+## Pool accounts
+
+A depth pass reads its concentrated pools from a mainnet RPC (`POOLS_RPC_URL`, else Solana's public endpoint): two batched `getMultipleAccounts` reads, the pools and then the tick or bin arrays their walks reach, 100 accounts a call. Reads only, no fee.
+
+## In the rollup (local)
+
+The payer rents every rollup-only account at `(len + 60) * 32` lamports; each was measured to the lamport on 10 Dec and on 11 Dec, and again at the nonces (`local-e2e.mjs`, 11 Dec, late: see the README for the runs).
+
+| Account | Bytes | Lamports | Comes back |
+| --- | ---: | ---: | --- |
+| `TokenBoard` page (150 tokens) | 9,616 | 309,632 | no: pages stay |
+| `LevelBoard` page (128 levels) | 9,232 | 297,344 | no |
+| `IndexState` (with its cranks' nonces) | 1,464 | 48,768 (48,256 at 1,448 bytes before) | at `CloseState`, exactly |
+| A Hydra crank of `UpdateLevel` over one board page | 322 | 12,224 (11,168 at 289 bytes before the scheduled instruction carried the payer) | at `CancelCrank`, exactly (over four pages it would be 421 bytes and 15,392, computed) |
+
+* Fees: 5,000 lamports a signature on Solana; 0 for every rollup transaction the script sent.
+* Commits: none. Depthmark never commits; its only delegated account is the payer, still delegated at the end of every run.
+* The payer's top-up (MagicBlock's delegated lamports transfer): 406 to 408 ms to confirm on Solana and 0.2 to 0.4 s more to reach the payer in the rollup: 614 and 620 ms from send on 11 Dec, 816 to 821 ms on 10 Dec. The service looks at the payer once a minute and, with feed-kit's in-flight check, sends nothing more while one is on its way.
+* A crank runs once an interval: one every 20 slots ran in 4 slots 20 apart, the first one interval after it was made (11 Dec). Cancelled after those 4 runs, it refunded its whole rent (11,168 lamports): the runs took nothing from it. At the nonces (11 Dec, late) the same: 4 runs in slots 207 to 267, then 12,224 lamports back, its whole rent. What the runner itself pays per run was not measured.
+* A refused make costs the payer nothing: in the `--squat` run five creates were refused with `AddressTaken` before the one that landed, and the payer still paid exactly one rent for each account.
+
+These local runs still scheduled a `Roll` crank. The service no longer does: it sends `Roll` itself once a state's base is 24 hours old, so an index has one crank.
 
 ## Compute units (LiteSVM)
 
@@ -18,41 +122,4 @@ What running Depthmark costs and where each number comes from. Nothing here was 
 | `Roll` | 71,787 | 71,453 |
 | `Reseed`, a rebalance over 8 pages | 52,992 | 52,609 |
 
-A crank's instruction runs with the default 200,000 units: `UpdateLevel` and `Roll` fit with room to spare. `InitPage` pays the bump search over a random nonce, about 1,500 units a try (rollup-kit's README); the three above are one draw each.
-
-## Rent on Solana
-
-`(size + 128) * 6,960` lamports.
-
-| Account | Bytes | Lamports | Paid by | Comes back |
-| --- | ---: | ---: | --- | --- |
-| `Registry` | 256 | 2,672,640 | admin | no |
-| `Payer` (delegated at creation; keeps 32 token-page and 64 level-page nonces) | 784 | 6,347,520 (1,002,240 at 16 bytes before the nonces) | admin | no |
-| `IndexSpec` | 1,560 | 11,748,480 (the same measured, local) | the relayer, for the creator | at `CloseIndex`, to whoever paid: exactly, local |
-
-## In the rollup (local)
-
-The payer rents every rollup-only account at `(len + 60) * 32` lamports; each was measured to the lamport on 10 Dec and on 11 Dec, and again at the nonces (`local-e2e.mjs`, 11 Dec, late: see the README for the runs).
-
-| Account | Bytes | Lamports | Comes back |
-| --- | ---: | ---: | --- |
-| `TokenBoard` page (150 tokens) | 9,616 | 309,632 | no: pages stay |
-| `LevelBoard` page (128 levels) | 9,232 | 297,344 | no |
-| `IndexState` (with its cranks' nonces) | 1,464 | 48,768 (48,256 at 1,448 bytes before) | at `CloseState`, exactly |
-| A Hydra crank of `UpdateLevel` or `Roll` over one board page | 322 | 12,224 (11,168 at 289 bytes before the scheduled instruction carried the payer) | at `CancelCrank`, exactly (over four pages it would be 421 bytes and 15,392, computed) |
-
-* Fees: 5,000 lamports a signature on Solana; 0 for every rollup transaction the script sent.
-* Commits: none. Depthmark never commits; its only delegated account is the payer, still delegated at the end of every run.
-* The payer's top-up (MagicBlock's delegated lamports transfer, 0.1 SOL by default): 406 to 408 ms to confirm on Solana and 0.2 to 0.4 s more to reach the payer in the rollup: 614 and 620 ms from send on 11 Dec, 816 to 821 ms on 10 Dec. The service looks at the payer once a minute and, with feed-kit's in-flight check, sends nothing more while one is on its way.
-* A crank runs once an interval: one every 20 slots ran in 4 slots 20 apart, the first one interval after it was made (11 Dec). Cancelled after those 4 runs, it refunded its whole rent (11,168 lamports): the runs took nothing from it. At the nonces (11 Dec, late) the same: 4 runs in slots 207 to 267, then 12,224 lamports back, its whole rent. What the runner itself pays per run was not measured.
-* A refused make costs the payer nothing: in the `--squat` run five creates were refused with `AddressTaken` before the one that landed, and the payer still paid exactly one rent for each account.
-
-## CoinGecko calls
-
-From the live audit of 11 Dec 2026 (`depthmarkd audit ... --universe 15 --control`, `docs/depth-audit.md`): a pass over a 15-coin sector took 53 calls (meme coins), 33 (AI agents) and 75 (xStocks). Those passes also read the trades of every eligible pool for comparison. Without `--control` a pool walked on chain needs no trades call, so the xStocks pass would take about 41 (75, less its 53 tapes, plus the 19 concentrated pools it could not walk; computed, not run).
-
-The service plans prices once a minute for up to 60 tokens (two `tokens/multi` calls: 86,400 a month) and a depth pass every two hours planned at 300 calls (108,000 a month): 194,400 of a pro key's 500,000. `Budget::plan` refuses a plan the key cannot carry. Previews get what is left.
-
-## Pool accounts
-
-A depth pass reads its concentrated pools from a mainnet RPC (`POOLS_RPC_URL`, else Solana's public endpoint): two batched `getMultipleAccounts` reads, the pools and then the tick or bin arrays their walks reach, 100 accounts a call. Reads only, no fee.
+A crank's instruction runs with the default 200,000 units: `UpdateLevel` fits with room to spare. `InitPage` pays the bump search over a random nonce, about 1,500 units a try (rollup-kit's README); the three above are one draw each.

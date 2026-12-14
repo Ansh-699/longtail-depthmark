@@ -10,7 +10,18 @@
 | `POST /api/relay` | A `CreateIndex` its creator signed. The relayer pays the fee and the rent |
 | `GET /api/relay` | `{relayer, lamports, remainingToday, perWallet, perPublishLamports}` |
 
-The level on an index page does not pass through the Worker: the browser reads it from the MagicBlock rollup. The page policy lets the browser reach this host, `https://api.devnet.solana.com` and `https://devnet-as.magicblock.app`, and nothing else. There is no `/embed`.
+The level on an index page does not pass through the Worker: the browser reads it from the MagicBlock rollup. The page policy lets the browser reach this host, `https://api.devnet.solana.com` and `https://devnet-as.magicblock.app`, and nothing else. There is no `/embed`: the Worker answers 404 for it.
+
+On 14 Dec 2026 the deployment has the relayer's key, the database and the service token, so previews and publishing are open. The relayer is `DfGZ1sSVUGdrXkTR3V2h6QYJq6S4YVmjD9cpskbAHF1r`.
+
+## Two Solana endpoints
+
+The browser and the Worker reach Solana devnet through different nodes.
+
+* The browser reads the registry and the IndexSpecs from `https://api.devnet.solana.com`. `frontend.py` builds that address into the site and the page policy allows it.
+* The Worker's `L1_RPC_URL` is `https://rpc.magicblock.app/devnet`. It reads the relayer's balance and the rent there and sends `CreateIndex` through it. The public Solana node refuses requests from Cloudflare Workers, and the project's Helius key is used up.
+
+`ER_RPC_URL` is set in `wrangler.json` and the Worker does not read it today.
 
 ## The relay
 
@@ -29,7 +40,7 @@ The relayer's signature completes the transaction, so whoever holds it can land 
 
 Compute budget instructions other than a unit limit and a unit price are refused, and the price is capped at 10,000 micro-lamports a unit.
 
-One publish takes the IndexSpec's rent, which returns when the index is closed, and 10,000 lamports for two signatures. `perPublishLamports` is that sum: the Worker asks the cluster for the rent of an IndexSpec's size and keeps the answer for an hour. On devnet it is 4,346,600 + 10,000 lamports today.
+One publish takes the IndexSpec's rent, which returns when the index is closed, and 10,000 lamports for two signatures. `perPublishLamports` is that sum: the Worker asks the cluster for the rent of an IndexSpec's size (1,560 bytes) and keeps the answer for an hour. On devnet on 14 Dec 2026 it is 4,346,600 + 10,000 lamports. `docs/cost.md` has the cost per day.
 
 ## Configuration
 
@@ -40,15 +51,22 @@ Secrets, set with `wrangler secret put <NAME> --config wrangler.json` and never 
 * `SERVICE_TOKEN`: the same value the index service has. Needed for previews and for publishing.
 * `RELAYER_KEYPAIR_JSON`: the relayer's key as a JSON array of 64 bytes. Needed for publishing.
 
-D1 database `longtail-depthmark`, binding `DB`, holds the publish reservations and the preview counts (`workers/migrations/0001_init.sql`). It exists and `wrangler.json` names it. A new migration is applied with:
+D1 database `longtail-depthmark`, binding `DB`, holds two tables (`workers/migrations/0001_init.sql`). It stores no market data. It exists and `wrangler.json` names it.
+
+| Table | Columns | Holds |
+| --- | --- | --- |
+| `relays` | `spec` (primary key), `identity`, `signature`, `created_at`, `state` | One row for each IndexSpec the relayer pays for. `identity` is `wallet:<creator>`. `state` is `inflight` while the transaction is being sent and `sent` once the node took it. A refused send deletes the row. A `sent` row is never deleted |
+| `preview_hits` | `key` (primary key), `n`, `hour` | Previews one client made in one UTC hour. `key` is a SHA-256 of the client's network and the hour. Rows of past hours are deleted |
+
+A new migration is applied with:
 
 ```sh
 wrangler d1 migrations apply longtail-depthmark --remote --config wrangler.json
 ```
 
-### Read-only deployment
+### A deployment without the relayer's key
 
-Without `RELAYER_KEYPAIR_JSON` the site is read-only: pages and the `GET /api/*` reads work, and `GET /api/relay` and `POST /api/relay` answer 503 `{"error": "Publishing is not open yet."}`. Build the site with `NEXT_PUBLIC_RELAYER` unset, so it offers no publishing. Previews need only the database and `SERVICE_TOKEN`; without either, `POST /api/preview` answers 503 `{"error": "Previews are not open yet."}`.
+This is not the state of the live site. Without `RELAYER_KEYPAIR_JSON` nothing can be published: pages and the `GET /api/*` reads work, and `GET /api/relay` and `POST /api/relay` answer 503 `{"error": "Publishing is not open yet."}`. Build the site with `NEXT_PUBLIC_RELAYER` unset, so it offers no publishing. Previews need only the database and `SERVICE_TOKEN`; without either, `POST /api/preview` answers 503 `{"error": "Previews are not open yet."}`.
 
 ## Build and verify
 
@@ -59,7 +77,7 @@ NEXT_PUBLIC_RELAYER=<relayer address> python3 prepare.py
 wrangler deploy --config wrangler.json --dry-run
 ```
 
-`prepare.py` builds the Next.js app and captures five shells and the static files into `public/`. It sets every public setting itself: the program id comes from `wrangler.json`, the RPC endpoints are Solana devnet and the MagicBlock devnet rollup, and `/api` is same-origin. Only `NEXT_PUBLIC_RELAYER` is read from the environment. The build stops if `NEXT_PUBLIC_DEMO` or `NEXT_PUBLIC_MARKET_DATA` is set, or if a shell lacks the CoinGecko attribution or carries a label of the fixture demo or the retired reserve estimator. Wrangler bundles `workers/src`; nothing else is compiled.
+`prepare.py` builds the Next.js app and captures five shells and the static files into `public/`. It sets every public setting itself: the program id comes from `wrangler.json`, the browser's RPC endpoints are `https://api.devnet.solana.com` and `https://devnet-as.magicblock.app`, and `/api` is same-origin. Only `NEXT_PUBLIC_RELAYER` is read from the environment. The build stops if `NEXT_PUBLIC_DEMO` or `NEXT_PUBLIC_MARKET_DATA` is set, or if a shell lacks the CoinGecko attribution or carries a label of the fixture demo or the retired reserve estimator. Wrangler bundles `workers/src`; nothing else is compiled.
 
 ## Publish
 

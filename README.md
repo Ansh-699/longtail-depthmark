@@ -1,57 +1,167 @@
 # Depthmark · Long Tail Analytics, Data & Media
 
-**How much of a $100,000 sector basket could you sell before a pool moves 2%?** Depthmark builds two portfolios from the same Solana tokens. One weights tokens by market cap. The other weights them by modeled exit liquidity. A thin constituent can constrain the whole portfolio even when the sector looks deep.
+**How much of a sector could you sell before its pools move 2%?** Depthmark builds two indices from the same Solana tokens. One weights each token by market cap. The other weights it by the dollars a seller could take out of its liquidity pools before the price falls 2%. The gap between the two shows where market cap is not backed by liquidity.
 
-[Explore the sectors](https://depthmark.ansht.in) · [Test a basket](https://depthmark.ansht.in/i/1) · [Read the method](https://depthmark.ansht.in/methodology) · [Cloudflare build](deploy/cloudflare/README.md)
+It runs on Solana devnet with real mainnet tokens, measured from CoinGecko and GeckoTerminal data. Solana holds each index's rule and weights. Prices and levels live in a MagicBlock rollup, where the program computes every level on chain about every 8 seconds. A visitor can publish an index of their own with a wallet that holds no SOL.
 
-## Try a venue outage
-
-1. Pick a sector on the animated surface. Compare the charts and weight changes. Both charts apply current weights to past closes. They cannot show what a historical investor would have earned with different weights.
-2. Enter a dollar amount in **Can the whole basket exit?** Each token can cover at most its own share. The two meters show how much can be covered if partial exits are allowed. **First limit** names the token that would run out first if you kept the portfolio in exact proportions.
-3. Select **Test worst single outage**. Depthmark removes each exchange in turn and shows which would add the largest shortfall for the liquidity-weighted portfolio. If none adds a shortfall, try a larger amount. Remove multiple venues manually, then follow the limiting token to inspect individual pools.
-4. Adjust the weighting rule, pin the result and compare turnover before sharing a script-free chart.
-
-The read-only site measures meme coins, Solana DeFi and xStocks from live CoinGecko and GeckoTerminal data. Rust compiled to WebAssembly applies the selection rules. The site uses constant-product reserve estimates. Concentrated liquidity, fees, routing, other orders and private liquidity can change actual proceeds. These numbers are estimates, never executable quotes.
-
-The separate program and service support publishing an index from a rule. Solana holds the rule and the weights Depthmark chose. Prices and levels live in a MagicBlock ephemeral rollup, where the level is computed on chain from a token price board and can be read by other rollup programs through a small reader crate.
+[Live site](https://depthmark.ansht.in) · [AI agents](https://depthmark.ansht.in/i/ai-agents-2) · [Solana meme coins](https://depthmark.ansht.in/i/solana-meme-coins-3) · [xStocks](https://depthmark.ansht.in/i/xstocks-4) · [Publish an index](https://depthmark.ansht.in/create) · [Method](https://depthmark.ansht.in/methodology)
 
 Built for the Analytics, Data & Media track.
 
-To exercise publishing with live CoinGecko measurements, follow the [signed browser rehearsal](docs/runbook.md#publish-from-chrome-on-an-isolated-rollup). It uses local Solana, MagicBlock, Hydra, Wrangler and D1. The disposable identity is confined to a temporary build. The normal login is email through Privy and the creator signs with the linked embedded Solana wallet.
+## What you can do on the live site
 
-The interactive 3D surface highlights up to three active sectors with the lowest sellable shares. Select a marker to compare its cash estimate, market cap and backtest. The percentages come from each snapshot. The moving waves illustrate the comparison, and the chart below applies today’s weights to historical daily closes. The controls work by keyboard, and motion pauses when the surface is offscreen or the tab is hidden. Reduced motion starts the scene paused.
+As of 14 Dec 2026. Each step below was run that day. The record is under [The journey](#the-journey-recorded-on-14-dec-2026).
+
+1. **Read an index and its gap against cap weighting.** Open [xStocks](https://depthmark.ansht.in/i/xstocks-4). The page shows the sellable-weighted level, the cap-weighted level and the gap between them. Your browser reads the level from the rollup account every 2 seconds and links to the accounts on the explorer. The table lists the weights stored on Solana for each token beside its estimated sellable value and market cap. Enter a dollar amount under "Can the whole basket exit?" to see how much of a sale each weighting covers and which token runs out first.
+2. **Open a token's pools.** Select a token in the table. Its page lists every pool Depthmark looked at, what the pool is worth at the index's impact, and how that was found: by the constant-product formula, walked on chain tick by tick or bin by bin, measured from trades, or not counted, with the reason. Untick a pool to see the token's exit ratio without it.
+3. **Preview a rule.** On [/create](https://depthmark.ansht.in/create) pick one or more CoinGecko categories (862 on 14 Dec 2026), set the cap, the impact and the filters, and select "Preview rule". The service measures the sector and answers with the tokens and both sets of weights. No wallet and no login. One network address gets 12 previews an hour.
+4. **Publish it with a wallet that holds no SOL.** Connect a Wallet Standard wallet set to devnet, name the index and select "Publish". The wallet signs one `CreateIndex` transaction as its creator. The site's relayer pays the fee and the rent. In the recorded run the index was active on Solana 7 seconds after it was published and had a level in the rollup after 14 seconds.
+
+A published index gets a page at `/i/<id>` and a row in the home page's table. The service posts its prices and the program computes its level for its time-to-live (`VISITOR_TTL_S`, 48 hours by default). It keeps the weights of its preview. Then the service suspends it and the operator reclaims its rent. The relayer pays for 5 publishes a day and 2 per wallet, and the service serves 2 visitor indices at a time.
+
+## What is running
+
+| Piece | Where | Does |
+| --- | --- | --- |
+| Program [`4n32ENps…kcpvb`](https://explorer.solana.com/address/4n32ENpsAYucUnNH61Gq7Xuac2tde23iZ9f1rUZkcpvb?cluster=devnet) | Solana devnet and MagicBlock's `devnet-as` rollup | Stores rules and weights on Solana. Holds prices and computes levels in the rollup |
+| `depthmarkd` (Rust) | a VM, behind `https://api.ansht.in/depthmark` | Measures depth from CoinGecko and from mainnet pool accounts, sets weights on Solana, posts prices to the rollup once a minute, answers the read API, previews and the relay's admission question |
+| Worker `longtail-depthmark` | Cloudflare, `https://depthmark.ansht.in`, with a D1 database | Serves the page shells, proxies `/api` to the service, and relays a visitor's `CreateIndex` |
+| One Hydra crank per served index | the rollup | Runs `UpdateLevel` every 800 slots, about 8 seconds at the measured slot time of 10 ms |
+| The browser | | Reads `/api` from the Worker, IndexSpecs from Solana devnet and the level page from the rollup |
+
+| Account | Address |
+| --- | --- |
+| Registry | [`EhV8LGu8…nduJh`](https://explorer.solana.com/address/EhV8LGu8KvaRMnZgJsAGGfUGozudrEbX9qnUtWhnduJh?cluster=devnet) |
+| IndexSpec 2, AI agents (5 tokens) | [`GijopP6x…g9AF5`](https://explorer.solana.com/address/GijopP6xYZXRcjrKQUn9dA3rUJ2mM1gaaJo5tSNg9AF5?cluster=devnet) |
+| IndexSpec 3, Solana meme coins (19 tokens) | [`AGc9xvEX…Emj9v`](https://explorer.solana.com/address/AGc9xvEXjNHgEsLLS9koL3aVNLmRZjjR7CxKZ6PEmj9v?cluster=devnet) |
+| IndexSpec 4, xStocks (20 tokens) | [`prZw2a4j…mkZMZ`](https://explorer.solana.com/address/prZw2a4jCaiHSoULG8nf4xmmUEX4hSoxnutxYamkZMZ?cluster=devnet) |
+| Level page 0, in the rollup only | [`26fwxfPw…ta3Gcw`](https://explorer.solana.com/address/26fwxfPwBmGW7KbohBN66gNEp1mkSEBEx68KrAta3Gcw?cluster=custom&customUrl=https%3A%2F%2Fdevnet-as.magicblock.app) |
+| Relayer, pays for visitors' publishes | [`DfGZ1sSV…AHF1r`](https://explorer.solana.com/address/DfGZ1sSVUGdrXkTR3V2h6QYJq6S4YVmjD9cpskbAHF1r?cluster=devnet) |
+| Reporter, signs weights and prices | [`dSjk7nEM…yX9v1`](https://explorer.solana.com/address/dSjk7nEME1LPchHL7EsqgNdaAw7YKpEej83PJuyX9v1?cluster=devnet) |
+
+The tokens are mainnet tokens. Devnet holds no copies of them: the program stores each mint address as an identifier next to its posted price. The SOL involved is devnet SOL.
+
+Live state, without a browser:
+
+```sh
+curl -s https://depthmark.ansht.in/api/indices          # the indices, their levels and slugs
+curl -s https://api.ansht.in/depthmark/status           # served ids, slotMs, CoinGecko budget, payer and reporter balances
+curl -s https://depthmark.ansht.in/api/relay            # the relayer, its balance, publishes left today
+```
 
 ## Screenshots
 
-The local Rust demo generates synthetic snapshots for reproducible screenshots. The deployed reader requires fresh market data and has no sample fallback.
+Taken from the live site on 14 Dec 2026 at 11:09 UTC with headless Chrome, 1280 px wide.
 
-| Live interface with sample sectors | Basket coverage at both weights |
+| Home: three persistent indices read from chain | `/create` with a `depin` preview loaded |
 | --- | --- |
-| ![Sector comparison and animated surface](docs/screenshots/leaderboard.png) | ![Both basket exit estimates](docs/screenshots/index-page.png) |
-| ![Combined venue outages](docs/screenshots/venues.png) | ![Rule comparison and turnover](docs/screenshots/comparison.png) |
+| ![The home page with the sellable share of three sectors and the index table](docs/screenshots/live-home.png) | ![The rule form, six selected tokens with both weights, and the sponsor line](docs/screenshots/live-create-preview.png) |
 
-## Try the demo
+| A token's pools and how each was measured | The xStocks index page |
+| --- | --- |
+| ![Pool availability and pool measurements of one constituent](docs/screenshots/live-token-pools.png) | ![Level, gap, basket exit test and the weights stored on Solana](docs/screenshots/live-index-xstocks.png) |
 
-After the dependency installs in [Setup](#setup), run `pnpm demo:api` and `pnpm demo:web` in separate terminals. Open [the leaderboard](http://127.0.0.1:3100). Search for a sector or sort by sellable share, gap against market cap, level, seven-day return, name or token count. Use the 7D, 14D or 30D window and inspect a close with the pointer, touch or arrow keys. The demo uses local fixtures, disables Privy and cannot sign transactions.
+## The journey, recorded on 14 Dec 2026
 
-| Invented sector | Constituents | Sellable share at 2% impact |
-| --- | ---: | ---: |
-| [AI agents](http://127.0.0.1:3100/i/1) | 7 | 0.010% |
-| [Cloud compute](http://127.0.0.1:3100/i/2) | 6 | 0.016% |
-| [Data networks](http://127.0.0.1:3100/i/3) | 5 | 0.017% |
+`scripts/real-journey.mjs` ran against the deployed site, the live service, Solana devnet and the rollup. Nothing was mocked. It ran in two parts: the chain part from 09:22 to 09:24 UTC and the browser part from 10:36 to 10:38 UTC. All 18 steps passed. `docs/runbook.md` has the commands.
 
-The Rust service computes all three from the same selection rule, pool measurements and daily price history. Shared tokens use the same mint and prices across sectors. In **Create index**, pin AI agents, then change **Sample sector** to Cloud compute to compare the additions, removals and allocation changes while holding the other settings fixed.
+| Step | What was checked | Result |
+| ---: | --- | --- |
+| | **The chain (reads only)** | |
+| 1 | The registry belongs to the program and is in rollup mode. The rollup's identity is the registry's validator | PASS |
+| 2 | Indices 2, 3 and 4 are active on Solana with weights. The service reports the same accounts and weights | PASS |
+| 3 | All 44 constituents are mints that exist on Solana mainnet, under the Token or Token-2022 program | PASS |
+| 4 | Each level slot is fresh and live. The level page exists in the rollup and not on Solana | PASS |
+| 5 | Two samples 91 seconds apart: every index's `seq` rose by 11, and prices were posted | PASS |
+| 6 | The level recomputed from the index state and the token board equals the level slot, 0 atoms apart, for all three | PASS |
+| 7 | Three board prices per index are within 3% of GeckoTerminal's token price | PASS |
+| 8 | The last 20 transactions on the level page: 20 `UpdateLevel` runs by a Hydra crank, 0 by the reporter | reported |
+| | **Preview and publish (headless Chrome on the live site)** | |
+| 9 | `/create` talks only to the site, Solana devnet and the rollup, and loads no Privy code | PASS |
+| 10 | Preview of a `depin` rule: the answer carries the form's rule byte for byte and selects 5 tokens. 20 pools were walked on chain, 3 valued by formula, 123 not counted | PASS |
+| 11 | A wallet holding 0 lamports connects and publishes. It is asked to sign once: one `CreateIndex` with the relayer as fee and rent payer. The relay answers 200 with a signature | PASS |
+| 12 | On Solana the transaction is finalized, paid by the relayer and created by the wallet. The index is a draft, then active after 7 seconds, with the preview's 5 tokens and weights | PASS |
+| 13 | In the rollup the index has a level (1,000.00, `seq` 1) 14 seconds after the publish, and `seq` rises again. The wallet still holds 0 lamports | PASS |
+| 14 | The same signed request sent again gets the same signature. The registry's count stays at 6: no second index | PASS |
+| | **Pages** | |
+| 15 | `/i/6` and `/i/2` show the level slot's level and `seq`, and link the IndexSpec and the level page on the explorer | PASS |
+| 16 | The constituents tables show the IndexSpec's weights, basis point for basis point | PASS |
+| 17 | Every page credits CoinGecko, and none calls its data a sample, an estimate of reserves or a backtest close. 102 requests in the visit, none to another origin | PASS |
+| 18 | The home page lists indices 2, 3 and 4 at their level slots' levels (989.15, 1,006.16 and 993.26) | PASS |
 
-1. On the AI agents index, open **What if a trading venue goes offline?** and remove Raydium. The sample sector loses 53.01% of its measured liquidity. Select **Reset venues** to restore the original measurement.
-2. Select AAA in the constituents table. Uncheck its two pools separately and together to see how each contributes to its exit ratio.
-3. Select **Adjust this rule** on the index page or open the [rule editor](http://127.0.0.1:3100/create). Pin the seven-token preview and lower the maximum to five. FFF and III leave the sector and 17.91% of the sellable portfolio changes hands. Open **Rule JSON** to copy the rule or open it in another tab. Draft links contain only the rule, never the underlying prices.
-4. Select **Embed this chart** on the index page to copy the script-free embed code.
+Two notes on the record. In step 2 the service's category route was not deployed yet at 09:22 UTC, so the rules' categories were not checked against CoinGecko's list in that run; the route is live now. In step 10 the answer came in 2 seconds because the service reused the measurement it had made for the same rule at 10:34:54 UTC.
+
+What that run left on chain:
+
+| What | Explorer |
+| --- | --- |
+| The wallet, 0 lamports before and after | [`FS3mjqHE…pS7Bg`](https://explorer.solana.com/address/FS3mjqHE4YeZuLu9RDCj1qubaAoh1vMoDFjF6FHpS7Bg?cluster=devnet) |
+| `CreateIndex` for index 6, 10:37:22 UTC. Fee payer: the relayer. Fee: 10,000 lamports | [`5DJUyTVJ…1j6AW`](https://explorer.solana.com/tx/5DJUyTVJXCdrQPUdZbuP2HDLiuE4cZDn99HYeqKtNo71xYXTrjD8apAF4NhyQPoDGcSReCVazk9QGZRFPct1j6AW?cluster=devnet) |
+| Its IndexSpec, 4,346,600 lamports of rent paid by the relayer | [`2hLwYmWv…RQyrx`](https://explorer.solana.com/address/2hLwYmWvW3zHob5G6KAd8EyWM8eE9Hm8XcQpADSRQyrx?cluster=devnet) |
+| Its first weights: `SetWeights` by the reporter, 10:37:28 UTC | [`3sogmSjq…9MdwQ`](https://explorer.solana.com/tx/3sogmSjqTrm2fdDiNWpEmxi7nNzkAkZoZSw3k8poDKvxLKDJE4XttE8ba45yYtbD6BfjhYggYskaCz5p2fH9MdwQ?cluster=devnet) |
+| Its index state, in the rollup | [`G36trdYj…REJvnD`](https://explorer.solana.com/address/G36trdYjVdomfodunkPkXMN8JzvCyZ7VsBp1hLREJvnD?cluster=custom&customUrl=https%3A%2F%2Fdevnet-as.magicblock.app) |
+
+**Both test indices were retired the same hour.** The table on the live site shows ids 2, 3 and 4. Index 6 came from the recorded run. Index 5 came from an earlier run of the same script at 10:35 UTC, with another throwaway wallet; its evidence file was overwritten by the recorded run, so only its transactions are listed. The registry's admin sent `RetireIndex` and `CloseIndex` for both, the two steps `scripts/reclaim.mjs` sends. Each close returned 4,346,600 lamports to the relayer. The IndexSpec accounts and the state of index 6 no longer exist (read at 11:00 UTC), so their explorer pages show empty accounts.
+
+| Index | `CreateIndex` | `SetWeights` | `RetireIndex` | `CloseIndex` |
+| ---: | --- | --- | --- | --- |
+| 5 | [10:35:01](https://explorer.solana.com/tx/3MiGcB5AzXS7RaJFQM9w1qhWXgP3wcDWRjtXHCA58x7tJNtgcMbbFWgzxDMHnbBNvieLrCGQcdA8tQDoCKRYa8ga?cluster=devnet) | [10:37:03](https://explorer.solana.com/tx/4oWYxSeLc431wXtm2eAXusyTYxTjcRQGVziVrFnFN84BbzCZyAg6676Hpez5vkH1zfhxbw3DWGJ5qLoXtQbB6vWY?cluster=devnet) | [10:45:40](https://explorer.solana.com/tx/656ozdZUacwPcv62CoR9Ra8iQBVkJ2L3ge9m5yrQ8uyqfuPqv1sp2yPvks2GJCN3n1ThnEqixKDYWp4ykBvCHhvW?cluster=devnet) | [10:45:41](https://explorer.solana.com/tx/3Mojc6fnTtw64rZXhNvufiYSt8WGGxyPMrdia7wnQ4xjsqRhQ5tfdfTC5wzkbGzZ4qN7kMf5JC7JE1PSXyaFAiiD?cluster=devnet) |
+| 6 | [10:37:22](https://explorer.solana.com/tx/5DJUyTVJXCdrQPUdZbuP2HDLiuE4cZDn99HYeqKtNo71xYXTrjD8apAF4NhyQPoDGcSReCVazk9QGZRFPct1j6AW?cluster=devnet) | [10:37:28](https://explorer.solana.com/tx/3sogmSjqTrm2fdDiNWpEmxi7nNzkAkZoZSw3k8poDKvxLKDJE4XttE8ba45yYtbD6BfjhYggYskaCz5p2fH9MdwQ?cluster=devnet) | [10:45:43](https://explorer.solana.com/tx/46exos9tbz44bm5mNXrVzn361oMavCXagM9FMbHfhirDHqQ2LqdoyJa7aWr4XottBpF1E24B4Cv1ZDNCvi5K1HG7?cluster=devnet) | [10:45:45](https://explorer.solana.com/tx/5w4w5KKcaFQBvVDQFXeNSXV7MykwfJsyJMY3B9cgMnJNahK5emuUSf32uJqicoQiS14exuyjF74kbJ9q67cu1SV8?cluster=devnet) |
+
+Times are UTC on 14 Dec 2026, read from the transactions through public RPC. The relayer was funded with 100,000,000 lamports at 10:09 UTC and holds 99,980,000 after both publishes and both closes: the two publishes cost it 20,000 lamports in fees.
 
 ## What is verified and what is not
 
-On 13 December 2026, [Depthmark deployed on devnet](https://explorer.solana.com/tx/35d3XqbHNESBouY8QXAAbRshRkkJdtHMh8je69qthY1m3iqS2LZFkQ32WxX83fhwqHCWhAUyY52HSa4aFrHF7Ecq?cluster=devnet) after 91 deployment-specific checks. The downloaded binary matched the local build. On MagicBlock devnet-as the lifecycle passed 17 checks with five controlled prices. The script [created the index](https://explorer.solana.com/tx/5qitEgsbm4X2K8Upr5HMawtsmpVCh6hJC8vAzfn1irYzgRLrbHFzA1S5ZUy27JUw6LrvVUpXhe1V329ywJSyQpeQ?cluster=devnet), read the ephemeral level, [rebalanced it](https://explorer.solana.com/tx/5qRHt1p1emtsFGUV4UUiRYWZwba2x5RWZf8xM9zgNyNmu8fp4d6jmjv6JVkcgY5HwrHmi4tUZnQsbPAxRdtbTX8r?cluster=devnet), retired it and [closed it](https://explorer.solana.com/tx/4QJPjf1uQ3qYsFQYwpNLEjfcdoHgGLzjt56yyF1CJEWN27p7ykSFCo6NfNJfYqmNk2mB8RpyDoGcPKNDnK6UcCUT?cluster=devnet). It verified that the level page never existed on Solana. The public site remains read-only and uses live market data.
+### Verified on the live deployment, 14 Dec 2026
 
-The following results come from local runs on 10–12 Dec 2026. The live data checks read public pool accounts and market APIs. Those local runs submitted no devnet or mainnet transactions. The local rollup uses `rollup-kit/scripts/local-rollup.sh`, a Solana test validator with MagicBlock's programs, `@magicblock-labs/ephemeral-validator` 2.0.3 and, for the crank tests, Hydra's runner.
+* The 18 steps above.
+* The costs in [`docs/cost.md`](docs/cost.md): devnet's rent for each account, the relayer's and the reporter's balances before and after each transaction, and the CoinGecko budget the service reports.
+* `slotMs` on `/status` was 10.004. The crank period follows from it: 800 slots for 8 seconds.
+
+### Checked from this source tree, 14 Dec 2026
+
+| Command | Result |
+| --- | --- |
+| `pnpm typecheck` | exit 0 |
+| `pnpm test` | 103 tests in 12 files passed: the relay's checks, limits, replays and lost answers, the Worker's routes and page policy, the publish flow, the rule form, categories, the basket analysis, attribution, the client against the program's ABI fixtures |
+| `cargo test -p indexmath` | 35 passed |
+| `cargo test -p depthmarkd` | 121 passed, 6 ignored (the live tests, which need a CoinGecko key): the read API, previews, admission and capacity, visitor expiry, the sweep, the slot-time and crank arithmetic, the budget plan, recovery after a wipe against a mock RPC |
+| Fixture build, then `node scripts/smoke-app.mjs --demo` | 87 checks passed |
+| Fixture build, then `pnpm test:browser` (headless Chrome) | passed |
+| Fixture build and hosted build, each followed by `bash scripts/check-bundle.sh` | no secret name and nothing shaped like a key |
+| The six operator scripts as dry runs (the CI step) | exit 0 each |
+| `bash scripts/secret-scan.sh` | exit 0 |
+
+The program has not changed since 12 Dec 2026. Its LiteSVM suite (92 tests) was last run that day and is in the table further down.
+
+### Not verified
+
+* **A real wallet extension.** The journey's wallet is a Wallet Standard wallet injected by the script. Nobody has yet published with Phantom, Solflare or Backpack on a person's machine. What is unproven is such a wallet signing a devnet transaction whose fee payer is another key.
+* **A visitor index living out its time-to-live.** Both test indices were retired within 11 minutes. The suspension at the end of the 48 hours has run in tests only. The sweep after a retirement did run on devnet: the state of index 6 was gone from the rollup by 11:00 UTC.
+* **A full rollup restart.** Recovery after the rollup loses its pages has passed LiteSVM and mock RPC tests. MagicBlock's behaviour in a real restart is unobserved.
+* **A day of operation.** The service has run for hours, not days. A `Roll`, which is due 24 hours after an index is seeded, has not happened on devnet yet. The weekly rebalance has not happened either.
+* **Daily notes.** The note writer is in the repository and is not deployed.
+* **Time from publish to active.** It was 7 seconds in the recorded run and 122 seconds for index 5. The cause of the longer one was not investigated.
+* **The audit against an aggregator for today's tokens.** See the first limit below.
+
+### Known limits
+
+* **Depth is an estimate.** It leaves out fees and liquidity at private market makers. In the last audit (11 Dec 2026) it was within a factor of two of Jupiter's quote for 16 of 20 tokens; Jupiter gave no quote for one of the four others. [`docs/depth-audit.md`](docs/depth-audit.md) has the result and the command. The audit has not been run for the tokens the three indices hold today.
+* **AI agents holds exactly its minimum of 5 tokens.** An index halts when fewer than its minimum have a fresh price, so one stale price halts it. Indices 2, 3 and 4 hold a price fresh for 120 seconds (`max_age_s` in their states) and prices are posted every 60, so one missed post can be enough.
+* **`maxPerCreator` is stored and not enforced.** The registry holds the value 3. The program does not check it.
+* **Index ids are finite and `CreateIndex` is permissionless.** There are 8,191 ids and none is reused. The registry has counted 6. Anyone can use the rest up for fees alone. The service prices only the indices it admitted, so such indices cost it nothing, but the ids are gone. Fixing this needs a program upgrade.
+* **The limits on sponsored publishing are small on purpose.** 5 a day, 2 per wallet, 2 visitor indices served at a time. The per-wallet limit is not a security bound: wallets are free to make.
+* **Rent comes back to the relayer only when the operator runs `scripts/reclaim.mjs`.** Nothing runs it on a schedule.
+* **A visitor's index is never re-measured or rebalanced.** It keeps the weights of its preview until it ends.
+* **The 30-day chart is a backtest** of a set of weights over daily closes. It is not the on-chain level history. Levels start at 1,000 when an index is activated, which for the three persistent indices was 14 Dec 2026.
+* **No `/embed` on the hosted site.** The route exists in the app and the Worker does not serve it.
+* **Devnet only.** Nothing here has been deployed to or measured on mainnet. A public launch redistributes a derived index and needs an agreement with CoinGecko first.
+
+### Earlier runs, 10 to 13 Dec 2026
+
+On 13 December 2026, [Depthmark deployed on devnet](https://explorer.solana.com/tx/35d3XqbHNESBouY8QXAAbRshRkkJdtHMh8je69qthY1m3iqS2LZFkQ32WxX83fhwqHCWhAUyY52HSa4aFrHF7Ecq?cluster=devnet) after 91 deployment-specific checks. The downloaded binary matched the local build. On MagicBlock devnet-as a scripted lifecycle (`scripts/devnet-e2e.mjs`) passed 17 checks with five invented mints at controlled prices. The script [created index 1](https://explorer.solana.com/tx/5qitEgsbm4X2K8Upr5HMawtsmpVCh6hJC8vAzfn1irYzgRLrbHFzA1S5ZUy27JUw6LrvVUpXhe1V329ywJSyQpeQ?cluster=devnet), read the ephemeral level, [rebalanced it](https://explorer.solana.com/tx/5qRHt1p1emtsFGUV4UUiRYWZwba2x5RWZf8xM9zgNyNmu8fp4d6jmjv6JVkcgY5HwrHmi4tUZnQsbPAxRdtbTX8r?cluster=devnet), retired it and [closed it](https://explorer.solana.com/tx/4QJPjf1uQ3qYsFQYwpNLEjfcdoHgGLzjt56yyF1CJEWN27p7ykSFCo6NfNJfYqmNk2mB8RpyDoGcPKNDnK6UcCUT?cluster=devnet). It verified that the level page never existed on Solana. That was a rehearsal: index 1 is closed and is not one of the indices the site shows.
+
+The following results come from local runs on 10 to 12 Dec 2026. The live data checks read public pool accounts and market APIs. Those local runs submitted no devnet or mainnet transactions. The local rollup uses `rollup-kit/scripts/local-rollup.sh`, a Solana test validator with MagicBlock's programs, `@magicblock-labs/ephemeral-validator` 2.0.3 and, for the crank tests, Hydra's runner.
 
 | Claim | How it was checked |
 | --- | --- |
@@ -63,32 +173,15 @@ The following results come from local runs on 10–12 Dec 2026. The live data ch
 | **One index's whole life on the local rollup**: only the upgrade authority initialises, delegated payer and its top-up, every rollup-only account and its rent, each at a nonce its parent keeps, prices, levels to the atom, a rebalance onto another board page, the cranks from creation to cancellation, retirement and close | `local-rollup.sh "$ID=target/e2e/r5/depthmark.so@target/e2e/r5-authority.json" -- node scripts/local-e2e.mjs --program "$ID" --authority target/e2e/r5-authority.json --send`: 52 of 52 checks on 11 Dec, late, at `0c128ec` (the nonces; 47 of 47 at `1eb0e8c` before them). With Hydra's crank runner (`LOCAL_ROLLUP_CRANKER=1`, `--require-crank`): 55 of 55, the crank running `UpdateLevel` by itself once every 20 slots. With the runner and `--squat`: 78 of 78 (the row above). Numbers in "What the local rollup measured" below |
 | The Hydra crank is created with the bytes the official crate writes, its seed ending with a nonce the state keeps, its first run one interval after the current slot and the payer as its authority, and `CancelCrank` has the program sign Hydra's Cancel as the payer | `runtime_rollup`, against a recorder at Hydra's address; both through rollup-kit's `crank::schedule_at` and `crank::cancel` |
 | The checks are tested, not just present | `scripts/mutants.py`: round 1 ran all 166 one-line mutations of the program and the reader and closed the 5 survivors. After the local rollup runs ScheduleCrank changed again and CancelCrank was added: their 22 mutants (numbers 134 to 155 then) were run and all were caught. At the nonces (11 Dec, late) the 29 mutants of the code that changed or is new (numbers 63 to 71, 87, 102, 111, 136 to 141, 147 to 151, 154, 158, 161 to 163 and 165 of 174): 28 caught at once; the survivor, a page loaded for writing without being writable, showed that two tests had been probing the payer since the payer took the page's place in the account list, and once they probed the page (`54b3bd2`) it was caught too. One-line mutation passes over the depth code: 7 of version 3 (`cargo test -p indexmath`), 15 of the tick walk and 25 of the bin walk (11 Dec; the 4 that first survived were closed with a test each) |
-| The depth method, capped weights and the rule language | `cargo test -p indexmath`: 35 tests, including simulated trade tapes with a 0.25% fee on which the regression recovers the depth within 10% |
-| Concentrated pools valued from their liquidity on chain: Orca Whirlpools, Raydium CLMM and Meteora DLMM | `cargo test -p depthmarkd onchain`: 14 tests, the walks against hand calculations, the decoders on fixtures in the real layouts with invented values, the real tick- and bin-array addresses, an RPC answering fewer accounts than asked refused rather than panicking; `-- --ignored the_sol_usdc`: the SOL/USDC pools of all three programs read from mainnet through the public RPC, decoded and walked |
+| The depth method, capped weights and the rule language | `cargo test -p indexmath`, including simulated trade tapes with a 0.25% fee on which the regression recovers the depth within 10% |
+| Concentrated pools valued from their liquidity on chain: Orca Whirlpools, Raydium CLMM and Meteora DLMM | `cargo test -p depthmarkd onchain`: 14 tests on 11 Dec, the walks against hand calculations, the decoders on fixtures in the real layouts with invented values, the real tick- and bin-array addresses, an RPC answering fewer accounts than asked refused rather than panicking; `-- --ignored the_sol_usdc`: the SOL/USDC pools of all three programs read from mainnet through the public RPC, decoded and walked |
 | Live market data | The four `depthmarkd live` tests passed on 12 Dec. They cover CoinGecko coins, categories, DEX ids, markets, token and pool batches, trades, candles and one Jupiter quote. The tests retain no responses. |
-| Comparing depth with Jupiter | The Rust service was tested against read-only aggregator quotes. Several tokens were outside the factor-of-two target. [Reproduction instructions and model limits](docs/depth-audit.md). |
-| The service and recovery | 84 offline tests passed on 12 Dec. They cover the read API, preview authentication and activation, delegated payer funding, crank replacement and reseeding at the last fresh levels after a full wipe. The recovery test decodes signed transactions sent to a mock RPC. LiteSVM separately checks page replacement and refusals. |
-| `/healthz` does not flap | It did: feed-kit's route answered 503 after 30 s without a landed post while the service posts once a minute, so a healthy reporter read as down for half of every minute. The service served its own copy (round 4); feed-kit's router now takes the silence (rollup-kit round 5), and the service builds it with the price age the indices accept (two intervals) and nests its API under it, its copy deleted: `run::tests::health_holds_between_two_price_ticks` failed on the old wiring and passes on this one |
-| The relay, note guard, Privy token checks, rule form, embed and attribution | `pnpm typecheck` and 58 tests passed on 12 Dec. Disposable keys sign and co-sign the exact previewed rule. A mock RPC confirms the signature after an ambiguous relay response. Worker tests include concurrent submissions and 50 structured notes with a mocked provider. |
-| Production web build and browser flow | Next 16.3.5 on Node, `scripts/smoke-app.mjs --demo`, 38 checks on 12 Dec. Playwright covered all three sectors, search and sorting, chart navigation, venue and pool scenarios, draft links, pinned comparisons, invalid previews, embeds and layouts from 320 to 1336 px. |
-| No secret in the built app | `bash scripts/check-bundle.sh` (see "Verification" below) |
-| The other scripts build their instructions | dry runs of `init.mjs` (local and rollup mode, with the payer's top-up) and `devnet-e2e.mjs`; both were subsequently exercised on devnet |
-
-Not verified:
-
-* **Public validator behavior.** A full-day crank, recovery after a hosted restart and behavior on a private TEE remain unverified.
-* **`Roll` run by its crank.** A Roll crank is created and cancelled on the local rollup, but its first run is a day and an hour of slots after it is made (`Roll` refuses less than a day), longer than any local run. `Roll` itself runs in LiteSVM.
-* **A real rollup restart.** Both full reset cases now have local tests. A retained payer can replace a missing page only with proof at the previous address. The service refuses partial loss with surviving state references. Actual MagicBlock restart behavior remains unobserved.
-* **Depth accuracy.** The deployed constant-product reader and the native on-chain tick reader are different estimators. Neither can observe all private liquidity. Repeat the [audit](docs/depth-audit.md) before using either estimate for a decision.
-* **The publication Worker in production.** Public publishing needs a funded relayer, an initialized registry and production D1. The signed rehearsal uses a local Worker and local D1. The note providers still need live checks.
-* **Privy sign-in.** Chrome loaded the real application configuration and email form. The signing rehearsal uses a separate test identity. Email verification and production wallet creation still need a human login.
-* **The vinext (Workers) build of the app.** The app was built and served with Next on Node only.
-* **Public service operation.** The rehearsal starts the actual daemon on isolated validators. Continuous operation against public validators, a full day of cranks and a public rollup restart remain unverified.
-* A deployable program id: the program builds with a placeholder address nobody holds a key for. Hosted CI is separate from the local results listed here.
+| Comparing depth with Jupiter | 16 of 20 audited tokens within 2x on 11 Dec. [The result, the command and the model's limits](docs/depth-audit.md). |
+| `/healthz` does not flap | It did: feed-kit's route answered 503 after 30 s without a landed post while the service posts once a minute, so a healthy reporter read as down for half of every minute. The service now builds feed-kit's router with the price age it gives the indices (three intervals since 14 Dec) and nests its API under it: `run::tests::health_holds_through_one_missed_price_tick` |
 
 ### What the local rollup measured
 
-10 and 11 Dec 2026, local (see above), not devnet. From `scripts/local-e2e.mjs` and one exploratory run of the same calls on 10 Dec; on 11 Dec two runs at `1eb0e8c` (rollup-kit's crank start slot and cancel, `InitRegistry` by the upgrade authority, `@solana/kit` 8.6.0) and, late, three at `0c128ec` (every rollup-only account and crank at a nonce, on rollup-kit `6885d94`).
+10 and 11 Dec 2026, local (see above), not devnet. The local rollup is configured at 50 ms a slot. `devnet-as` makes a slot about every 10 ms, so the slot counts below do not carry over to the deployment. From `scripts/local-e2e.mjs` and one exploratory run of the same calls on 10 Dec; on 11 Dec two runs at `1eb0e8c` (rollup-kit's crank start slot and cancel, `InitRegistry` by the upgrade authority, `@solana/kit` 8.6.0) and, late, three at `0c128ec` (every rollup-only account and crank at a nonce, on rollup-kit `6885d94`).
 
 | 11 Dec, late (nonces) | Measured |
 | --- | --- |
@@ -120,57 +213,57 @@ Not verified:
 | Slot time | 49.93 to 50.02 ms averaged over a run, four runs (configured 50 ms; Hydra's runner estimated 37 to 45 ms from its first slots) |
 | A crank as first built | Hydra starts a crank at its start slot and moves it on by its interval after each run that succeeds; the kit's helper sends start slot 0, so a 20-slot crank made at slot 177 ran at slots 177, 178, ... 186, then 200. **Fixed**: the first run is one interval after the slot the crank is made in (made in slot 161, ran at 181, 201, 221, 241) |
 | A crank whose index moved to another board page | stays due and fails (`MissingPage`) at every attempt; Hydra's runner parked it after 10 failures in a row, about 13 s, and its rent stayed locked. A crank of a retired index fails the same way (`IndexNotActive`). A crank whose pages did not change sends an `UpdateLevel` that still succeeds, so it would run beside its replacement. The reporter, then the cranks' authority, could not cancel one: Hydra refunds a cancelled crank's rent to its authority, here the reporter's own wallet, and the rollup refused the transaction (`InvalidAccountForFee`) whether the crank's lamports went to the reporter or to the payer. **Fixed**: the payer is each crank's authority and `CancelCrank` ends one, the rent back with the payer; the service cancels a crank once a reseed replaces it or its index stops being active |
-| `Roll`'s crank period | 86,400 s of 50 ms slots (1,728,000) lands up to two minutes either side of a day at the measured slot times. When early, `Roll` refuses (less than a day) and the runner parks the crank after 10 failures in about 13 s, so it does not roll again until a reseed schedules a new one. **Fixed** in the service: a day and an hour (1,800,000 slots) |
+| `Roll`'s crank period | 86,400 s of 50 ms slots (1,728,000) lands up to two minutes either side of a day at the measured slot times. When early, `Roll` refuses (less than a day) and the runner parks the crank after 10 failures in about 13 s, so it does not roll again until a reseed schedules a new one. **Superseded on 14 Dec**: there is no `Roll` crank. The service sends `Roll` itself once a state's base is 24 hours old |
 
 ## Setup
 
-Clone into sibling directories. The [environment example](.env.example) lists optional settings for connected services.
+Three ways in, shortest first.
+
+**Use the live site.** Nothing to install: the links at the top.
+
+**Run the web app on this machine.** Rust (stable), Node 24, pnpm 10 and, for the browser test, Chrome. Clone the two repositories into sibling directories; the crates depend on rollup-kit by path and the client on its built `dist/`.
 
 ```sh
 git clone https://github.com/Ansh-699/longtail-rollup-kit.git rollup-kit
-git -C rollup-kit checkout 393ccc8f37169e34152902b6f7e5bac47e758cb0
 git clone https://github.com/Ansh-699/longtail-depthmark.git depthmark
-cd depthmark
+(cd rollup-kit && pnpm install)           # builds rollup-kit-web's dist/
+cd depthmark && pnpm install
+pnpm typecheck && pnpm test
 ```
 
-From a clean clone. Prerequisites: Rust (stable, with rustfmt and clippy), an Agave release that provides `cargo-build-sbf` (`toolchain/runtime.env` has the pins and what was used), Node 24 and pnpm 10.
+Then the commands under [The fixture demo](#the-fixture-demo-sample-data). That build shows invented sectors and cannot sign. It is how the interface is tested without a key or a network; it is not the deployed site.
+
+**Build and test everything.** Add rustfmt and clippy, and an Agave release that provides `cargo-build-sbf` (`toolchain/runtime.env` has the pins and what was used).
 
 ```sh
-# rollup-kit must sit next to this repository: the crates depend on it by
-# path and the client on its built dist/.
-ls ..            # rollup-kit  depthmark
-(cd ../rollup-kit && pnpm install)        # builds rollup-kit-web's dist/
-
 export CARGO_INCREMENTAL=0
 export PATH="$HOME/.local/share/solana/install/active_release/bin:$PATH"
-pnpm install
 pnpm run build:program                    # depthmark.so and the consumer test program
 
 # The real delegation program for the rollup tests (or put it at target/deploy/dlp.so)
 npm i -g @magicblock-labs/ephemeral-validator@2.0.3
 
-cargo test -p indexmath                                       # 35
-REQUIRE_REAL_DLP=1 cargo test -p depthmark --features runtime-tests   # 92
-cargo test -p depthmarkd                                      # 84 (6 live tests ignored)
-pnpm test && pnpm typecheck                                   # 58
+cargo test -p indexmath                                               # 35
+REQUIRE_REAL_DLP=1 cargo test -p depthmark --features runtime-tests   # 92 on 12 Dec
+cargo test -p depthmarkd                                              # 121 (6 live tests ignored)
+pnpm test && pnpm typecheck                                           # 103
 
-# The method on the sample sector, and its audit against sample quotes
+# The method on the fixture rule, and its audit against fixture quotes
 pnpm run snapshot
 cargo run -p depthmarkd -- audit --rule services/depthmarkd/fixtures/rule.sample.json \
     --fixtures services/depthmarkd/fixtures --quotes services/depthmarkd/fixtures/jupiter-quotes.sample.json --control
 
-# The web app on sample data
-cargo run -p depthmarkd -- demo &                             # 127.0.0.1:8788/api
-NEXT_PUBLIC_DEMO=1 NEXT_PUBLIC_API_URL=http://127.0.0.1:8788 pnpm build:app
-pnpm start:app -p 3100 -H 127.0.0.1 &
-node scripts/smoke-app.mjs --demo --app http://127.0.0.1:3100 --api http://127.0.0.1:8788
-pnpm test:browser                       # Playwright with Chrome, fixture mode only
-# DEPTHMARK_SCREENSHOTS=1 pnpm test:browser   # refresh the nine sample images
-bash scripts/check-bundle.sh
-
-# The scripts, as dry runs
-pnpm run build:client && node scripts/init.mjs && node scripts/devnet-e2e.mjs && node scripts/local-e2e.mjs
+# The web app in both of its builds, as CI runs them (see the next section)
 bash scripts/secret-scan.sh
+
+# The scripts, as dry runs: nothing is sent and no key file is read
+pnpm run build:client && node scripts/init.mjs && node scripts/devnet-e2e.mjs && node scripts/local-e2e.mjs
+node scripts/set-roles.mjs --reporter 11111111111111111111111111111111
+node scripts/seed-indices.mjs
+node scripts/reclaim.mjs --relayer 11111111111111111111111111111111
+
+# What is deployed, read from both layers (reads only)
+DEPTHMARK_PROGRAM_ID=4n32ENpsAYucUnNH61Gq7Xuac2tde23iZ9f1rUZkcpvb node scripts/status.mjs
 
 # One index's whole life on MagicBlock's own validators, on this machine
 # (one local rollup at a time; the launcher waits for the lock in arrival
@@ -201,16 +294,67 @@ depthmarkd audit --rule docs/audit-rules/solana-meme-coins.json --rule docs/audi
     --rule docs/audit-rules/xstocks-ecosystem.json --jupiter --universe 15 --control
 ```
 
-which spends about 160 CoinGecko calls (`CG_MONTHLY_BUDGET` caps a run). `depthmarkd run` is the service and needs everything in `.env.example`; `docs/runbook.md` says how to deploy and operate it.
+which spends about 160 CoinGecko calls (`CG_MONTHLY_BUDGET` caps a run). `depthmarkd run` is the service and needs the depthmarkd section of `.env.example`; [`docs/runbook.md`](docs/runbook.md) says how it is deployed and operated, and how to run the journey against the live site.
 
 After changing a layout, an error or an instruction: `pnpm run generate:fixtures`. `scripts/mutants.py` edits source files in place and rebuilds for each mutant: run it in a clean working tree (`python3 scripts/mutants.py <numbers>` for some).
 
+## The fixture demo (sample data)
+
+The web app has two builds. They are kept apart, and only the second is deployed.
+
+| | Fixture demo | Hosted site |
+| --- | --- | --- |
+| Build setting | `NEXT_PUBLIC_DEMO=1` | `NEXT_PUBLIC_CLIENT_DATA=1`, set by `deploy/cloudflare/frontend.py` |
+| Data | three invented sectors from `depthmarkd demo`: invented tokens, prices and pools | the chain and the live service |
+| Chain | none. Levels are sample closes | Solana devnet and the rollup |
+| Publishing | off. Nothing can be signed | through the relayer |
+| Says so | a "Sample data" flag in the header, "(sample data)" after each name, "Invented prices and pools. Signing is disabled." in the footer | "Levels computed on MagicBlock devnet." in the footer |
+| Where it runs | a developer's machine and CI | `https://depthmark.ansht.in` |
+
+The fixture demo exists so that the interface can be tested and photographed the same way every time, without a key, a wallet or a network. `frontend.py` refuses to build the hosted site with `NEXT_PUBLIC_DEMO` set, and stops if a captured page carries the label "Sample data".
+
+```sh
+cargo run -p depthmarkd -- demo &                             # 127.0.0.1:8788/api
+NEXT_PUBLIC_DEMO=1 NEXT_PUBLIC_API_URL=http://127.0.0.1:8788 pnpm build:app
+bash scripts/check-bundle.sh
+pnpm start:app -p 3100 -H 127.0.0.1 &
+node scripts/smoke-app.mjs --demo --app http://127.0.0.1:3100 --api http://127.0.0.1:8788
+pnpm test:browser                         # Playwright with headless Chrome
+DEPTHMARK_SCREENSHOTS=1 pnpm test:browser # also writes nine sample images to the ignored target/screenshots/
+```
+
+Its three sample sectors are AI agents (7 tokens), Cloud compute (6) and Data networks (5), at `http://127.0.0.1:3100/i/1` to `/i/3`. Shared tokens use the same mint and prices across sectors. The browser test walks them: sector selection, sorting and search, the chart windows by keyboard, venue and pool scenarios, pinning a preview and comparing rules, draft links, the script-free embed, and widths from 320 to 1336 px. The images in this README are not from the fixture demo.
+
+The hosted build, as CI checks it:
+
+```sh
+NEXT_PUBLIC_CLIENT_DATA=1 NEXT_PUBLIC_API_URL= NEXT_PUBLIC_SITE_URL=https://depthmark.ansht.in \
+NEXT_PUBLIC_DEPTHMARK_PROGRAM_ID=4n32ENpsAYucUnNH61Gq7Xuac2tde23iZ9f1rUZkcpvb \
+NEXT_PUBLIC_L1_RPC_URL=https://api.devnet.solana.com NEXT_PUBLIC_ER_RPC_URL=https://devnet-as.magicblock.app \
+NEXT_PUBLIC_RELAYER=DfGZ1sSVUGdrXkTR3V2h6QYJq6S4YVmjD9cpskbAHF1r pnpm build:app
+bash scripts/check-bundle.sh
+```
+
+[`deploy/cloudflare/README.md`](deploy/cloudflare/README.md) has the build that is deployed and its checks.
+
+## Environment reference
+
+[`.env.example`](.env.example) lists every variable by name, with the public values the devnet deployment uses in comments. No secret is in the repository.
+
+| Section | Read by | Secrets among them |
+| --- | --- | --- |
+| depthmarkd | the service; on the VM from `/etc/longtail/depthmark.env` | `COINGECKO_API_KEY`, `SERVICE_TOKEN`, and the reporter's key file named by `REPORTER_KEYPAIR_FILE` |
+| Scripts | `scripts/*.mjs`, beside their `--flags` | the admin's key file named by `KEYPAIR`, read only with `--send` |
+| Worker | `workers/src`, from `deploy/cloudflare/wrangler.json` and wrangler secrets | `SERVICE_TOKEN`, `RELAYER_KEYPAIR_JSON` |
+| Web app | `app/` at build time. All public | none |
+
 ## How CoinGecko API is used
 
-CoinGecko is the only market data source. `depthmarkd` reads it through rollup-kit's `feed-kit` client (the key in a header, a per-minute and monthly call budget, retries with backoff, a `User-Agent`) and decodes the documents with feed-kit's decoders, whose field names its live tests check. The service refuses to start on a polling plan its budget cannot carry.
+CoinGecko is the only market data source. `depthmarkd` reads it through rollup-kit's `feed-kit` client (the key in a header, a per-minute and monthly call budget, retries with backoff, a `User-Agent`) and decodes the documents with feed-kit's decoders, whose field names its live tests check. The service refuses to start on a polling plan its budget cannot carry. The Worker and the browser never call CoinGecko.
 
 | Endpoint | What for |
 | --- | --- |
+| `coins/categories/list` | the categories a visitor can pick on `/create`, asked for at most once in six hours |
 | `coins/markets?category=` | the coins of a sector, with market cap and FDV: the universe and the cap-weighted twin |
 | `coins/list?include_platform=true` | coin id to Solana mint |
 | `onchain/networks/solana/tokens/multi/{mints}` | price (posted to the board once a minute), decimals, market cap and FDV |
@@ -219,20 +363,23 @@ CoinGecko is the only market data source. `depthmarkd` reads it through rollup-k
 | `onchain/networks/solana/pools/{pool}/trades` | the tape a concentrated pool's depth is measured from, where its liquidity cannot be read from chain |
 | `onchain/networks/solana/pools/{pool}/ohlcv/day` | closes for the 30-day backtest |
 
-**Sellable value** is the core of the product. CoinGecko says which pools a token trades in, how deep and old they are and what each token is worth; a constant-product pool is worth its quote side times `1 - sqrt(0.98)`, which is exact for `x * y = k`. A concentrated pool of Orca, Raydium CLMM or Meteora DLMM is read from Solana itself (its account and its tick or bin arrays, through a mainnet RPC, reads only) and walked from the current price to a 2% fall: what its liquidity pays out is its depth. Any other concentrated pool is measured from its last 300 trades: every change between two consecutive trade prices is fitted against the size of the two trades around it and the fee a change of side adds, and the fit gives the reserve the pool trades like. A token's sellable value at 2% is summed over its five deepest pools that are at least 72 hours old. `docs/architecture.md` has the derivation, and `docs/depth-audit.md` the checks against Jupiter and why each version replaced the one before.
+**Sellable value** is the core of the product. CoinGecko says which pools a token trades in, how deep and old they are and what each token is worth; a constant-product pool is worth its quote side times `1 - sqrt(0.98)`, which is exact for `x * y = k`. A concentrated pool of Orca, Raydium CLMM or Meteora DLMM is read from Solana itself (its account and its tick or bin arrays, through a mainnet RPC, reads only) and walked from the current price to a 2% fall: what its liquidity pays out is its depth. Any other concentrated pool is measured from its last 300 trades: every change between two consecutive trade prices is fitted against the size of the two trades around it and the fee a change of side adds, and the fit gives the reserve the pool trades like. A token's sellable value at 2% is summed over its five deepest pools that are at least 72 hours old. `docs/architecture.md` has the derivation, and `docs/depth-audit.md` the check against Jupiter.
+
+The budget: on 14 Dec 2026 the service reports a monthly allowance of 330,000 calls, 270,000 of them planned for its own polling and 60,000 left for previews, at 300 an hour. [`docs/cost.md`](docs/cost.md) shows how the plan is built.
 
 CoinGecko's terms forbid keeping API data beyond a 24-hour cache, so:
 
 * responses live in service memory only, never longer than 24 hours and never on disk; fixtures in this repository keep the real shapes with invented values;
 * values derived from them (token prices, base prices, drifted weights, index levels) are written only to **ephemeral rollup accounts**, which are overwritten every tick and cannot be committed to Solana;
-* the chart recomputes a backtest from fresh candles. Notes expire before their source snapshot turns 24 hours old.
+* the chart recomputes a backtest from fresh candles. Past levels are not stored;
+* the Worker's D1 database holds publish reservations and preview counts, and no market data;
 * Solana holds only what Depthmark itself decided: the rule and the weights in basis points.
 
-Every page, card, chart and embed that shows this data says "Data by CoinGecko API" (linked to coingecko.com/en/api) and "On-chain data provided by GeckoTerminal" (linked to geckoterminal.com); a test fails when a data page lacks it (`app/lib/attribution.test.ts`), and the API's answers carry the same line. A public launch redistributes a derived index and needs an agreement with CoinGecko first.
+Every page, card and chart that shows this data says "Data by CoinGecko API" (linked to coingecko.com/en/api) and "On-chain data provided by GeckoTerminal" (linked to geckoterminal.com); a test fails when a data page lacks it (`app/lib/attribution.test.ts`), and the API's answers carry the same line. A public launch redistributes a derived index and needs an agreement with CoinGecko first.
 
 ## How Solana is used
 
-One Pinocchio program (`programs/depthmark`), 17 instructions, built on rollup-kit.
+One Pinocchio program (`programs/depthmark`), 17 instructions, built on rollup-kit. It is deployed on Solana devnet in rollup mode with MagicBlock's `devnet-as` validator.
 
 | Account | Where | Holds |
 | --- | --- | --- |
@@ -243,39 +390,47 @@ One Pinocchio program (`programs/depthmark`), 17 instructions, built on rollup-k
 | `IndexState` | rollup only | base levels, base prices, drifted weights, its cranks' nonces; at `["state", id, nonce]` |
 | `LevelBoard` pages | rollup only | 128 published levels a page, each slot also keeping its index's state nonce; at `["levels", page, nonce]` |
 
-* A creator publishes a rule with `CreateIndex`; a relay pays, and signs nothing but that (rollup-kit's `decodeRelayRequest` and `coSign`, plus Depthmark's own check of the instruction). A reporter sets weights with `SetWeights`: both columns must sum to exactly 10,000, every sellable weight under the index's cap, at least 6 days apart unless flagged as an emergency.
+* A creator publishes a rule with `CreateIndex`. For a visitor the site's relayer is the fee and rent payer and the visitor's wallet signs as creator, so the wallet needs no SOL. The relayer signs nothing but that (rollup-kit's `decodeRelayRequest` and `coSign`, plus Depthmark's own check of the instruction), and only after the service has agreed to activate the index.
+* A reporter sets weights with `SetWeights`: both columns must sum to exactly 10,000, every sellable weight under the index's cap, at least 6 days apart unless flagged as an emergency.
 * The delegated payer is topped up in the rollup with MagicBlock's delegated lamports transfer: by `scripts/init.mjs` right after it is created, and by `depthmarkd` whenever its rollup balance falls under `PAYER_MIN_SOL`. Its balance is on the service's `/status`.
 * In the rollup the reporter posts token prices in batches of up to 40 (`PostPrices`); each is checked on its own against a move cap, a confidence cap and its timestamp, and a refused post is flagged while the rest land.
 * **Levels are computed on chain**, by `UpdateLevel`, which anyone (in practice a Hydra crank) may call: `level = base_level * sum(weight_i * price_i / base_price_i)`, for both weightings. Reporter load therefore grows with tokens, not with indices. A stale price keeps contributing its last value and widens the confidence; more than 10% stale weight marks the level degraded, more than 30% halts it at its last value.
-* `Roll` (daily) and `Reseed` (at a rebalance) move the base without moving the level: continuity is enforced by the program, to the atom.
-* `ScheduleCrank` has Hydra run `UpdateLevel` every 160 slots (about 8 s locally) and `Roll` every day and an hour, the first run one interval on, sponsored by the payer, which is also the crank's authority: `CancelCrank` ends a crank and returns its rent. The service cancels a crank once a reseed replaces it or its index stops being active; left alone it would keep running, or fail until the crank runner parks it, with its rent locked.
+* `Roll` (daily) and `Reseed` (at a rebalance) move the base without moving the level: continuity is enforced by the program, to the atom. `Roll` takes no signer; the service sends it once a state's base is 24 hours old.
+* `ScheduleCrank` has Hydra run `UpdateLevel` for one index every 8 seconds of wall time. The service measures the rollup's slot time at startup and converts: 800 slots at the 10 ms `devnet-as` measures, 160 on the local rollup at 50 ms. The first run is one interval on. The payer sponsors the crank and is its authority: `CancelCrank` ends it and returns its rent. The service cancels a crank once a reseed replaces it or its index ends; left alone it would keep running, or fail until the crank runner parks it, with its rent locked.
+* Nothing is committed from the rollup to Solana. The program has no commit instruction, and only the payer is delegated.
 * Nobody can block what the rollup makes: every page, state and crank is made at a nonce the reporter picks at random for that transaction, which the transaction writes into the account's parent (the payer, the index's level slot, the state), and every reader finds the account through the parent. A stranger who funds an address on Solana before the rollup creates an account there could otherwise stop it for good. [`docs/architecture.md`](docs/architecture.md) has the table.
 * `crates/depthmark-reader` is what a consumer program imports: it checks the owner, the page (at the nonce the payer keeps, so a consumer passes the payer too), the index id, halted, age and confidence before returning a level. The web app's index page reads the same account straight from the rollup with the TypeScript client.
 
+Rent and fees on devnet are in [`docs/cost.md`](docs/cost.md). An IndexSpec's rent is 4,346,600 lamports there on 14 Dec 2026.
+
 ## Built from 1 Dec 2026
 
-Between 9 and 13 December we built the Pinocchio index, measurement engine, live reader, animated sector surface, rule comparisons, basket coverage and venue outage tests. This submission is a source snapshot. The common rollup client is a separate pinned dependency.
+Everything in this repository was built between 9 and 14 December 2026. This submission is a source snapshot. The common rollup client is a separate dependency.
 
 * 9 Dec: the depth maths, capped weights and the rule language; the program and its LiteSVM suites, the reader crate and a consumer program; the TypeScript client with Rust-written ABI fixtures; the service (snapshot, audit, reporter, rebalance, read API, loops); the Worker; the web app pages.
 * 10 Dec, evening: the runs on the local rollup, and what they showed fixed: `ScheduleCrank`'s first run, `CancelCrank` with the payer as the cranks' authority, the service cancelling replaced cranks, `Roll`'s crank period.
 * 10 Dec: the kit's round-2 additions adopted (decoders, relay helpers, crank scheduling); the payer top-up in the init script and the service; `scripts/local-e2e.mjs`; live shape tests; the live audit against Jupiter and depth method version 3; the web app installed, built and smoke-tested, with the attribution everywhere data is shown.
 * 11 Dec: the kit's round-4 changes adopted (its crank start slot and cancel, refusals by error code, `InitRegistry` only by the upgrade authority, `@solana/kit` 8.6.0); `/healthz` no longer flaps; depth method version 4 (Orca, Raydium CLMM and Meteora DLMM pools read from chain) and the live audit re-run; the local rollup runs repeated at the new code.
 * 11 Dec, late: the kit's round-5 changes adopted (feed-kit's status router with the service's own silence, a Jupiter client named as such); a LiteSVM test showed every rollup-only account and both cranks blockable by a stranger's lamports, and all of them moved to a nonce their parent keeps; the local rollup runs repeated, once with a stranger funding the old addresses.
-
-* 12 Dec. Added page recovery with proof, eight-second reconciliation, authenticated preview reuse, a signing-free fixture demo, responsive charts and the optional Claude note writer. CI checks out rollup-kit at `8ee6af9`.
+* 12 Dec: page recovery with proof, eight-second reconciliation, a signing-free fixture demo, responsive charts, sector comparison, venue outage scenarios, reproducible rule links, and a note writer that is not deployed.
+* 13 Dec: the program deployed and initialised on devnet; the scripted lifecycle on `devnet-as`; basket exit tests, the limiting token and the worst single venue outage. The site that day was a preview that estimated depth by one formula from a hand-picked list. It has been replaced.
+* 14 Dec: the service hosted on a VM with its own reporter key, measuring the rollup's slot time and rolling without a crank; three persistent indices from CoinGecko categories seeded on devnet (ids 2, 3 and 4, created at 09:07 UTC); the site rebuilt to read the chain and the service; one Worker for the page shells, the proxy and the relay; publishing with a Wallet Standard wallet that holds no SOL, with admission by the service; operator scripts for roles, seeding, status and reclaim; the journey script and its run; these documents.
 
 ## Web app and Worker
 
-`app/` is the App Router layout: `/` (sortable leaderboard), `/i/[slug]` (live level, two-line chart with the gap shaded, the worth-against-sellable panel, constituents, the note, the rule, an embed snippet), `/create` (rule form with a live preview, Privy sign-in, publish), `/embed/[id]` (a route handler: markup only, no script), `/token/[mint]`, `/methodology`. It builds with `next build --webpack`, which maps the client's `.js` imports to its `.ts` sources. `workers/` is a second Worker: the `CreateIndex` relay, a cached proxy to the service, and the daily note, written by a language model from the index's figures and rejected if it contains any number that is not among them.
+`app/` is the App Router layout: `/` (the sellable share of the persistent indices, a backtest chart and the sortable index table), `/i/[slug]` (live level, two-line chart with the gap shaded, the basket exit test, venue outages, the weights stored on Solana, the rule), `/create` (rule form, preview, wallet connection, publish), `/token/[mint]` (pools and how each was measured), `/methodology`. `/embed/[id]` is a route handler in the app that the hosted Worker does not serve. The app builds with `next build --webpack`, which maps the client's `.js` imports to its `.ts` sources.
+
+`workers/src` is the site's one Worker: captured page shells with a content security policy, a cached proxy to the service's read API, the preview route with its hourly limit, and the relay. Its entry and deployment are in `deploy/cloudflare`. `workers/src/notes.ts` and `workers/src/auth.ts` (a note writer and a Privy token check) are in the repository and the Worker's entry does not use them.
 
 ## Verification
 
 ```sh
 bash scripts/secret-scan.sh          # no keypair, key or .env file in tracked files or the tree
 pnpm build:app && bash scripts/check-bundle.sh
+node deploy/cloudflare/verify.mjs https://depthmark.ansht.in   # the deployed Worker against the live service
 ```
 
-`scripts/check-bundle.sh` greps the built app (`.next/static`, what browsers get, and `.next/server`) for the name of every secret (`COINGECKO_API_KEY`, `COINGECKO_PLAN`, `SERVICE_TOKEN`, `PRIVY_APP_SECRET`, `PRIVY_VERIFICATION_KEY`, `RELAYER_KEYPAIR_JSON`, `REPORTER_KEYPAIR_JSON`, `ANTHROPIC_API_KEY`, the `x-cg-*-api-key` headers) and for anything shaped like a key (a `CG-` key, an Anthropic key, a PEM private key, a 64-byte JSON array that is not all zeros), and exits 1 on any hit. On the 10 Dec build it found nothing; the only 64-byte array in the bundle is an all-zero constant of a library.
+`scripts/check-bundle.sh` greps the built app (`.next/static`, what browsers get, and `.next/server`) for the name of every secret (`COINGECKO_API_KEY`, `COINGECKO_PLAN`, `SERVICE_TOKEN`, `PRIVY_APP_SECRET`, `PRIVY_VERIFICATION_KEY`, `RELAYER_KEYPAIR_JSON`, `REPORTER_KEYPAIR_JSON`, `ANTHROPIC_API_KEY`, the `x-cg-*-api-key` headers) and for anything shaped like a key (a `CG-` key, an Anthropic key, a PEM private key, a 64-byte JSON array that is not all zeros), and exits 1 on any hit. On 14 Dec 2026 it found nothing in the fixture build or in the hosted build.
 
 ## Layout
 
@@ -284,12 +439,14 @@ programs/depthmark/      src/{lib,state,error,registry,spec,board,level}.rs   te
 programs/consumer/       the test program that reads a level through the reader
 crates/depthmark-reader/ no_std: the level board layout and the consumer's read
 crates/indexmath/        depth.rs (sellable value, the tape regression, audit), weights.rs, rules.rs
-services/depthmarkd/     src/{main,cg,chain,onchain,source,snapshot,jupiter,rebalance,reporter,history,http,run,live}.rs   fixtures/   deploy/
+services/depthmarkd/     src/{main,cg,chain,onchain,source,snapshot,jupiter,rebalance,reporter,history,http,admit,run,log,live}.rs   fixtures/   deploy/
 clients/depthmark/       src/{constants,pda,accounts,instructions,errors}.ts   test/   fixtures/depthmark.json
-workers/                 src/{index,relay,auth,notes,guard}.ts   test/   migrations/0001_init.sql
-app/                     page.tsx  i/[slug]  create  embed/[id]  token/[mint]  methodology  lib/  components/
-scripts/                 deploy.mjs  init.mjs  local-e2e.mjs  devnet-e2e.mjs  smoke-app.mjs  check-bundle.sh  mutants.py  secret-scan.sh
-docs/                    architecture.md  cost.md  depth-audit.md  runbook.md  audit-rules/  screenshots/
+workers/                 src/{index,pages,proxy,limits,relay,sponsor}.ts (deployed)  src/{notes,guard,auth}.ts (not deployed)   test/   migrations/0001_init.sql
+deploy/cloudflare/       worker.mjs  wrangler.json  prepare.py  frontend.py  verify.mjs  README.md
+app/                     page.tsx  i/[slug]  create  token/[mint]  methodology  embed/[id]  lib/  components/
+scripts/                 deploy.mjs  init.mjs  set-roles.mjs  seed-indices.mjs  status.mjs  reclaim.mjs  real-journey.mjs  journey-lib.mjs
+                         local-e2e.mjs  devnet-e2e.mjs  smoke-app.mjs  browser.mjs  check-bundle.sh  mutants.py  secret-scan.sh
+docs/                    architecture.md  cost.md  depth-audit.md  runbook.md  audit-rules/  pinned-rules/  screenshots/
 toolchain/runtime.env    .github/workflows/ci.yml   .env.example
 ```
 
@@ -302,14 +459,15 @@ toolchain/runtime.env    .github/workflows/ci.yml   .env.example
 * `cap_bps * min_n >= 10,000` (the design said `top_n`): every size the index may have must be able to reach 100% under the cap.
 * A board slot counts the index states that hold it and cannot be reused while one does; `SetToken` with the zero mint retires a slot at its last price.
 * `Reseed` takes the maximum price age per index, and refuses a resume level for a state that already holds weights, so a reporter cannot restate a live index.
-* `ScheduleCrank` schedules one crank a call (kind and nonce), for a set number of runs or forever, its first run one interval on (rollup-kit's `crank::schedule_at`). The payer is each crank's authority, and `CancelCrank` (not in the design) ends one through the kit's `crank::cancel`: in the rollup a wallet cannot.
+* `ScheduleCrank` schedules one crank a call (kind and nonce), for a set number of runs or forever, its first run one interval on (rollup-kit's `crank::schedule_at`). The payer is each crank's authority, and `CancelCrank` (not in the design) ends one through the kit's `crank::cancel`: in the rollup a wallet cannot. The service schedules only the `UpdateLevel` crank and sends `Roll` itself.
+* **The service chooses which indices it keeps alive.** The program lets anyone create an index. The service prices the persistent ones and the visitors' indices it admitted, for a limited time, and leaves every other spec alone.
 * Liquidity added in the last 72 hours is not subtracted: no CoinGecko endpoint lists liquidity events. Seasoning rests on pool age.
-* Notes use Workers AI by default. Set the Worker secret `ANTHROPIC_API_KEY` and optionally `ANTHROPIC_MODEL` to use Claude. Notes live only in KV, with expiry tied to the source facts. D1 stores relay reservations.
 * The history endpoint is a backtest of the current weights, not past levels: those may not be stored.
-* Depth is refreshed every two hours, not every ten minutes: a pass over a 60-coin universe is planned at 300 calls. The price cross-check compares the feed with the deepest pool's price from the last depth pass while that is under ten minutes old.
+* Depth is refreshed on a schedule of hours for the persistent indices, not every ten minutes: a pass over a 60-coin universe is planned at 300 calls. The price cross-check compares the feed with the deepest pool's price at each measurement.
 * The live preview and reporter reject rules requesting `megafilter` or `checks` because the service cannot yet verify those filters.
-* Live previews require a signed-in user and a Worker service token. The default pro plan permits one new measurement an hour. Equivalent rules can reuse the same server-computed preview for ten minutes. An active preview can supply the first weights when the published rule and parameters match.
+* Previews need no sign-in. The Worker limits them to 12 an hour for one network address and the service to its preview allowance. Equivalent rules reuse one measurement for ten minutes. A publish is accepted only while such a measurement of its rule is on record, and that measurement supplies the first weights.
+* Email sign-in through Privy and the daily notes are not part of the deployment.
 
 ### Private CI
 
-GitHub Actions checks out [rollup-kit](https://github.com/Ansh-699/rollup-kit) as a sibling directory at `653b91a022e0a3da1eba3ff4c58be076f8f50b1f`. The repository secret `ROLLUP_KIT_SSH_KEY` holds a dedicated read-only key. To reproduce locally, clone the kit beside this project, check out the pinned revision and run `pnpm install --frozen-lockfile` in the kit first.
+GitHub Actions checks out [rollup-kit](https://github.com/Ansh-699/rollup-kit) as a sibling directory at `653b91a022e0a3da1eba3ff4c58be076f8f50b1f`. The repository secret `ROLLUP_KIT_SSH_KEY` holds a dedicated read-only key. Three jobs: `rust` (format, host tests, the SBF build, the LiteSVM suite, the sample snapshot and audit), `depthmarkd-release` (the binary the VM runs) and `typescript` (typecheck, tests, the fixture build with its smoke and browser tests, the hosted build with the bundle check, the scripts as dry runs). To reproduce locally, clone the kit beside this project, check out the pinned revision and run `pnpm install --frozen-lockfile` in the kit first.

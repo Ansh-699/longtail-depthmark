@@ -1,26 +1,47 @@
 # Architecture
 
 ```
-Solana:   Registry, IndexSpec (rule JSON + chosen weights)                     never delegated
-Rollup:   Payer (delegated sponsor; keeps the pages' nonces)
-          TokenBoard pages, IndexState, LevelBoard pages                       ephemeral, never committed, each at a nonce
-depthmarkd (Rust): universe -> depth -> selection -> SetWeights (Solana), Reseed + PostPrices (rollup); read API
-Worker:   relay for CreateIndex, proxy to the read API, daily note
-Hydra:    UpdateLevel per index (160 slots, about 8 s locally), Roll (a day and an hour); the payer sponsors and may cancel each
-Consumer: any rollup program, through crates/depthmark-reader
+Solana devnet:  Registry, IndexSpec (rule JSON + chosen weights)               never delegated
+Rollup:         Payer (delegated sponsor; keeps the pages' nonces)
+                TokenBoard pages, IndexState, LevelBoard pages                 ephemeral, never committed, each at a nonce
+depthmarkd:     universe -> depth -> selection -> SetWeights (Solana), Reseed + PostPrices + Roll (rollup);
+                read API, previews, admission of visitors' indices             Rust, one VM, behind api.ansht.in/depthmark
+Worker:         page shells, proxy to the read API, relay for CreateIndex      Cloudflare, depthmark.ansht.in, D1
+Hydra:          one UpdateLevel crank per served index, every 8 s of wall time; the payer sponsors and may cancel it
+Browser:        reads /api from the Worker, IndexSpecs from Solana devnet, the level page from the rollup
+Consumer:       any rollup program, through crates/depthmark-reader
 ```
+
+The rollup is MagicBlock's `devnet-as`. The service measures its slot time at startup (10.004 ms on 14 Dec 2026, `slotMs` on `/status`) and turns 8 s into a crank period in slots: 800 there, 160 on the local rollup, which is configured at 50 ms.
 
 ## Flow
 
-1. A creator composes a rule and publishes it: `CreateIndex` writes an `IndexSpec` in status draft. The rule is canonical JSON (`crates/indexmath/src/rules.rs`): one meaning, one byte string. The program stores it verbatim and enforces only the numbers.
-2. The service measures the sector's pools, selects constituents and calculates weights. Every eight seconds the reporter checks for drafts matching an active preview less than ten minutes old. It verifies canonical rule bytes and all four numeric parameters before sending `SetWeights` on Solana. A draft without a matching preview waits for the scheduled depth pass. The reporter skips unsupported `checks` and `megafilter` rules.
-3. In the rollup the service names each constituent's board slot (`SetToken`), posts prices (`PostPrices`), creates the index state (`InitPage`) and loads the weights (`Reseed`). The index starts at 1,000.
-4. A Hydra crank calls `UpdateLevel`. Anyone else may too. The crank is the payer's: it pays the crank's ephemeral rent and is its cancel authority, so `CancelCrank` (a reporter) can end it once a reseed replaces it or the index retires. On the local rollup a crank left behind kept failing until Hydra's runner parked it, its rent locked, and a wallet could not cancel it there.
-5. Daily, `Roll` moves the base to now. Weekly, new weights: `SetWeights` at the next epoch, then `Reseed`, which values the old weights at the prices of the moment and starts the new ones from exactly that level.
+1. A visitor composes a rule on `/create` and previews it. The Worker passes the rule to the service (`POST /v1/preview`), which measures the sector's pools, selects constituents and calculates weights. The result is kept in memory for 600 s.
+2. The visitor publishes: the browser builds `CreateIndex` with the relayer as fee and rent payer, a Wallet Standard wallet signs it as creator, and the browser posts it to the Worker's relay. The wallet needs no SOL.
+3. Before it pays, the relay asks the service (`POST /v1/admit`) whether it will activate this index. The service checks that the instruction's four numbers are the ones its rule implies, that a recent preview of the rule is on record and selects enough tokens, and that there is room: a place among the served indices and board slots for the tokens nobody prices yet. On yes it keeps the preview's snapshot for this rule and creator for 30 minutes.
+4. The relayer co-signs and sends. `CreateIndex` writes an `IndexSpec` in status draft. The rule is canonical JSON (`crates/indexmath/src/rules.rs`): one meaning, one byte string. The program stores it verbatim and enforces only the numbers.
+5. Every eight seconds the service reads the chain. It gives an admitted draft its first weights from the kept snapshot with `SetWeights` on Solana. A draft nobody admitted is left alone: `CreateIndex` is permissionless and such a draft must cost nothing. The one exception is a draft whose payer is the relayer and whose admission was lost, which is measured once. Rules that ask for `checks` or `megafilter` are refused.
+6. In the rollup the service names each constituent's board slot (`SetToken`), posts prices (`PostPrices`), creates the index state (`InitPage`) and loads the weights (`Reseed`). The index starts at 1,000.
+7. A Hydra crank calls `UpdateLevel`. Anyone else may too, and the service does when a level falls behind. The crank is the payer's: it pays the crank's ephemeral rent and is its cancel authority, so `CancelCrank` (a reporter) can end it once a reseed replaces it or the index ends. On the local rollup a crank left behind kept failing until Hydra's runner parked it, its rent locked, and a wallet could not cancel it there.
+8. Daily, `Roll` moves the base to now. No crank does this: the service sends `Roll` once a state's base is 24 hours old and every constituent has a fresh price.
+
+## Which indices are kept alive
+
+The service decides in one place (`served` in `services/depthmarkd/src/run.rs`).
+
+* **Persistent indices** are the ids in `PINNED_INDEX_IDS` (2, 3 and 4 on devnet). They are always served. They are measured again every depth pass and rebalanced weekly: `SetWeights` at the next epoch, then `Reseed`, which values the old weights at the prices of the moment and starts the new ones from exactly that level.
+* **Visitors' indices** are served for `VISITOR_TTL_S` from their creation (48 hours by default) while fewer than `MAX_LIVE_INDICES` (5) are served. First come, first served: nothing displaces an older index. A visitor's index keeps the weights it was activated with. It gets no further depth pass and no rebalance. Its prices are posted while it is served.
+* **At the end of its time** the service suspends a visitor's index with a `SetWeights` that carries no constituents and cancels its crank. The site shows "Sponsored window ended".
+* **Every other spec on chain** is listed by the API and otherwise left alone.
+* **The sweep.** A retired spec, and a state whose spec was closed, lose their cranks and then their state (`CloseState`), which frees their board slots and clears their level slot. A suspended index's state keeps its board slots until its spec is retired. Reporters cannot retire: the registry's admin or the creator does (`scripts/reclaim.mjs`).
 
 ## Browser data
 
-The chart uses UTC timestamps for the horizontal scale. A seven-day return requires a closing price on that exact date. Each candle measures the constituent’s side of the pool. The direct rollup reader updates every two seconds or falls back to eight-second Worker polling when no rollup endpoint is configured. The age clock runs independently of network requests.
+The hosted pages are five static shells. The browser fills them from same-origin `/api`, again every 30 s while the tab is visible. It reads the registry and IndexSpecs from `https://api.devnet.solana.com` and the level page from `https://devnet-as.magicblock.app`. The page policy allows those two hosts and the site itself, nothing else.
+
+The chart is a backtest of a set of weights over daily closes. It is not the on-chain level history, which may not be stored. It uses UTC timestamps for the horizontal scale. A seven-day return requires a closing price on that exact date. Each candle measures the constituent’s side of the pool. The direct rollup reader updates every two seconds or falls back to eight-second Worker polling when no rollup endpoint is configured. The age clock runs independently of network requests.
+
+The home page's headline panel features only the persistent indices. Anyone may publish an index under any name, so a visitor's index is listed in the table below the panel and has its own page.
 
 The editor restores only canonical rules it can reproduce byte for byte. A live preview and its pinned comparison expire ten minutes after the source measurement. An expired preview cannot start a new publish request. The browser also checks the registry owner, creation pause and remaining ids before signing.
 
@@ -69,7 +90,7 @@ ema       closes elapsed / (300 + elapsed) of the gap to the level at each updat
 
 Weights are basis points on Solana and billionths in the rollup. Both columns of a state always sum to exactly 1e9: `Reseed` multiplies bps by 100,000, and `Roll` rounds each drifted weight down and gives what rounding dropped to the largest. So at unchanged prices a level equals its base level exactly, which is what makes a roll and a rebalance continuous to the atom. The property test holds a floating-point buy-and-hold portfolio next to the program through 1,400 steps; the largest gap seen is far below one part in a million.
 
-A dead token: its price goes stale, its contribution freezes at the last posted price, confidence widens. After 30 minutes the service sends emergency weights without it (the slot is left as it is, not retired), so the rug is taken as a loss at the last price rather than dropped from history. A token the reporter could not price at all (no feed price, or pools more than 2% apart, wider than a post's confidence may be) is not chosen in the first place: the reseed that loads the weights would wait for its price forever.
+A dead token: its price goes stale, its contribution freezes at the last posted price, confidence widens. For a persistent index, after 30 minutes the next depth pass sends emergency weights without it (the slot is left as it is, not retired), so the rug is taken as a loss at the last price rather than dropped from history. A visitor's index is not given new weights: it degrades or halts until it ends. A token the reporter could not price at all (no feed price, or pools more than 2% apart, wider than a post's confidence may be) is not chosen in the first place: the reseed that loads the weights would wait for its price forever.
 
 ## Depth method
 
@@ -106,13 +127,27 @@ The trade feed lists the newest first, within a block too, and stamps whole seco
 * The reporter is trusted for weights inside the program's bounds: exact sums, the cap, one epoch at a time, six days apart unless flagged.
 * Nobody is trusted for levels: they are arithmetic on the board, and `UpdateLevel` takes no signer.
 * The guardian can pause and never unpause; the admin sets roles.
+* The service is trusted for which indices get weights and prices. The program lets anyone create an index. `max_per_creator` is stored in the registry and the program does not enforce it. Index ids are finite (8,191) and are never reused, so permissionless creation can use them up; changing that needs a program upgrade.
 
 ## The Worker
 
-* **Relay.** The Worker verifies the Privy token and the creator signature and checks that the transaction only requests a sponsored `CreateIndex`, with bounded compute fees. A conditional D1 insert reserves one of three sponsored indices per Privy user before submission. Duplicate requests return the same signature. An explicit RPC refusal releases the reservation. An ambiguous transport failure keeps it, and the browser verifies the signature on Solana.
-* **Notes.** The daily job reads rounded weekly facts. Workers AI or a configured Claude model supplies a structured note. The guard rejects unknown figures or malformed output and permits one retry. The Worker removes rejected or stale notes and sets KV expiry from the source snapshot's timestamp, with a one-minute margin under 24 hours.
-* **Proxy.** `/api/...` to the service's `/v1/...`, cached five seconds.
+One Worker, `longtail-depthmark` (`workers/src`, entry `deploy/cloudflare/worker.mjs`). It computes no market figure.
+
+* **Pages.** Five captured shells and the build's static files, each with a content security policy.
+* **Proxy.** `GET /api/...` to the service's `/v1/...`, cacheable for five seconds (the category list for an hour). `POST /api/preview` to the service's preview with the service token, 12 an hour for one IPv4 address or one IPv6 /64, counted in the D1 table `preview_hits`.
+* **Relay.** `POST /api/relay` takes one transaction. The Worker checks that it is exactly one `CreateIndex` of the program with the relayer as fee and rent payer, signed by the creator, with nothing else but a compute unit limit and a capped price. The creator's signature is the visitor's identity: there is no login. It then checks the limits (2 per wallet, 5 a UTC day), the relayer's balance against its floor, and the service's admission. One conditional insert into the D1 table `relays` reserves the spec and enforces both limits, so simultaneous requests cannot share an allowance. A refused send deletes the reservation. A sent publish is counted for good, and only then does the relayer's signature leave the Worker. The same signed bytes again get the same signature back. An ambiguous node answer gives 202, and the browser confirms the signature on Solana.
+* The Worker reads the relayer's balance and the rent and sends through `https://rpc.magicblock.app/devnet`, because the public Solana devnet node refuses requests from Cloudflare Workers.
+* **Not deployed.** The note writer (`workers/src/notes.ts`) and the Privy token check (`workers/src/auth.ts`) are in the repository and the Worker's entry does not use them. There is no `/embed` route on the hosted site.
+
+`deploy/cloudflare/README.md` has the order of the relay's checks.
 
 ## Budget
 
-A depth pass costs, for a universe of `n` coins: one `tokens/multi` call per 30, one pool list per coin, one `pools/multi` call per 30 candidate pools (eight a coin), and one trades call per concentrated pool among each coin's five deepest that the chain could not walk. On the 10 Dec audit, before any pool was walked, that was 3.5 tapes a coin in xStocks and 1.2 in meme coins; a 60-coin universe of the first kind cost about 2 + 60 + 16 + 210, so a pass is planned at 300 calls. On 11 Dec the chain walked 74% of xStocks' concentrated pools, which leaves about one tape a coin there; the plan was not lowered. The pool accounts are two `getMultipleAccounts` reads (100 accounts a call) on a mainnet RPC, not CoinGecko calls. The service plans for prices once a minute for up to 60 tokens (two `tokens/multi` calls: 86,400 a month) and a depth pass every two hours (108,000 a month): 194,400 of the hackathon key's 500,000. `Budget::plan` refuses the plan at startup if the key cannot carry it; the demo plan's 10,000 a month cannot.
+A depth pass costs, for a universe of `n` coins: one `tokens/multi` call per 30, one pool list per coin, one `pools/multi` call per 30 candidate pools (eight a coin), and one trades call per concentrated pool among each coin's five deepest that the chain could not walk. On the 10 Dec audit, before any pool was walked, that was 3.5 tapes a coin in xStocks and 1.2 in meme coins; a 60-coin universe of the first kind cost about 2 + 60 + 16 + 210, so a pass is planned at 300 calls an index. On 11 Dec the chain walked 74% of xStocks' concentrated pools, which leaves about one tape a coin there; the plan was not lowered. The pool accounts are two `getMultipleAccounts` reads (100 accounts a call) on a mainnet RPC, not CoinGecko calls.
+
+The service plans its own polling before the first call (`Config::polls`) and `Budget::plan` refuses to start on a plan the monthly allowance cannot carry:
+
+* prices: one `tokens/multi` call for every 30 distinct mints, every tick, planned for the most the served set can hold (5 indices of 25 tokens: 5 calls a tick);
+* depth: 300 calls for each persistent index, every pass. Visitors' indices are not in the plan because they are not measured again.
+
+Previews get what the plan leaves, and at least 300 calls an hour. `docs/cost.md` has the live service's numbers.

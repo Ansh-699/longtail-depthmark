@@ -143,7 +143,10 @@ jobs:
       - name: Build the sample API
         working-directory: depthmark
         run: cargo build -p depthmarkd --locked
-      - name: Build the web app and check what it ships
+      # The web app has two builds. This one is the fixture demo: invented
+      # sectors from `depthmarkd demo`, no chain, no signing. It is never
+      # deployed; the smoke and the browser test run against it.
+      - name: Build the fixture demo, check what it ships and test it
         working-directory: depthmark
         env:
           NEXT_PUBLIC_DEMO: "1"
@@ -158,6 +161,22 @@ jobs:
           curl --retry 15 --retry-connrefused --retry-delay 1 --fail -so /dev/null http://127.0.0.1:3100/
           node scripts/smoke-app.mjs --demo
           pnpm test:browser
+      # The hosted build, with the settings deploy/cloudflare/frontend.py
+      # gives it (all public): static shells that read same-origin /api,
+      # Solana devnet and the rollup, and publish through the relayer. Built
+      # and checked for secrets here; deploy/cloudflare/verify.mjs and
+      # scripts/real-journey.mjs check the deployed site.
+      - name: Build the hosted site and check what it ships
+        working-directory: depthmark
+        env:
+          NEXT_PUBLIC_CLIENT_DATA: "1"
+          NEXT_PUBLIC_API_URL: ""
+          NEXT_PUBLIC_SITE_URL: https://depthmark.ansht.in
+          NEXT_PUBLIC_DEPTHMARK_PROGRAM_ID: 4n32ENpsAYucUnNH61Gq7Xuac2tde23iZ9f1rUZkcpvb
+          NEXT_PUBLIC_L1_RPC_URL: https://api.devnet.solana.com
+          NEXT_PUBLIC_ER_RPC_URL: https://devnet-as.magicblock.app
+          NEXT_PUBLIC_RELAYER: DfGZ1sSVUGdrXkTR3V2h6QYJq6S4YVmjD9cpskbAHF1r
+        run: pnpm build:app && bash scripts/check-bundle.sh
       - name: The scripts as dry runs
         working-directory: depthmark
         run: |

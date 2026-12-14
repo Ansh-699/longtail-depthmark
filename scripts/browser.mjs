@@ -12,9 +12,10 @@ try {
   page.on("console", (message) => {
     if (message.type() === "error") errors.push(message.text());
   });
+  // Sample images go to the ignored target/, never to docs/: docs/screenshots holds the live site only.
   const capture = async (name) => {
     if (process.env.DEPTHMARK_SCREENSHOTS === "1") {
-      await page.screenshot({ path: `docs/screenshots/${name}.png`, fullPage: true, animations: "disabled" });
+      await page.screenshot({ path: `target/screenshots/${name}.png`, fullPage: true, animations: "disabled" });
     }
   };
   await page.goto(site, { waitUntil: "networkidle" });
