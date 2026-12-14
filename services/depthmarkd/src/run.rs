@@ -835,6 +835,15 @@ pub async fn refresh_chain(config: &Config, app: &App, payer: &Payer) -> Result<
             .collect();
         view.pinned = index.pinned;
         view.served = index.served;
+        // Only a pinned index that is served is measured again
+        // (`depth_pass`), at the time the depth loop last announced.
+        view.next_depth_at = Some(app.next_depth_at.load(Ordering::Relaxed))
+            .filter(|at| *at != 0 && index.pinned && index.served);
+        view.max_age_s = index
+            .state
+            .as_ref()
+            .filter(|state| state.n > 0)
+            .map(|state| state.max_age_s);
         if spec.status != status::DRAFT || index.pinned {
             // Only a visitor's draft waits; `admit_drafts` says for what.
             view.waiting = None;
@@ -1969,6 +1978,10 @@ pub async fn run(mut config: Config, app: Arc<App>, budget: &Budget) -> Result<(
     );
     *app.slot_ms.write().expect("slot lock") = Some(config.slot_ms);
     *app.pinned.write().expect("pinned lock") = config.pinned.clone();
+    app.depth_every_s
+        .store(config.depth_every.as_secs(), Ordering::Relaxed);
+    app.visitor_ttl_s
+        .store(config.visitor_ttl_s.max(0) as u64, Ordering::Relaxed);
     *app.reporter.write().expect("reporter lock") = Some(ReporterStatus {
         address: b58(&config.reporter.pubkey()),
         lamports: None,
@@ -1994,6 +2007,12 @@ pub async fn run(mut config: Config, app: Arc<App>, budget: &Budget) -> Result<(
             let mut every = tokio::time::interval(config.depth_every);
             loop {
                 every.tick().await;
+                // What the pages print as the next measurement: this pass
+                // starts now, the next one an interval on.
+                app.next_depth_at.store(
+                    feed_kit::now_s().saturating_add(config.depth_every.as_secs()),
+                    Ordering::Relaxed,
+                );
                 async {
                     if let Err(error) = depth_pass(&config, &app).await {
                         tracing::warn!(%error, "depth pass failed");
@@ -3610,6 +3629,12 @@ mod tests {
                 .accounts
                 .insert(p.spec(id), raw(&draft));
         }
+        // Before the depth loop's first tick nothing is planned.
+        refresh_chain(&config, &app, &world.payer).await.unwrap();
+        assert_eq!(app.indices.read().unwrap()[&1].next_depth_at, None);
+        // The loop announced its next pass.
+        let next = now as u64 + 43_200;
+        app.next_depth_at.store(next, Ordering::Relaxed);
         let found = refresh_chain(&config, &app, &world.payer).await.unwrap();
         assert!(found.orphans.is_empty());
         assert_eq!(
@@ -3640,6 +3665,13 @@ mod tests {
             json!([now - 500, 5, 20, 2_500, 200])
         );
         assert_eq!(json!([one["pinned"], one["served"]]), json!([true, true]));
+        // A pinned index that is served is measured again at the next
+        // pass, and holds a price fresh for as long as its state says.
+        assert_eq!(
+            json!([one["nextDepthAt"], one["maxAgeS"]]),
+            json!([next, 30])
+        );
+        assert_eq!(crate::http::summary(&views[&1])["nextDepthAt"], json!(next));
         assert_eq!(
             one["accounts"],
             json!({
@@ -3657,6 +3689,12 @@ mod tests {
         let two = serde_json::to_value(&views[&2]).unwrap();
         assert_eq!(two["weights"], json!([]));
         assert_eq!(json!([two["pinned"], two["served"]]), json!([false, false]));
+        // Nobody measures it again, and it has no state to hold a price.
+        assert_eq!(
+            json!([two["nextDepthAt"], two["maxAgeS"]]),
+            json!([null, null])
+        );
+        assert_eq!(crate::http::summary(&views[&2])["nextDepthAt"], Value::Null);
         assert_eq!(
             two["accounts"],
             json!({

@@ -48,10 +48,13 @@ const routes = [
   [`/i/${first.slug}`, [first.name, "Sellable-weighted",
     ...(demo ? ["Constituents", "Sample closing level", "Sample rule. No index was published on Solana."]
       : ["Weights on Solana", "Computed on chain in a MagicBlock rollup", "Not the on-chain level history", "Tokens are mainnet tokens"])]],
-  [`/token/${mint}`, ["exit ratio", "Pool measurements", ...methods, ...(demo ? [] : ["Solana mainnet mint"])]],
+  // The card names its figure an estimate where it stands, not only in the sentence above it.
+  [`/token/${mint}`, ["Estimated exit ratio", "Pool measurements", ...methods, ...(demo ? [] : ["Solana mainnet mint", "(estimate)"])]],
   ["/create", [demo ? "Preview an index" : "Selection rule"]],
+  // The cap's redistribution rule, when weights change, and that a price's freshness limit is the index's own.
   ["/methodology", ["Sellable value", "Constant-product formula", "Walked on chain", "Measured from trades",
-    "16 of 20 tokens", "posted to a MagicBlock rollup once a minute", "It is not the on-chain level history"]],
+    "16 of 20 tokens", "posted to a MagicBlock rollup once a minute", "It is not the on-chain level history",
+    "is held at the cap", "in proportion to their own values", "if weights were set now", "set once a week", "a limit each index carries in its state"]],
   [`/embed/${first.id}`, [first.name, "<svg"]],
 ];
 // The estimator mode and the drawn terrain are gone, and each build says which data it shows.
@@ -70,6 +73,8 @@ for (const [path, expected] of routes) {
     check(`${path} names what /create does`, demo ? html.includes("Preview a rule") && !creates : html.includes("Preview a rule") !== creates);
     // /create publishes exactly where the header offers to create an index.
     if (path === "/create") check("/create is titled for what this build can do", html.includes("Publish an index") === creates && html.includes("Preview an index") !== creates);
+    // Its first line says what the page is for in this build: comparing sample rules, publishing in three steps, or previewing only.
+    if (path === "/create") check("/create opens with what the page is for", html.includes(demo ? "Pin a set of weights, then change the rule" : creates ? "Publish your own index on Solana devnet in three steps" : "This deployment does not publish"));
   }
   check(`${path} credits the CoinGecko API, linked`, html.includes(DATA_BY) && html.includes("Data by CoinGecko API"));
   check(`${path} credits GeckoTerminal, linked`, html.includes(ONCHAIN_BY) && html.includes("On-chain data provided by GeckoTerminal"));

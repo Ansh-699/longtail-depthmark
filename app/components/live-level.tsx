@@ -23,7 +23,11 @@ const PROGRAM = process.env.NEXT_PUBLIC_DEPTHMARK_PROGRAM_ID;
 /** Whether this build's browser reads the rollup itself. */
 const DIRECT = !!(ROLLUP && PROGRAM);
 
-export function LiveLevel({ id, initial, accounts }: { id: number; initial: LevelView | null; accounts?: Accounts }) {
+/** How long a price is taken as fresh where the service does not report the index's own limit: what indices 2, 3 and 4 hold (read from their states on 14 Dec 2026). */
+const DEFAULT_MAX_AGE_S = 120;
+
+/** `maxAgeS` is `max_age_s` of the index's state, where the service reports it. */
+export function LiveLevel({ id, initial, accounts, maxAgeS = DEFAULT_MAX_AGE_S }: { id: number; initial: LevelView | null; accounts?: Accounts; maxAgeS?: number }) {
   const [view, setView] = useState(initial);
   // The level page this browser last read, which is the one to link.
   const [read, setRead] = useState<string | null>(null);
@@ -107,7 +111,7 @@ export function LiveLevel({ id, initial, accounts }: { id: number; initial: Leve
   }, [id]);
 
   const current = view && !(now && now - view.publishTime >= 86_400) ? view : null;
-  const stale = current && now && now - current.publishTime > 120;
+  const stale = current && now && now - current.publishTime > maxAgeS;
   // The announced line moves in five-second steps; the line under it counts every second and is not announced.
   const coarse = now && Math.floor(now / 5) * 5;
   const levelPage = read ?? accounts?.levelPage;

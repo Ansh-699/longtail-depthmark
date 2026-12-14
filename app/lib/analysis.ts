@@ -4,10 +4,13 @@ export const shift = (row: Weight) => row.wSellBps - row.wCapBps;
 
 /** The weights an IndexSpec stores, each beside what the latest measurement
  * says of its token. A mint the measurement did not see keeps its weights
- * and has no figures. */
+ * and has no figures. The stored weights were set from an earlier
+ * measurement, so `latestSellBps` carries what this one would give: the
+ * table can then show both where they differ. */
 export function holdings(weights: Weight[], snapshot: Snapshot | null): Holding[] {
   const chosen = new Map((snapshot?.selection.constituents ?? []).map((c) => [c.mint, c]));
   const tokens = new Map((snapshot?.tokens ?? []).map((t) => [t.mint, t]));
+  const active = snapshot?.selection.active === true;
   return weights.map(({ mint, wSellBps, wCapBps }) => {
     const picked = chosen.get(mint), token = tokens.get(mint);
     const cap = picked?.marketCapUsd ?? token?.marketCapUsd ?? null;
@@ -15,6 +18,7 @@ export function holdings(weights: Weight[], snapshot: Snapshot | null): Holding[
     return {
       mint, wSellBps, wCapBps, symbol: picked?.symbol ?? token?.symbol ?? "", sellableUsd: sellable, marketCapUsd: cap,
       exitRatio: picked?.exitRatio ?? (sellable !== null && cap !== null && cap > 0 ? sellable / cap : null),
+      latestSellBps: active ? picked?.wSellBps ?? 0 : null,
     };
   });
 }

@@ -8,7 +8,7 @@
 | `GET /api/indices`, `/api/index/{id}`, `/api/index/{id}/history`, `/api/token/{mint}`, `/api/categories` | The index service (`depthmarkd`) at `${DEPTHMARK_API_URL}/v1/...`, cacheable for 5 s (categories for an hour) |
 | `POST /api/preview` | The service's `/v1/preview`, called with `SERVICE_TOKEN`. No login. 12 an hour per client: an IPv4 address or an IPv6 /64. Body up to 16 KiB, rule up to 510 bytes |
 | `POST /api/relay` | A `CreateIndex` its creator signed. The relayer pays the fee and the rent |
-| `GET /api/relay` | `{relayer, lamports, remainingToday, perWallet, perPublishLamports}` |
+| `GET /api/relay` | `{relayer, lamports, remainingToday, perWallet, perPublishLamports}`, and the service's places for visitors' indices: `visitorPlaces`, `visitorPlacesFree`, `visitorTtlS`, `visitorPlaceFreeAt`. The site reads it when `/create` opens, before any wallet is asked to sign |
 
 The level on an index page does not pass through the Worker: the browser reads it from the MagicBlock rollup. The page policy lets the browser reach this host, `https://api.devnet.solana.com` and `https://devnet-as.magicblock.app`, and nothing else. There is no `/embed`: the Worker answers 404 for it.
 
@@ -26,6 +26,8 @@ The browser and the Worker reach Solana devnet through different nodes.
 ## The relay
 
 The relayer signs one thing: a transaction that is exactly one `CreateIndex` of `DEPTHMARK_PROGRAM_ID`, with the relayer as fee and rent payer and a valid signature of the creator (`workers/src/relay.ts`). The creator's signature is the visitor's identity; there is no login.
+
+`GET /api/relay` also asks the service's `/status` how many places it has for visitors' indices and how many are free (`placesOf`). A service that reports the counts gives them as they are; from an older one the Worker counts them from `maxLive`, `pinned`, `served` and `admitted`, without the two times. If the service does not answer in 5 seconds the four fields are absent and the rest of the answer stands. `/create` prints the count when it opens and offers no wallet and no Publish while no place is free. The check in step 5 below still decides: two visitors can read "1 free" at the same moment.
 
 Before it pays, in this order (`workers/src/sponsor.ts`):
 
@@ -86,6 +88,6 @@ wrangler deploy --config wrangler.json --keep-vars
 node verify.mjs https://depthmark.ansht.in
 ```
 
-`verify.mjs` checks the deployed Worker against the live service: every served index has on-chain weights, an IndexSpec address and a level updated within 120 s; each page shows the CoinGecko attribution, none of the words `sample`, `invented`, `read-only` or `reserve estimate`, and requests nothing outside this host and the two RPC endpoints; `GET /api/relay` names a relayer and a cost per publish equal to the rent the cluster reports plus two signatures. For a deployment without the relayer's key run `node verify.mjs https://depthmark.ansht.in --read-only`, which expects the relay to answer 503 instead. In both modes previews may be open or closed.
+`verify.mjs` sends three POSTs that are refused by design and change nothing (a `POST /api/indices`, a preview that is not JSON, and in `--read-only` mode an empty relay body). It checks the deployed Worker against the live service: every served index has on-chain weights, an IndexSpec address and a level updated within 120 s; each page shows the CoinGecko attribution, none of the words `sample`, `invented`, `read-only` or `reserve estimate`, and requests nothing outside this host and the two RPC endpoints; `GET /api/relay` names a relayer, a cost per publish equal to the rent the cluster reports plus two signatures, and a count of the visitor places; no page says "next pass", the home page names a next measurement exactly when the service plans one, and `/create` says whether a visitor place is free. For a deployment without the relayer's key run `node verify.mjs https://depthmark.ansht.in --read-only`, which expects the relay to answer 503 instead. In both modes previews may be open or closed.
 
 The `COINGECKO_API_KEY` secret of the earlier build is no longer read by this Worker and can be deleted from it.

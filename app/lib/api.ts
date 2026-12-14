@@ -40,6 +40,8 @@ export interface Summary {
   createdAt?: number;
   /** When the depth behind this row was measured. */
   asOf?: number | null;
+  /** When the service plans to measure it again, unix seconds. Absent or null: it does not say, or does not measure this index again. */
+  nextDepthAt?: number | null;
 }
 
 /** One constituent as the IndexSpec stores it. */
@@ -55,6 +57,8 @@ export interface Holding extends Weight {
   sellableUsd: number | null;
   marketCapUsd: number | null;
   exitRatio: number | null;
+  /** The sellable weight that measurement's own selection gives the token: 0 when it leaves the token out, null without an active selection. */
+  latestSellBps?: number | null;
 }
 
 /** A constituent the latest depth measurement chose. */
@@ -141,6 +145,10 @@ export interface IndexView {
   /** Why a draft has no weights yet: `capacity`. */
   waiting?: string | null;
   accounts?: Accounts;
+  /** When the service plans to measure this index again, unix seconds. Absent or null: it does not say, or does not measure this index again. */
+  nextDepthAt?: number | null;
+  /** Seconds this index holds a price fresh: `max_age_s` of its state in the rollup. */
+  maxAgeS?: number | null;
 }
 
 export interface Note {
@@ -179,6 +187,8 @@ export interface TokenContext {
   indexName: string;
   /** Whether that index is measured again on a schedule; unknown for a token looked up on its own. */
   pinned?: boolean;
+  /** When the service plans to measure that index again; unknown for a token looked up on its own. */
+  nextDepthAt?: number | null;
 }
 
 /** An index link must keep its own impact and pool filters, even when the
@@ -193,8 +203,29 @@ export async function token(mint: string, fromIndex?: string): Promise<TokenCont
 export function tokenIn(view: IndexView | null, mint: string): TokenContext | null {
   const row = view?.snapshot?.tokens.find((t) => t.mint === mint);
   return view?.snapshot && row ? {
-    token: row, impactBps: view.snapshot.impactBps, asOf: view.snapshot.asOf, indexId: view.id, indexName: view.name, pinned: view.pinned,
+    token: row, impactBps: view.snapshot.impactBps, asOf: view.snapshot.asOf, indexId: view.id, indexName: view.name, pinned: view.pinned, nextDepthAt: view.nextDepthAt,
   } : null;
+}
+
+/** What a hosted page loaded: the home page's rows and views, one index, or one token. */
+export type Feed = { indices: Summary[]; views: IndexView[] } | { index: IndexView } | { token: TokenContext };
+
+/**
+ * When the depth on screen was measured, and when the service says it
+ * will measure again. `next` is the service's own plan (`nextDepthAt`) and
+ * null when it names none: the page does not guess an interval.
+ */
+export function measurement(data: Feed): { asOf: number | null; next: number | null } {
+  if ("token" in data) return { asOf: data.token.asOf ?? null, next: data.token.nextDepthAt ?? null };
+  if ("index" in data) return { asOf: data.index.snapshot?.asOf ?? null, next: data.index.nextDepthAt ?? null };
+  // The oldest of the indices the service measures on a schedule: every figure on the page is at least this fresh.
+  const times = (rows: Summary[]) => rows.flatMap((row) => typeof row.asOf === "number" ? [row.asOf] : []);
+  const served = data.indices.filter((row) => row.served !== false);
+  const scheduled = times(served.filter((row) => row.pinned !== false));
+  const known = scheduled.length ? scheduled : times(served);
+  const shown = known.length ? known : data.views.flatMap((view) => view.snapshot ? [view.snapshot.asOf] : []);
+  const planned = served.flatMap((row) => typeof row.nextDepthAt === "number" ? [row.nextDepthAt] : []);
+  return { asOf: shown.length ? Math.min(...shown) : null, next: planned.length ? Math.min(...planned) : null };
 }
 
 /** The indices the home page compares: the three with the thinnest liquidity for their size. */

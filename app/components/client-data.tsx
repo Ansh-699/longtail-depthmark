@@ -7,15 +7,13 @@
  * pass through here: `LiveLevel` reads it from the rollup.
  */
 import { useEffect, useState } from "react";
-import { idOf, thinnest, tokenIn, type IndexView, type Summary, type TokenContext } from "../lib/api";
+import { idOf, measurement, thinnest, tokenIn, type Feed, type IndexView, type Summary, type TokenContext } from "../lib/api";
 import type { Point } from "../lib/chart";
-import { nextPass, utcTime } from "../lib/format";
+import { nextMeasurement, utcTime } from "../lib/format";
 import { Attribution } from "./attribution";
 import { Overview } from "./overview";
 import { Sector } from "./sector";
 import { TokenDetail } from "./token-detail";
-
-type Feed = { indices: Summary[]; views: IndexView[] } | { index: IndexView } | { token: TokenContext };
 
 const REFRESH_MS = 30_000;
 class Missing extends Error {}
@@ -59,19 +57,6 @@ async function load(): Promise<Feed> {
   // One index failing to load leaves the others and the table.
   const views = await Promise.all(thinnest(indices).map((row) => indexView(row.id).catch(() => null)));
   return { indices, views: views.filter((view) => view !== null) };
-}
-
-/** When the depth on screen was measured, and whether it will be measured again. */
-function measurement(data: Feed): { asOf: number | null; repeats: boolean } {
-  if ("token" in data) return { asOf: data.token.asOf ?? null, repeats: data.token.pinned === true };
-  if ("index" in data) return { asOf: data.index.snapshot?.asOf ?? null, repeats: data.index.pinned !== false && data.index.served !== false };
-  // The oldest of the indices the service measures on a schedule: every figure on the page is at least this fresh.
-  const times = (rows: Summary[]) => rows.flatMap((row) => typeof row.asOf === "number" ? [row.asOf] : []);
-  const served = data.indices.filter((row) => row.served !== false);
-  const scheduled = times(served.filter((row) => row.pinned !== false));
-  const known = scheduled.length ? scheduled : times(served);
-  const shown = known.length ? known : data.views.flatMap((view) => view.snapshot ? [view.snapshot.asOf] : []);
-  return { asOf: shown.length ? Math.min(...shown) : null, repeats: scheduled.length > 0 };
 }
 
 export function ClientData() {
@@ -118,11 +103,12 @@ export function ClientData() {
     {failure && <p className="muted"><a href="/">Browse all indices</a></p>}
     <Attribution />
   </section>;
-  const { asOf, repeats } = measurement(data);
+  const { asOf, next } = measurement(data);
+  const planned = nextMeasurement(next, now);
   return <>
     <p className="muted measured">
       {asOf === null ? "Depth measurement pending" : <>
-        Depth measured <time dateTime={new Date(asOf * 1000).toISOString()}>{utcTime(asOf, now)}</time> · CoinGecko{repeats && ` · ${nextPass(asOf, now)}`}
+        Depth measured <time dateTime={new Date(asOf * 1000).toISOString()}>{utcTime(asOf, now)}</time> · CoinGecko{planned && ` · ${planned}`}
       </>}
       {" · "}<a href="/methodology">How depth is estimated</a>
       {failure && <span role="status"> · {failure} Showing its answer of {utcTime(loadedAt, now)}; retrying every 30 s.</span>}

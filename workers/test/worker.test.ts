@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import worker, { type Env } from "../src/index.js";
 import { clientKey } from "../src/limits.js";
 import { LAYOUT } from "../../clients/depthmark/src/index.js";
-import { FEE_LAMPORTS, RENT_TTL_MS, STALE_AFTER_S } from "../src/sponsor.js";
+import { FEE_LAMPORTS, RENT_TTL_MS, STALE_AFTER_S, placesOf } from "../src/sponsor.js";
 import { NOON, assets, harness, index, rentOf, service, site, spec, type Harness } from "./harness.js";
 
 let h: Harness;
@@ -340,6 +340,41 @@ describe("sponsored publishing", () => {
     expect(response.headers.get("cache-control")).toBe("public, max-age=15");
     expect(await response.json()).toEqual({ relayer: h.relayer, lamports: 150_000_000, remainingToday: 5, perWallet: 2, perPublishLamports: PER_PUBLISH });
     expect((await worker.fetch(new Request(site + "/api/relay", { method: "DELETE" }), h.env)).status).toBe(405);
+  });
+
+  it("says before anyone signs whether the service has a place for another visitor's index", async () => {
+    h = await harness();
+    // The service's own count: two places, one free, the other back at a known second.
+    h.api.status = { maxLive: 5, pinned: [2, 3, 4], served: [2, 3, 4, 8], admitted: 0, visitorPlaces: 2, visitorPlacesFree: 1, visitorTtlS: 172_800, visitorPlaceFreeAt: 1_797_400_000 };
+    expect(await status(h)).toEqual({
+      relayer: h.relayer, lamports: 150_000_000, remainingToday: 5, perWallet: 2, perPublishLamports: PER_PUBLISH,
+      visitorPlaces: 2, visitorPlacesFree: 1, visitorTtlS: 172_800, visitorPlaceFreeAt: 1_797_400_000,
+    });
+    // Both taken: the page refuses before the wallet is asked.
+    h.api.status = { ...(h.api.status as object), served: [2, 3, 4, 8, 9], visitorPlacesFree: 0 };
+    expect(await status(h)).toMatchObject({ visitorPlaces: 2, visitorPlacesFree: 0, visitorPlaceFreeAt: 1_797_400_000 });
+    // A service that does not answer, or answers something else: no figure is made up, and the rest stands.
+    for (const silent of [null, {}, "down", { maxLive: 5 }]) {
+      h.api.status = silent;
+      expect(await status(h)).toEqual({ relayer: h.relayer, lamports: 150_000_000, remainingToday: 5, perWallet: 2, perPublishLamports: PER_PUBLISH });
+    }
+    // Nothing is published or admitted by asking.
+    expect([h.api.admitted.length, h.chain.asked, h.rows().length]).toEqual([0, 0, 0]);
+  });
+
+  it("counts the places of a service that reports only what they are made of", () => {
+    // The live service on 14 Dec 2026: five served at most, three of them pinned, nothing admitted.
+    const live = { maxLive: 5, pinned: [2, 3, 4], served: [2, 3, 4], admitted: 0 };
+    expect(placesOf(live)).toEqual({ visitorPlaces: 2, visitorPlacesFree: 2, visitorTtlS: null, visitorPlaceFreeAt: null });
+    // One visitor's index served and one admission waiting for its draft: both places are held.
+    expect(placesOf({ ...live, served: [2, 3, 4, 8], admitted: 1 })).toMatchObject({ visitorPlaces: 2, visitorPlacesFree: 0 });
+    // A pinned id whose index is retired is not served and leaves its place to a visitor.
+    expect(placesOf({ ...live, served: [2, 3] })).toMatchObject({ visitorPlaces: 3, visitorPlacesFree: 3 });
+    // More admitted than there is room for is still no place, never a negative count.
+    expect(placesOf({ ...live, admitted: 9 })).toMatchObject({ visitorPlacesFree: 0 });
+    // The service's own fields win, and a zero time is no time.
+    expect(placesOf({ ...live, visitorPlaces: 4, visitorPlacesFree: 0, visitorTtlS: 21_600, visitorPlaceFreeAt: 0 })).toEqual({ visitorPlaces: 4, visitorPlacesFree: 0, visitorTtlS: 21_600, visitorPlaceFreeAt: null });
+    for (const nothing of [null, undefined, 7, {}, { maxLive: "5", pinned: [], served: [], admitted: 0 }, { maxLive: 5, pinned: [], served: [] }]) expect(placesOf(nothing)).toBeNull();
   });
 
   it("asks the cluster what an IndexSpec's rent is, once an hour", async () => {

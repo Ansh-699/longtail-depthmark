@@ -108,7 +108,7 @@ At startup it checks that the registry names a nonzero validator and that the ro
 Three loops:
 
 * **Prices**, every `PRICE_EVERY_S` (default 60 s): one `tokens/multi` call for every 30 distinct tokens of the served indices, posted to the rollup with `PostPrices`. Each `Reseed` tells an index to hold a price fresh for three intervals (180 s), and the index keeps that value until its next reseed. Indices 2, 3 and 4 were seeded on 14 Dec 2026 with 120 s (`max_age_s` in their states, read from the rollup at 11:07 UTC) and hold it until their next weekly rebalance. The same tick reads the payer's and the reporter's balances.
-* **Depth**, every `DEPTH_EVERY_S` (default 7,200 s): each persistent index is measured again, planned at 300 CoinGecko calls an index. New weights go to Solana when they are due: the first set, the weekly set (the first pass after Monday 00:00 UTC and at least 6 days after the last), or an emergency set without a token whose price has been stale for 30 minutes. Visitor indices are not measured again.
+* **Depth**, every `DEPTH_EVERY_S`: each persistent index is measured again, planned at 300 CoinGecko calls an index. The devnet deployment runs a pass every 43,200 s (12 hours), which is what its CoinGecko plan on `/status` implies (`docs/cost.md`); where the variable is unset the service uses 7,200 s. The first pass starts when the service starts, so a restart moves the schedule. The service reports the interval and the start of its next pass on `/status` (`depthEveryS`, `nextDepthAt`) and gives each persistent index its `nextDepthAt`. The pages print that time and never work one out. New weights go to Solana when they are due: the first set, the weekly set (the first pass after Monday 00:00 UTC and at least 6 days after the last), or an emergency set without a token whose price has been stale for 30 minutes. Visitor indices are not measured again.
 * **Reconcile**, every 8 s, without CoinGecko calls: board slots for new tokens, index states, reseeds, the crank, `Roll`, visitors' drafts, expiry and the sweep.
 
 What the reconcile loop does for each kind of index:
@@ -127,7 +127,7 @@ Routes, behind Caddy at `https://api.ansht.in/depthmark`:
 
 | Route | |
 | --- | --- |
-| `GET /status` | `served`, `pinned`, `waiting` (drafts and what each waits for), `maxLive`, `freeBoardSlots`, `admitted`, `preview` (calls allowed and used), `budget`, `lastLanded`, `lastError`, `payer` (rollup balance, minimum, `low`), `reporter`, `reporterLamports`, `slotMs` |
+| `GET /status` | `served`, `pinned`, `waiting` (drafts and what each waits for), `maxLive`, `freeBoardSlots`, `admitted`, `visitorPlaces` and `visitorPlacesFree` (counted as `/v1/admit` counts them), `visitorTtlS`, `visitorPlaceFreeAt` (when the oldest served visitor index reaches its time), `depthEveryS`, `nextDepthAt`, `preview` (calls allowed and used), `budget`, `lastLanded`, `lastError`, `payer` (rollup balance, minimum, `low`), `reporter`, `reporterLamports`, `slotMs` |
 | `GET /healthz` | 503 once no price post has landed for three price intervals (180 s by default). Before the first post it counts from the start, so a service with nothing on its board answers 503 |
 | `GET /v1/indices`, `/v1/index/{id}`, `/v1/index/{id}/history`, `/v1/token/{mint}`, `/v1/categories` | the read API the Worker proxies as `/api/...` |
 | `POST /v1/preview` | measures a rule. Needs `Authorization: Bearer SERVICE_TOKEN` |
@@ -136,6 +136,32 @@ Routes, behind Caddy at `https://api.ansht.in/depthmark`:
 Pool accounts: a depth pass reads Orca, Raydium CLMM and Meteora DLMM pools from `POOLS_RPC_URL` (a mainnet RPC, reads only; Solana's public endpoint when unset). If that read fails the pass says so in its notes and measures those pools from their trades instead.
 
 The CoinGecko budget and what the live service plans are in `docs/cost.md`.
+
+## More places for visitors
+
+Two visitor indices are served at a time, each for 48 hours. Four settings decide that. Change the first two in `/etc/longtail/depthmark.env` on the VM and restart the unit (`systemctl restart longtail-depthmarkd`; a restart forgets previews and admissions, and starts a depth pass). Change the last two in `deploy/cloudflare/wrangler.json` and deploy the Worker.
+
+| Setting | Where | Value on 14 Dec 2026 | Does |
+| --- | --- | --- | --- |
+| `MAX_LIVE_INDICES` | the service's env file | 5 (`maxLive` on `/status`) | Indices served at once, the 3 persistent ones included: 2 visitor places |
+| `VISITOR_TTL_S` | the service's env file | not read from the VM; the example and the default are 172,800 (48 hours). `visitorTtlS` on `/status` once this tree is deployed | How long a visitor's index holds its place |
+| `RELAY_MAX_PER_DAY` | `wrangler.json`, `vars` | 5 | Sponsored publishes in one UTC day |
+| `RELAY_MAX_PER_WALLET` | `wrangler.json`, `vars` | 2 | Sponsored publishes of one wallet, for good |
+
+* A sixth served index (a third visitor place) adds nothing to the CoinGecko plan. A seventh adds 43,200 calls in 30 days and leaves previews 16,800. An eighth does not fit the 330,000 allowance and the service refuses to start. The table is in `docs/cost.md`, "One more visitor place".
+* A shorter `VISITOR_TTL_S` turns the same places over faster and costs nothing: 21,600 gives a visitor's index 6 hours. The site prints the duration the service reports.
+* Every publish locks 4,346,600 lamports of the relayer's until `reclaim.mjs` closes the index. At 99,970,000 lamports the relayer pays for 19 before the relay stops.
+* To free a place now, end a visitor index early with `reclaim.mjs --ids <id> --older-than-hours 0` and no `--api` (above).
+
+## Publishing with a wallet extension: not tried yet
+
+Every publish so far used a wallet that a script injected into headless Chrome. Before the result is claimed, one person runs this once for each of Phantom, Solflare and Backpack, on a desktop browser:
+
+1. Set the wallet's network to Solana devnet (in Phantom the switch is under Settings, Developer Settings). Use an account that holds 0 SOL. Open `https://depthmark.ansht.in/create`.
+2. Choose a category, select "Preview rule", wait for the tokens, select the wallet under "Connect wallet", type a name and select "Publish". The wallet must show one transaction to sign, with a fee payer that is not the wallet (`DfGZ1sSV…AHF1r`), and must not ask for SOL.
+3. Wait for "Confirmed on Solana devnet as index N" and "Open the live index". Open the transaction link: fee payer the relayer, signer the wallet. Then write the wallet's name, the index id, the signature and the UTC time into the README under "Not verified", or the wallet's exact error if it refused.
+
+Each success uses one of the day's 5 sponsored publishes and one visitor place for 48 hours. Free the place afterwards with `reclaim.mjs --ids <id> --older-than-hours 0`. If a wallet refuses to sign a transaction it does not pay for, name the wallets that work beside "Connect wallet" in `app/components/publish-panel.tsx`.
 
 ## Install on the VM
 
@@ -162,7 +188,7 @@ systemctl daemon-reload && systemctl enable --now longtail-depthmarkd
 ```
 
 * The artifact does not keep the executable bit; `install -m 0750` sets it.
-* `/etc/longtail/depthmark.env`: fill in `COINGECKO_API_KEY` and `SERVICE_TOKEN` before the unit starts; every other line of `depthmark.env.example` has a working devnet value. `PINNED_INDEX_IDS` stays empty until `seed-indices.mjs` has run, then holds `2,3,4`. Set `SPONSOR_ADDRESS` to the relayer's address once the Worker has a relayer. The budget lines of the example (`CG_MONTHLY_BUDGET=500000`, `DEPTH_EVERY_S=14400`) are not what the live service reports: see `docs/cost.md`.
+* `/etc/longtail/depthmark.env`: fill in `COINGECKO_API_KEY` and `SERVICE_TOKEN` before the unit starts; every other line of `depthmark.env.example` has a working devnet value. `PINNED_INDEX_IDS` stays empty until `seed-indices.mjs` has run, then holds `2,3,4`. Set `SPONSOR_ADDRESS` to the relayer's address once the Worker has a relayer. The budget lines of the example (`CG_MONTHLY_BUDGET=330000`, `DEPTH_EVERY_S=43200`) give the plan the live service reports on `/status` (330,000 a month, 270,000 planned). The VM's own file was not read for these documents: `docs/cost.md` shows the arithmetic.
 * `reporter.json` is the reporter's key file and must be mode 0600: the service refuses a key file that group or others can read. The unit mounts `/etc/longtail/depthmark` read-only for the service.
 * The unit runs `depthmarkd run` as `longtail` with `ProtectSystem=strict`, `ProtectHome=true`, `PrivateTmp=true`, `NoNewPrivileges=true`, `MemoryMax=1G` and `CPUQuota=50%` (half a core), and restarts it after 5 s. The service writes no file; its log is `journalctl -u longtail-depthmarkd`.
 * Check: `systemctl status longtail-depthmarkd`, then `curl -fsS http://127.0.0.1:8802/status`. `/healthz` answers 503 until the first price post has landed, so with no served index it stays 503.
@@ -187,7 +213,8 @@ One Worker serves the page shells, proxies `/api` to the service and runs the re
 | A level is `degraded` or `halted` | Prices are stale: check `/healthz`, `budget.refused` and `lastError` on `/status`, and the journal. An index halts when more than 30% of its weight is stale or fewer than its minimum number of constituents have a fresh price. AI agents (id 2) holds exactly its minimum of 5, so one stale price halts it. A persistent index's token whose price stays stale for 30 minutes is dead: the next depth pass sends emergency weights without it, at its last price. |
 | `PostPrices` posts are flagged | A post moved further than the cap allows or carried too wide a confidence. The reporter walks large moves in under the cap; a flag on every post means the feed and the board disagree. |
 | Publishing answers 503 "Sponsor wallet is empty today" | The relayer holds less than `RELAY_MIN_LAMPORTS`. Run `reclaim.mjs`, or fund the relayer from the admin wallet. |
-| Publishing answers 409 "The service is pricing as many indices as it can" | Both visitor places are taken. One frees when a visitor index reaches its time-to-live or is retired. |
+| Publishing answers 409 "The service is pricing as many indices as it can" | Both visitor places are taken. One frees when a visitor index reaches its time-to-live or is retired. `/create` reads the free places from `GET /api/relay` when it opens and offers no wallet and no Publish while there is none, so this answer is left for two visitors who publish at the same moment. "More places for visitors" below has the settings. |
+| A preview answers 429 "The preview budget is spent for now" | Previews share 300 CoinGecko calls an hour, and each is counted at 200 until it has run: about two new sectors an hour for all visitors together. Set `PREVIEW_CALLS_PER_HOUR` in the service's env file and restart. The 30-day allowance for previews (`preview.callsPerMonth` on `/status`) still holds. |
 | Publishing answers 409 "No recent preview of this rule is on record" | The preview is older than 600 s or the service restarted. Preview again, then publish. |
 | Publishing answers 429 | The wallet has had its 2 sponsored publishes, or the day's 5 are used. The day resets at 00:00 UTC. A `sent` row in `relays` is never deleted, so the per-wallet count does not reset. |
 | Relay returned HTTP 202 | The node's answer was lost after it may have forwarded the transaction. Check the signature on Solana. The publish stays counted. Retrying identical signed bytes returns the same signature. |

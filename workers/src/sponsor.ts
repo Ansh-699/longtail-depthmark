@@ -288,11 +288,59 @@ export async function relay(request: Request, env: SponsorEnv): Promise<Response
   return reply({ signature, spec }, answer?.result === signature ? 200 : 202);
 }
 
-/** `GET /api/relay`: who sponsors, what it holds, and how many publishes it will still pay for today. */
+/** The places the service has for visitors' indices, as its `/status` counts them. */
+export interface Places {
+  /** How many visitors' indices the service serves at once. */
+  visitorPlaces: number;
+  /** How many of them are free now. `/v1/admit` refuses a publish at 0. */
+  visitorPlacesFree: number;
+  /** Seconds a visitor's index is served; null from a service that does not say. */
+  visitorTtlS: number | null;
+  /** Unix seconds at which the next place comes back; null when unknown or when no visitor's index is served. */
+  visitorPlaceFreeAt: number | null;
+}
+
+const whole = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+
+/**
+ * The visitors' places in a `/status` body, or null when it does not say.
+ * A service older than the `visitorPlaces` fields still reports what they
+ * are counted from: `maxLive`, the pinned and the served ids, and the
+ * admissions that hold a place.
+ */
+export function placesOf(status: unknown): Places | null {
+  const s = (status ?? {}) as Record<string, unknown>;
+  const time = (value: unknown) => (whole(value) && value > 0 ? value : null);
+  if (whole(s.visitorPlaces) && whole(s.visitorPlacesFree)) {
+    return { visitorPlaces: s.visitorPlaces, visitorPlacesFree: s.visitorPlacesFree, visitorTtlS: time(s.visitorTtlS), visitorPlaceFreeAt: time(s.visitorPlaceFreeAt) };
+  }
+  if (!whole(s.maxLive) || !Array.isArray(s.pinned) || !Array.isArray(s.served) || !whole(s.admitted)) return null;
+  const pinnedServed = s.served.filter((id) => (s.pinned as unknown[]).includes(id)).length;
+  return {
+    visitorPlaces: Math.max(0, s.maxLive - pinnedServed),
+    visitorPlacesFree: Math.max(0, s.maxLive - s.served.length - s.admitted),
+    visitorTtlS: null,
+    visitorPlaceFreeAt: null,
+  };
+}
+
+/** The service's own count of its visitors' places, or null when it did not answer in 5 s. */
+async function places(base: string | undefined): Promise<Places | null> {
+  if (!base) return null;
+  const response = await fetch(`${base.replace(/\/+$/, "")}/status`, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(5_000) }).catch(() => null);
+  return response?.ok ? placesOf(await response.json().catch(() => null)) : null;
+}
+
+/**
+ * `GET /api/relay`: who sponsors, what it holds, how many publishes it will
+ * still pay for today, and whether the service has a place for one more
+ * visitor's index. The site reads this before it asks a wallet to sign.
+ * The four `visitor...` fields are absent when the service did not say.
+ */
 export async function sponsorStatus(env: SponsorEnv): Promise<Response> {
   const open = await sponsor(env);
   if (!open) return fail(503, CLOSED);
-  const [lamports, deposit] = await Promise.all([balance(open), rent(open.rpc)]);
+  const [lamports, deposit, room] = await Promise.all([balance(open), rent(open.rpc), places(env.DEPTHMARK_API_URL)]);
   if (lamports === null || deposit === null) return fail(503, NO_RPC);
   const { today } = await used(open.db, "", nowS());
   const status = {
@@ -301,6 +349,7 @@ export async function sponsorStatus(env: SponsorEnv): Promise<Response> {
     remainingToday: lamports < open.minLamports ? 0 : Math.max(0, open.perDay - today),
     perWallet: open.perWallet,
     perPublishLamports: deposit + FEE_LAMPORTS,
+    ...room,
   };
   return reply(status, 200, "public, max-age=15");
 }

@@ -2,29 +2,70 @@
 /** What /create shows between an active preview and Publish: who pays, and which wallet signs. */
 import { useEffect, useState } from "react";
 
-import { onDevnet, short } from "../lib/format";
+import { onDevnet, short, utcTime } from "../lib/format";
 import type { Session } from "../lib/session";
 
-/** `GET /api/relay`: the sponsor wallet and what is left of today's allowance. Any field may be absent. */
+/**
+ * `GET /api/relay`: the sponsor wallet, what is left of today's allowance,
+ * and the places the service has for visitors' indices. Any field may be
+ * absent.
+ */
 export interface Sponsor {
   relayer?: string;
   lamports?: number;
   remainingToday?: number;
   perWallet?: number;
   perPublishLamports?: number;
+  /** How many visitors' indices the service serves at once, and how many of those places are free now. */
+  visitorPlaces?: number;
+  visitorPlacesFree?: number;
+  /** Seconds a visitor's index is served. */
+  visitorTtlS?: number | null;
+  /** Unix seconds at which the next place comes back. */
+  visitorPlaceFreeAt?: number | null;
 }
 
 const RELAYER = process.env.NEXT_PUBLIC_RELAYER;
 const sol = (lamports: number) => `${(lamports / 1e9).toLocaleString("en-US", { maximumFractionDigits: 4 })} SOL`;
 const count = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+/** `48 hours`, `90 minutes`. */
+const span = (seconds: number) => seconds % 3_600 === 0 ? plural(seconds / 3_600, "hour", "hours") : plural(Math.round(seconds / 60), "minute", "minutes");
 
-/** Why the relay cannot pay for a publish right now, where its status already says so. */
-export function sponsorRefusal(sponsor: Sponsor | null): string | null {
+/**
+ * Whether the service has a place for one more visitor's index, as a
+ * sentence, read before any wallet is asked to sign. `full` is true when
+ * it has none: the service would refuse the publish. Null when the relay
+ * did not report the places.
+ */
+export function placesLine(sponsor: Sponsor | null, now = Date.now() / 1000): { full: boolean; text: string } | null {
+  if (!sponsor || !count(sponsor.visitorPlacesFree) || !count(sponsor.visitorPlaces)) return null;
+  const { visitorPlaces: places, visitorPlacesFree: free, visitorTtlS: ttl, visitorPlaceFreeAt: freeAt } = sponsor;
+  if (free <= 0) {
+    const until = count(freeAt) && freeAt > now ? ` until ${utcTime(freeAt, now)}` : " right now";
+    const all = places === 1 ? "The one visitor place is" : places === 2 ? "Both visitor places are" : `All ${places} visitor places are`;
+    return { full: true, text: `${all} taken${until}. You can still preview a rule.` };
+  }
+  const served = count(ttl) && ttl > 0 ? ` A published index is served for ${span(ttl)}, then suspended.` : "";
+  return { full: false, text: `${free} of ${plural(places, "visitor place", "visitor places")} ${free === 1 ? "is" : "are"} free.${served}` };
+}
+
+/** Why a publish would be refused right now, where the relay's status already says so. */
+export function sponsorRefusal(sponsor: Sponsor | null, now = Date.now() / 1000): string | null {
   if (!sponsor) return null;
   if (sponsor.relayer && RELAYER && sponsor.relayer !== RELAYER) return "This site was built for a different sponsor wallet than the relay uses. Publishing is off until the two agree.";
   if (count(sponsor.remainingToday) && sponsor.remainingToday <= 0) return "No sponsored publishes are left today: the day’s allowance is used, or the sponsor wallet is too low.";
   if (count(sponsor.lamports) && count(sponsor.perPublishLamports) && sponsor.lamports < sponsor.perPublishLamports) return "The sponsor wallet is empty today.";
+  // The service prices a fixed number of visitors' indices: with none free it would refuse after the wallet had signed.
+  const places = placesLine(sponsor, now);
+  if (places?.full) return places.text;
   return null;
+}
+
+/** The places for visitors' indices, shown when /create opens: a visitor learns whether publishing is open before previewing or connecting. */
+export function PlacesLine({ sponsor }: { sponsor: Sponsor | null }) {
+  const places = placesLine(sponsor);
+  return places && <p className={places.full ? "error" : "muted"} role="status">{places.text}</p>;
 }
 
 /** The relay's status, read when `enabled` turns true and again whenever `revision` changes. */

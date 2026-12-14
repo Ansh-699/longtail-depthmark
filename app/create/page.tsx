@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Attribution } from "../components/attribution";
 import { CategoryPicker, useCategories } from "../components/category-picker";
 import { CopyButton } from "../components/copy-button";
-import { SponsorLine, sponsorRefusal, useSponsor, WalletChoice } from "../components/publish-panel";
+import { PlacesLine, SponsorLine, sponsorRefusal, useSponsor, WalletChoice } from "../components/publish-panel";
 import { Weights } from "../components/weights";
 import { compareWeights } from "../lib/analysis";
 import { IndexChart } from "../components/index-chart";
@@ -170,14 +170,17 @@ function Composer() {
   }
 
   const selection = !refused.length && preview?.canonicalRule === rule ? preview.snapshot.selection : null;
-  // Who pays, asked once a preview shows there is something to publish, and again after a refusal.
+  // Who pays and whether the service has a place: asked when the page opens, so a visitor knows before
+  // previewing or connecting, again once a preview shows there is something to publish, and after a refusal.
   const [sponsorRevision, checkSponsor] = useState(0);
-  const { sponsor, failed: sponsorFailed } = useSponsor(PUBLISHES && !!selection?.active && !state.done, sponsorRevision);
+  const { sponsor, failed: sponsorFailed } = useSponsor(PUBLISHES && !state.done, `${sponsorRevision}:${!!selection?.active}`);
   const reference = baseline?.snapshot.selection;
   const pinnedSector = DEMO && baseline ? SECTORS.get(editableRule(baseline.canonicalRule)?.categories[0] ?? "") : null;
   const delta = reference && selection?.active ? compareWeights(reference.constituents, selection.constituents) : null;
   const nameTooLong = new TextEncoder().encode(name.trim()).length > 32;
   return (
+    <>
+    {PUBLISHES && !state.done && <PlacesLine sponsor={sponsor} />}
     <div className="split composer">
       <form onSubmit={(event) => event.preventDefault()}>
         <fieldset disabled={state.busy || !!state.done} className="editor">
@@ -254,7 +257,8 @@ function Composer() {
           <p className="muted">Publishing is not configured on this deployment. It previews rules only.</p>
         ) : <>
           <SponsorLine sponsor={sponsor} failed={sponsorFailed} />
-          {!session.wallet.address ? <WalletChoice session={session} /> : <>
+          {/* Nothing can be published while the relay's status refuses: no wallet is asked for. */}
+          {!session.wallet.address ? !sponsorRefusal(sponsor) && <WalletChoice session={session} /> : <>
             <p className="muted">
               Creator: {session.name ?? "email wallet"} <a href={onDevnet(session.wallet.address)} title={session.wallet.address}>{short(session.wallet.address)}</a>
               {" · "}<button type="button" className="text-button" onClick={() => void session.disconnect()}>Disconnect</button>
@@ -300,11 +304,11 @@ function Composer() {
                 {baseline ? "Clear comparison" : "Pin for comparison"}
               </button>}
             </div>
-            <p className="muted">{usd(selection.sellableUsd)} sellable of {usd(selection.marketCapUsd)} ({pct(selection.sellableShare)}).</p>
+            <p className="muted">{DEMO ? usd(selection.sellableUsd) : <>Estimated {usd(selection.sellableUsd)}</>} sellable at {bps(preview.snapshot.impactBps)} impact, of {usd(selection.marketCapUsd)} market cap ({pct(selection.sellableShare)}).{!DEMO && " Pin a preview to compare it with another rule."}</p>
             {!selection.active && <p role="alert" className="error">Too few tokens to allocate 100%. Raise the cap or loosen the filters.</p>}
             {reference && delta && baseline && <section className="comparison" aria-live="polite">
               <strong>{pinnedSector ? `Pinned · ${pinnedSector}` : "Pinned rule"}</strong> · Top {baseline.params.topN}, {bps(baseline.params.capBps)} cap, {bps(baseline.params.impactBps)} impact
-              <p>{usd(reference.sellableUsd)} originally sellable. The new rule adds {delta.added.length} and removes {delta.removed.length}. {bps(delta.turnoverBps)} of the allocation changes.</p>
+              <p>{usd(reference.sellableUsd)} originally sellable{!DEMO && " (estimate)"}. The new rule adds {delta.added.length} and removes {delta.removed.length}. {bps(delta.turnoverBps)} of the allocation changes.</p>
               {delta.added.length > 0 && <p>Added · {delta.added.map(c => c.symbol || short(c.mint)).join(", ")}</p>}
               {delta.removed.length > 0 && <p>Removed · {delta.removed.map(c => c.symbol || short(c.mint)).join(", ")}</p>}
             </section>}
@@ -327,13 +331,19 @@ function Composer() {
         </details>
       </aside>
     </div>
+    </>
   );
 }
+
+/** What the page is for, before anything is asked of the visitor. */
+const LEDE = DEMO ? "Pin a set of weights, then change the rule to see which tokens move in or out."
+  : PUBLISHES ? "Publish your own index on Solana devnet in three steps. Preview a rule: no wallet is needed. Connect a wallet set to devnet. Publish: the site’s sponsor wallet pays the transaction fee and the rent in devnet SOL, so your wallet needs none."
+  : "Preview a rule: pick CoinGecko categories, set the cap and the filters, and see which tokens the rule selects and with what weights. This deployment does not publish.";
 
 export default function Create() {
   const page = <>
     <h1>{PUBLISHES ? "Publish an index" : "Preview an index"}</h1>
-    <p className="lede">Pin a set of weights, then change the rule to see which tokens move in or out.</p>
+    <p className="lede">{LEDE}</p>
     <Composer />
   </>;
   // The fixture demo has nothing to sign and loads no wallet code.

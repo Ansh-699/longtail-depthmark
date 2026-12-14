@@ -148,6 +148,16 @@ figcaption { font-size:13px; color:var(--muted) }
 .balance::before { content:""; position:absolute; left:50%; top:-6px; width:1px; height:22px; background:var(--line) }
 .balance i { display:block; height:100%; position:absolute; border-radius:2px }
 .table-scroll { overflow-x:auto; border:1px solid var(--line); border-radius:11px }
+/* A table wider than the page: its right edge is shaded and carries an arrow while columns are out of view there. */
+.table-wrap { position:relative }
+.table-wrap[data-more]::after {
+  content:"→"; position:absolute; inset:1px 1px 1px auto; width:44px; z-index:2; pointer-events:none; padding:10px 8px 0 0;
+  text-align:right; font-size:17px; color:var(--accent); border-radius:0 10px 10px 0; background:linear-gradient(90deg,transparent,#070c19f2 70%);
+}
+/* A symbol or a short address is one word: it is never broken across lines. */
+.table-wrap td:first-child { white-space:nowrap; overflow-wrap:normal }
+/* Under a stored weight: what the latest measurement would make it. */
+td small.changed { display:block; margin-top:3px; font-size:12px; color:var(--warn) }
 table { width:100%; border-spacing:0; font-size:15px; white-space:nowrap }
 th, td { padding:16px 20px; text-align:right; background:var(--panel) }
 th:first-child, td:first-child { position:sticky; left:0; text-align:left; z-index:1; max-width:265px; white-space:normal; overflow-wrap:anywhere }

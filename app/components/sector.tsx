@@ -7,7 +7,7 @@ import type { Holding, IndexView, Note } from "../lib/api";
 import { CLIENT, DEMO } from "../lib/mode";
 import { Venues } from "./pools";
 import { holdings, reweighted, shift, totals, venues } from "../lib/analysis";
-import { bps, onDevnet, pct, short, usd, utcDate } from "../lib/format";
+import { bps, onDevnet, pct, short, usd, utcDate, utcTime } from "../lib/format";
 
 export function Sector({ view, weekly }: { view: IndexView; weekly: Note | null }) {
   const { id } = view;
@@ -37,7 +37,7 @@ export function Sector({ view, weekly }: { view: IndexView; weekly: Note | null 
       {!DEMO && view.status === "suspended" && <p className="muted">
         {view.pinned ? "Suspended on Solana; the rule stays there." : "Sponsored window ended; the rule stays on Solana."}
       </p>}
-      <LiveLevel id={id} initial={view.level} accounts={DEMO ? undefined : { ...view.accounts, spec }} />
+      <LiveLevel id={id} initial={view.level} accounts={DEMO ? undefined : { ...view.accounts, spec }} maxAgeS={view.maxAgeS ?? undefined} />
       <div className="split overview">
         <IndexChart points={view.history} weights={DEMO ? undefined : differs || !onChain ? "measured" : "onchain"} />
         {sums && (
@@ -71,16 +71,25 @@ export function Sector({ view, weekly }: { view: IndexView; weekly: Note | null 
         ? <>Weights on Solana · epoch {view.epoch}{view.rebalancedAt > 0 && <> · set {utcDate(view.rebalancedAt)}</>}</>
         : DEMO ? "Constituents" : "Constituents of the latest measurement"}</h2>
       {!DEMO && !onChain && <p className="muted">This service does not report the weights stored on Solana. The table shows what the latest depth measurement selected.</p>}
-      {differs && <p className="muted">The latest measurement would choose different weights.{view.pinned !== false && " They apply at the next rebalance (Mondays 00:00 UTC)."}</p>}
+      {differs && <p className="muted">
+        These weights {view.rebalancedAt > 0 ? <>date from {utcTime(view.rebalancedAt)}</> : "are older than the latest measurement"} and were set from the depth measured then.
+        {" "}The sellable values in the table come from the latest measurement{view.snapshot && <> ({utcTime(view.snapshot.asOf)})</>}, which would give different weights: a weight that would change has the new one under it.
+        {" "}An estimate can change a lot between two measurements, most for a pool measured from its trades.
+        {view.pinned !== false && " New weights are set once a week, at the first measurement after Monday 00:00 UTC that is at least 6 days after the last set."}
+      </p>}
+      {onChain && rows.length > 0 && typeof view.capBps === "number" && <p className="muted">
+        No sellable weight may exceed this rule’s {bps(view.capBps)} cap. A token above the cap is held at the cap, and the other tokens share the rest in proportion to their sellable value.
+      </p>}
       {!DEMO && <p className="muted">Tokens are mainnet tokens. Devnet holds no copies of them: the program stores each mint address as an identifier next to its posted price.</p>}
       {!rows.length ? <p className="muted">{onChain ? "No weights are set on Solana for this index." : "No weights yet."}</p> : <>
         <p className="muted">Shift is the sellable weight minus the cap weight, in percentage points.{!DEMO && " Sellable value, market cap and exit ratio are estimates from the latest depth measurement."} Select a token to test how losing a pool would affect its exit ratio.</p>
-        <Weights rows={rows} indexId={id} pools={pools} />
+        <Weights rows={rows} indexId={id} pools={pools} latest={differs} />
         <Attribution />
       </>}
       {selection && selection.dropped.length > 0 && (
         <details>
           <summary>Excluded tokens ({selection.dropped.length})</summary>
+          {!DEMO && <p className="muted">Sellable values are estimates from the latest depth measurement.</p>}
           <ul>{selection.dropped.map((d) => (
             <li key={d.mint}><a href={`/token/${d.mint}?index=${id}`}>{d.symbol || short(d.mint)}</a> · {usd(d.sellableUsd)} sellable · {d.reason.replace(/_/g, " ")}</li>
           ))}</ul>

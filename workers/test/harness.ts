@@ -71,6 +71,8 @@ export interface Harness {
     admit: { status: number; body: unknown } | null;
     admitted: { authorization: string | null; body: unknown }[];
     previews: { authorization: string | null; body: unknown }[];
+    /** The body of the service's `/status`; null: it does not answer. */
+    status: unknown;
     /**
      * Admissions are answered only once this many have been asked for. It
      * puts that many requests past every check that only looks, all at
@@ -99,7 +101,7 @@ export async function harness(vars: Partial<Env> = {}): Promise<Harness> {
   const l1 = `https://rpc.example/${++harnesses}`;
   const chain: Harness["chain"] = { lamports: 150_000_000, specs: new Set(), refuse: 0, lose: false, down: false, sent: [], asked: 0, hold: null, lamportsPerByte: DEVNET_LAMPORTS_PER_BYTE, rentAsked: 0 };
   const wires: string[] = [];
-  const api: Harness["api"] = { admit: { status: 200, body: { ok: true, expiresAt: NOON / 1000 + 1_800 } }, admitted: [], previews: [], together: 0 };
+  const api: Harness["api"] = { admit: { status: 200, body: { ok: true, expiresAt: NOON / 1000 + 1_800 } }, admitted: [], previews: [], status: null, together: 0 };
   const waiting: (() => void)[] = [];
   vi.stubGlobal("fetch", async (url: string, options: RequestInit = {}) => {
     const authorization = new Headers(options.headers).get("authorization");
@@ -109,6 +111,12 @@ export async function harness(vars: Partial<Env> = {}): Promise<Harness> {
       if (api.admitted.length < api.together) await new Promise<void>((resolve) => waiting.push(resolve));
       for (const release of waiting.splice(0)) release();
       return Response.json(api.admit.body, { status: api.admit.status });
+    }
+    if (url === service + "/status") {
+      // Public, and asked for without the service's token.
+      if (authorization) throw new Error("a token was sent for the status");
+      if (api.status === null) throw new TypeError("connection refused");
+      return Response.json(api.status);
     }
     if (url === service + "/v1/preview") {
       const body = JSON.parse(String(options.body));

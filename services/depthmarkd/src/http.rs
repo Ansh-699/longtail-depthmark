@@ -12,7 +12,7 @@
 //! | `GET /v1/categories` | CoinGecko's categories: what a rule's sector may be |
 //! | `POST /v1/preview` | a rule nobody has published yet, run once (the Worker only) |
 //! | `POST /v1/admit` | whether a `CreateIndex` would be activated (the Worker only) |
-//! | `GET /status`, `/healthz` | status; health of the price reporter |
+//! | `GET /status`, `/healthz` | status (served ids, visitors' places, the depth schedule, budget); health of the price reporter |
 
 use std::{
     collections::BTreeMap,
@@ -178,6 +178,14 @@ pub struct IndexView {
     /// The latest depth pass.
     pub snapshot: Option<Snapshot>,
     pub history: Vec<Point>,
+    /// When the service plans to start measuring this index's depth
+    /// again, unix seconds: the start of its next depth pass. `None` for
+    /// an index it does not measure again (a visitor's, or one it does not
+    /// serve), and before the first pass has started.
+    pub next_depth_at: Option<u64>,
+    /// How long this index holds a price fresh, in seconds: `max_age_s` of
+    /// its state in the rollup. `None` until the state holds weights.
+    pub max_age_s: Option<u16>,
 }
 
 fn round(value: f64, places: i32) -> f64 {
@@ -197,8 +205,10 @@ pub fn summary(view: &IndexView) -> Value {
         "served": view.served,
         "waiting": view.waiting,
         "createdAt": view.created_at,
-        // When the depth behind this row was measured.
+        // When the depth behind this row was measured, and when the
+        // service plans to measure it again (null: it does not).
         "asOf": view.snapshot.as_ref().map(|s| s.as_of),
+        "nextDepthAt": view.next_depth_at,
         "level": view.level.as_ref().map(|l| l.level),
         "capLevel": view.level.as_ref().map(|l| l.cap_level),
         "state": view.level.as_ref().map(|l| l.state),
@@ -302,6 +312,12 @@ pub struct App {
     pub slot_ms: RwLock<Option<f64>>,
     /// `PINNED_INDEX_IDS` as `run` read them.
     pub pinned: RwLock<Vec<u32>>,
+    /// `DEPTH_EVERY_S` and `VISITOR_TTL_S` as `run` read them, and the unix
+    /// time the next depth pass is due to start, which the depth loop sets
+    /// at each tick. Each is 0 until `run` has set it (and in the demo).
+    pub depth_every_s: AtomicU64,
+    pub next_depth_at: AtomicU64,
+    pub visitor_ttl_s: AtomicU64,
 }
 
 /// How long a preview's result is kept for the same rule asked again.
@@ -336,6 +352,9 @@ impl App {
             reporter: RwLock::new(None),
             slot_ms: RwLock::new(None),
             pinned: RwLock::new(vec![]),
+            depth_every_s: AtomicU64::new(0),
+            next_depth_at: AtomicU64::new(0),
+            visitor_ttl_s: AtomicU64::new(0),
         })
     }
 
@@ -413,6 +432,14 @@ fn status(app: &App) -> Value {
     // Unlimited where nothing set an allowance: the demo.
     let limit = |calls: &AtomicU64| Some(calls.load(Ordering::Relaxed)).filter(|n| *n != u64::MAX);
     let indices = app.indices.read().expect("index lock");
+    // A value `run` has not set yet reads as null, not as zero.
+    let set = |value: &AtomicU64| Some(value.load(Ordering::Relaxed)).filter(|n| *n != 0);
+    // Visitors' places, counted as `/v1/admit` counts them
+    // (`Capacity::check`): what the pinned indices leave of `maxLive`, and
+    // what the served indices and the live admissions leave of that.
+    let admitted = app.admissions.reserved(now, |_| false).len();
+    let pinned_served = indices.values().filter(|v| v.served && v.pinned).count();
+    let ttl = set(&app.visitor_ttl_s);
     json!({
         "indices": indices.len(),
         // The ids this service keeps alive, and the ones it was told to.
@@ -423,7 +450,22 @@ fn status(app: &App) -> Value {
         // Room for visitors' indices at the last chain read.
         "maxLive": capacity.as_ref().map(|c| c.max_live),
         "freeBoardSlots": capacity.as_ref().map(|c| c.free_slots),
-        "admitted": app.admissions.reserved(now, |_| false).len(),
+        "admitted": admitted,
+        "visitorPlaces": capacity.as_ref().map(|c| c.max_live.saturating_sub(pinned_served)),
+        "visitorPlacesFree": capacity.as_ref().map(|c| c.max_live.saturating_sub(c.served + admitted)),
+        // How long a visitor's index is served, and when the oldest one
+        // served now reaches that age: the next place to come back.
+        "visitorTtlS": ttl,
+        "visitorPlaceFreeAt": ttl.and_then(|ttl| {
+            indices
+                .values()
+                .filter(|v| v.served && !v.pinned)
+                .map(|v| (v.created_at.max(0) as u64).saturating_add(ttl))
+                .min()
+        }),
+        // Seconds between depth passes, and when the next one starts.
+        "depthEveryS": set(&app.depth_every_s),
+        "nextDepthAt": set(&app.next_depth_at),
         // CoinGecko calls previews may spend, and have spent.
         "preview": {
             "callsPerHour": limit(&app.preview_calls_per_hour),
@@ -870,6 +912,9 @@ async fn sample_view(
         level,
         snapshot: Some(snapshot),
         history,
+        // Nothing measures the samples again, and they have no state.
+        next_depth_at: None,
+        max_age_s: None,
     })
 }
 
@@ -912,7 +957,7 @@ pub fn routes(app: Arc<App>) -> Router {
                 }).max_by_key(|(_, snapshot, _)| snapshot.as_of);
                 found.map(|(view, snapshot, token)| Json(json!({
                     "token": token, "impactBps": snapshot.impact_bps, "asOf": snapshot.as_of,
-                    "indexId":view.id, "indexName":view.name, "attribution": ATTRIBUTION
+                    "indexId":view.id, "indexName":view.name, "nextDepthAt": view.next_depth_at, "attribution": ATTRIBUTION
                 }))).ok_or_else(|| refuse(StatusCode::NOT_FOUND, "no index holds that token"))
             }),
         )
@@ -1140,8 +1185,11 @@ mod tests {
         assert_eq!(card["token"]["symbol"], "HHH");
         assert_eq!(card["impactBps"], 200);
         assert_eq!(card["indexId"], 3);
+        // Nothing is planned for the index it came from.
+        assert_eq!(card["nextDepthAt"], Value::Null);
         let mut newer = app.indices.read().unwrap()[&3].clone();
         newer.id = 4;
+        newer.next_depth_at = Some(NOW + 43_200);
         let snapshot = newer.snapshot.as_mut().unwrap();
         snapshot.as_of += 10;
         snapshot.impact_bps = 300;
@@ -1149,6 +1197,8 @@ mod tests {
         let (_, fresh) = get_(&app, &format!("/v1/token/{mint}")).await;
         assert_eq!(fresh["indexId"], 4);
         assert_eq!(fresh["impactBps"], 300);
+        // The token is measured again when its index is.
+        assert_eq!(fresh["nextDepthAt"], NOW + 43_200);
         assert_eq!(
             get_(&app, "/v1/token/nobody").await.0,
             StatusCode::NOT_FOUND
@@ -1506,8 +1556,10 @@ mod tests {
                 "id",
                 "impactBps",
                 "level",
+                "maxAgeS",
                 "minN",
                 "name",
+                "nextDepthAt",
                 "notes",
                 "pinned",
                 "rebalancedAt",
@@ -1597,6 +1649,13 @@ mod tests {
                 "maxLive": null,
                 "freeBoardSlots": null,
                 "admitted": 0,
+                // Nothing `run` sets is known yet: null, never a default.
+                "visitorPlaces": null,
+                "visitorPlacesFree": null,
+                "visitorTtlS": null,
+                "visitorPlaceFreeAt": null,
+                "depthEveryS": null,
+                "nextDepthAt": null,
                 // No allowance was set: no limit, as in the demo.
                 "preview": {"callsPerHour": null, "usedThisHour": 0, "callsPerMonth": null, "usedThisMonth": 0},
                 "lastError": null,
@@ -1623,10 +1682,14 @@ mod tests {
             lamports,
         };
         *app.reporter.write().unwrap() = Some(reporter(None));
-        for (id, served) in [(2, true), (7, false)] {
+        // Index 2 is pinned, 5 is a visitor's index made at second
+        // 1,797,000,000, and 7 is on chain and not served.
+        for (id, served, pinned) in [(2, true, true), (5, true, false), (7, false, false)] {
             let view = IndexView {
                 id,
                 served,
+                pinned,
+                created_at: 1_797_000_000,
                 ..IndexView::default()
             };
             app.indices.write().unwrap().insert(id, view);
@@ -1646,10 +1709,15 @@ mod tests {
         *app.capacity.write().unwrap() = Some(Capacity {
             read_at: feed_kit::now_s(),
             max_live: 5,
-            served: 1,
+            served: 2,
             free_slots: 131,
             placed: Default::default(),
         });
+        // What `run` reads from its environment, and the depth loop's
+        // last announcement.
+        app.visitor_ttl_s.store(172_800, Ordering::Relaxed);
+        app.depth_every_s.store(43_200, Ordering::Relaxed);
+        app.next_depth_at.store(1_797_043_200, Ordering::Relaxed);
         app.preview_calls_per_hour.store(300, Ordering::Relaxed);
         app.preview_calls_per_month
             .store(122_000, Ordering::Relaxed);
@@ -1664,14 +1732,23 @@ mod tests {
         assert_eq!(
             status,
             json!({
-                "indices": 2,
+                "indices": 3,
                 // Pinned and on chain; 3 is pinned and does not exist.
-                "served": [2],
+                "served": [2, 5],
                 "pinned": [2, 3],
                 "waiting": [],
                 "maxLive": 5,
                 "freeBoardSlots": 131,
                 "admitted": 0,
+                // Five places less the one pinned index that is served
+                // are four for visitors; one of those is taken. It comes
+                // back 48 hours after index 5 was made.
+                "visitorPlaces": 4,
+                "visitorPlacesFree": 3,
+                "visitorTtlS": 172_800,
+                "visitorPlaceFreeAt": 1_797_172_800u64,
+                "depthEveryS": 43_200,
+                "nextDepthAt": 1_797_043_200u64,
                 "preview": {"callsPerHour": 300, "usedThisHour": 42, "callsPerMonth": 122_000, "usedThisMonth": 42},
                 "lastError": {
                     "at": 1_797_000_000u64,
@@ -1930,8 +2007,11 @@ mod tests {
         );
         assert_eq!(get_(&app, "/status").await.1["admitted"], 0);
 
-        // Room for one more: admitted, for half an hour.
+        // Room for one more: admitted, for half an hour. `/status` says
+        // the same before anyone asks, which is what the site reads before
+        // it lets a wallet sign.
         *app.capacity.write().unwrap() = Some(room(4, 7));
+        assert_eq!(get_(&app, "/status").await.1["visitorPlacesFree"], 1);
         let now = feed_kit::now_s();
         let (status, answer) = admit(Some("s3cret"), create_index(CREATOR)).await;
         assert_eq!(status, StatusCode::OK, "{answer}");
@@ -1941,7 +2021,11 @@ mod tests {
             (now + 1_800..=now + 1_802).contains(&expires_at),
             "{expires_at}"
         );
-        assert_eq!(get_(&app, "/status").await.1["admitted"], 1);
+        let (_, status) = get_(&app, "/status").await;
+        assert_eq!(
+            json!([status["admitted"], status["visitorPlacesFree"]]),
+            json!([1, 0])
+        );
         // It holds the last place: another wallet is told no...
         refused(
             admit(Some("s3cret"), create_index(OTHER)).await,

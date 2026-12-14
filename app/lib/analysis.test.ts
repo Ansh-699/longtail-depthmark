@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import type { Chosen, PoolRow, Snapshot, TokenRow } from "./api";
+import { measurement, type Chosen, type IndexView, type PoolRow, type Snapshot, type Summary, type TokenContext, type TokenRow } from "./api";
 import { basketExit, compareWeights, holdings, methodLabel, reweighted, scenario, shift, totals, venues } from "./analysis";
-import { nextPass, onDevnet, onMainnet, onRollup, utcDate, utcTime } from "./format";
+import { nextMeasurement, onDevnet, onMainnet, onRollup, utcDate, utcTime } from "./format";
 import { candleDate, nearestIndex, windowPoints } from "./chart";
 import { canonical, DEFAULT_RULE, editableRule } from "./rule";
 
@@ -80,7 +80,7 @@ describe("what the chain holds", () => {
     expect(totals(rows)).toEqual({sellableUsd: 40, marketCapUsd: 1600, sellableShare: 0.025, activeShare: 0.2});
     // Without a measurement the weights still print, and no partial sum is offered as the whole.
     const bare = holdings([...stored, {mint: "z", wSellBps: 0, wCapBps: 0}], null);
-    expect(bare[2]).toEqual({mint: "z", wSellBps: 0, wCapBps: 0, symbol: "", sellableUsd: null, marketCapUsd: null, exitRatio: null});
+    expect(bare[2]).toEqual({mint: "z", wSellBps: 0, wCapBps: 0, symbol: "", sellableUsd: null, marketCapUsd: null, exitRatio: null, latestSellBps: null});
     expect(totals(bare)).toBeNull();
     expect(totals([])).toBeNull();
   });
@@ -100,10 +100,60 @@ describe("what the chain holds", () => {
     expect(utcTime(noon - 3600 * 4 + 2, noon)).toBe("08:00:02 UTC");
     expect(utcTime(noon - 86_400, noon)).toBe("13 Dec 2026 12:00:00 UTC");
     expect(utcDate(noon)).toBe("14 Dec 2026");
-    expect(nextPass(noon - 14_400 + 61, noon, 14_400)).toBe("next pass in 2 min");
-    expect(nextPass(noon - 14_400, noon, 14_400)).toBe("next pass due");
     expect(onDevnet("Spec")).toBe("https://explorer.solana.com/address/Spec?cluster=devnet");
     expect(onRollup("Page", "https://devnet-as.magicblock.app")).toBe("https://explorer.solana.com/address/Page?cluster=custom&customUrl=https%3A%2F%2Fdevnet-as.magicblock.app");
     expect(onMainnet("Mint")).toBe("https://explorer.solana.com/address/Mint");
+  });
+
+  it("prints the next measurement only from the time the service names, and never works one out", () => {
+    const noon = Date.UTC(2026, 11, 14, 12, 0, 0) / 1000;
+    expect(nextMeasurement(noon + 36_375, noon)).toBe("next measurement planned 22:06:15 UTC");
+    expect(nextMeasurement(noon + 86_400, noon)).toBe("next measurement planned 15 Dec 2026 12:00:00 UTC");
+    // A service that names no time, and a time that has passed: nothing is printed. On 14 Dec 2026 the page
+    // assumed a pass every 4 hours where the service planned one every 12, and read "next pass due" for hours.
+    for (const none of [undefined, null, 0, noon, noon - 1, Number.NaN]) expect(nextMeasurement(none, noon)).toBe("");
+
+    const measured = noon - 7_200;
+    const row = (id: number, more: Partial<Summary>) => ({ id, served: true, pinned: true, asOf: measured, ...more }) as Summary;
+    const view = (more: Partial<IndexView>) => ({ id: 2, snapshot: { asOf: measured }, ...more }) as IndexView;
+    // An index page and a token page take their own index's plan.
+    expect(measurement({ index: view({ nextDepthAt: noon + 600 }) })).toEqual({ asOf: measured, next: noon + 600 });
+    expect(measurement({ index: view({}) })).toEqual({ asOf: measured, next: null });
+    expect(measurement({ index: view({ nextDepthAt: null, pinned: false }) })).toEqual({ asOf: measured, next: null });
+    expect(measurement({ token: { asOf: measured, nextDepthAt: noon + 600 } as TokenContext })).toEqual({ asOf: measured, next: noon + 600 });
+    expect(measurement({ token: { asOf: measured, pinned: true } as TokenContext })).toEqual({ asOf: measured, next: null });
+    // The home page: the oldest measurement of the scheduled indices, and the earliest plan among the served ones.
+    const rows = [row(2, { nextDepthAt: noon + 900 }), row(3, { asOf: measured - 60, nextDepthAt: noon + 600 }), row(9, { pinned: false, nextDepthAt: null }), row(7, { served: false, nextDepthAt: noon + 1 })];
+    expect(measurement({ indices: rows, views: [] })).toEqual({ asOf: measured - 60, next: noon + 600 });
+    // The service as deployed on 14 Dec 2026 sends no plan: the line then ends after its source.
+    expect(measurement({ indices: [row(2, {}), row(3, {})], views: [] })).toEqual({ asOf: measured, next: null });
+  });
+
+  it("shows beside each stored weight what the latest measurement would give that token", () => {
+    // The weights of index 2 (AI agents) as its SetWeights of 14 Dec 2026, 09:09:01 UTC, wrote them to Solana devnet
+    // (transaction 22qXiaX5…YceAiqA): three tokens on the 25% cap and two sharing the rest. The measurement below is
+    // invented, in the shape of the one that followed it: it ranks the first token last, and the page read as a
+    // contradiction because nothing in the row said the stored weight came from an earlier measurement.
+    const stored = [
+      { mint: "CLAUDIA", wSellBps: 1250, wCapBps: 2091 }, { mint: "VIRTUAL", wSellBps: 2500, wCapBps: 2500 },
+      { mint: "ARC", wSellBps: 2500, wCapBps: 2500 }, { mint: "SWARMS", wSellBps: 1250, wCapBps: 1169 }, { mint: "PIPPIN", wSellBps: 2500, wCapBps: 1740 },
+    ];
+    const chosen = (mint: string, sellableUsd: number, wSellBps: number) => ({ mint, symbol: mint, sellableUsd, wSellBps, wCapBps: 2000, marketCapUsd: 1e6, exitRatio: sellableUsd / 1e6 }) as Chosen;
+    const latest = [chosen("CLAUDIA", 6000, 2110), chosen("VIRTUAL", 3000, 1055), chosen("ARC", 11000, 2500), chosen("SWARMS", 5215, 1835), chosen("PIPPIN", 11100, 2500)];
+    const snapshot = { selection: { active: true, constituents: latest }, tokens: [] } as unknown as Snapshot;
+    const rows = holdings(stored, snapshot);
+    // The stored weights are printed as stored, row by row, each on its own mint...
+    expect(rows.map((row) => [row.mint, row.wSellBps, row.wCapBps])).toEqual(stored.map((w) => [w.mint, w.wSellBps, w.wCapBps]));
+    // ...and the measurement's own weight stands beside each, so the least sellable token's 25% is explained in its row.
+    expect(Object.fromEntries(rows.map((row) => [row.mint, [row.sellableUsd, row.latestSellBps]]))).toEqual({
+      CLAUDIA: [6000, 2110], VIRTUAL: [3000, 1055], ARC: [11000, 2500], SWARMS: [5215, 1835], PIPPIN: [11100, 2500],
+    });
+    expect(reweighted(stored, latest)).toBe(true);
+    // A token the measurement leaves out would get no weight; without an active selection nothing is claimed.
+    const without = { selection: { active: true, constituents: latest.slice(1) }, tokens: [] } as unknown as Snapshot;
+    expect(holdings(stored, without)[0].latestSellBps).toBe(0);
+    const inactive = { selection: { active: false, constituents: latest }, tokens: [] } as unknown as Snapshot;
+    expect(holdings(stored, inactive).map((row) => row.latestSellBps)).toEqual([null, null, null, null, null]);
+    expect(holdings(stored, null)[1].latestSellBps).toBeNull();
   });
 });

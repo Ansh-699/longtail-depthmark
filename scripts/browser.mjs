@@ -247,6 +247,23 @@ try {
       assert.equal(await sectors.getByRole("columnheader", {name:/Gap vs cap/}).getAttribute("aria-sort"), "ascending");
       await page.setViewportSize({ width: 375, height: 800 });
     }
+    if (route === "/i/1") {
+      // A phone shows three of the table's columns. A symbol stays on one line, and the frame's edge says
+      // there are more columns until the last one is in view.
+      const region = page.getByRole("region", {name:"Constituents"});
+      const first = await region.locator("tbody td:first-child").evaluateAll(cells => cells.map(cell => {
+        const style = getComputedStyle(cell);
+        return {nowrap: style.whiteSpace, lines: (cell.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom)) / parseFloat(style.lineHeight)};
+      }));
+      assert(first.length > 0 && first.every(cell => cell.nowrap === "nowrap" && cell.lines < 1.5), "a symbol in the constituents table can break across lines");
+      const frame = region.locator("xpath=..");
+      assert(await region.evaluate(node => node.scrollWidth > node.clientWidth), "the constituents table should be wider than a phone");
+      await page.waitForFunction(node => node.dataset.more === "true", await frame.elementHandle());
+      assert.match(await frame.evaluate(node => getComputedStyle(node, "::after").content), /→/, "no cue that the table has more columns");
+      await region.evaluate(node => node.scrollTo({left: node.scrollWidth}));
+      await page.waitForFunction(node => node.dataset.more === undefined, await frame.elementHandle());
+      assert.equal(await frame.evaluate(node => getComputedStyle(node, "::after").content), "none");
+    }
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), route + " overflows");
   }
   assert.deepEqual(errors, []);

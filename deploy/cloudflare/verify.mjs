@@ -97,8 +97,13 @@ if (readOnly) {
   assert(account && Number.isInteger(account.space) && account.space > 0, "the IndexSpec of index " + views[0].id + " is not on Solana devnet");
   const rent = await solana("getMinimumBalanceForRentExemption", [account.space, { commitment: "confirmed" }]);
   assert.equal(sponsor.body.perPublishLamports, rent + 10_000, `GET /api/relay: perPublishLamports is not the rent of ${account.space} bytes plus two signatures`);
-  console.log("PASS relay:", sponsor.body.relayer, "holds", sponsor.body.lamports, "lamports,", sponsor.body.remainingToday, "publishes left today,", sponsor.body.perPublishLamports, "lamports each");
+  // The service's places for visitors' indices, which /create prints before any wallet is asked to sign.
+  const { visitorPlaces: places, visitorPlacesFree: free } = sponsor.body;
+  assert(Number.isInteger(places) && Number.isInteger(free) && free >= 0 && free <= places, "GET /api/relay: no count of the visitor places (" + places + ", " + free + ")");
+  console.log("PASS relay:", sponsor.body.relayer, "holds", sponsor.body.lamports, "lamports,", sponsor.body.remainingToday, "publishes left today,", sponsor.body.perPublishLamports, "lamports each;", free, "of", places, "visitor places free");
 }
+// The next measurement a page announces is the service's own plan, where it names one.
+const planned = served.some((row) => typeof row.nextDepthAt === "number" && row.nextDepthAt > now() + 60);
 
 // Speed Brain can decline speculative requests for pages marked no-store.
 const refusedPrefetch = (r) => r.status() === 503 && r.headers()["cf-speculation-refused"] !== undefined && r.request().headers()["sec-purpose"] === "prefetch";
@@ -128,6 +133,10 @@ try {
     const text = await page.locator("body").innerText();
     const found = FORBIDDEN.exec(text);
     assert(!found, `${path}: the page says "${found?.[0]}"`);
+    // No page works out a next pass from an interval it assumes.
+    assert.doesNotMatch(text, /next pass/i, path);
+    if (path === "/") assert.equal(/next measurement planned \S+/.test(text), planned, "/: the next measurement on the page and the service's plan disagree");
+    if (path === "/create" && !readOnly) assert.match(text, /visitor places? (is|are) (free|taken)/, "/create does not say whether a visitor place is free");
     assert.deepEqual(errors, [], path);
     await page.close();
     console.log("PASS page", path);

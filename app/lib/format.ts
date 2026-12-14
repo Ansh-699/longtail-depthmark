@@ -52,13 +52,13 @@ export function utcTime(unixSeconds: number, now = Date.now() / 1000): string {
   return Math.floor(unixSeconds / 86_400) === Math.floor(now / 86_400) ? time : `${utcDate(unixSeconds)} ${time}`;
 }
 
-/** The service measures a pinned index again this long after the last pass (its `DEPTH_EVERY_S`). */
-export const DEPTH_EVERY_S = Number(process.env.NEXT_PUBLIC_DEPTH_EVERY_S) || 14_400;
-
-/** `next pass in 37 min`, or that it is due. */
-export function nextPass(asOf: number, now: number, every = DEPTH_EVERY_S): string {
-  const left = asOf + every - now;
-  return left > 0 ? `next pass in ${Math.ceil(left / 60)} min` : "next pass due";
+/**
+ * `next measurement planned 22:06:15 UTC`, from the time the service says
+ * its next depth pass starts (`nextDepthAt`). Empty when the service names
+ * no time or the time has passed: the page never works one out for itself.
+ */
+export function nextMeasurement(at: number | null | undefined, now: number): string {
+  return typeof at === "number" && Number.isFinite(at) && at > now ? `next measurement planned ${utcTime(at, now)}` : "";
 }
 
 const EXPLORER = "https://explorer.solana.com/address/";

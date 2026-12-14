@@ -40,7 +40,7 @@ Fees are 5,000 lamports a signature on Solana and 0 in the rollup.
 
 `GET /api/relay` reports `perPublishLamports` 4,356,600: the rent the cluster names plus the two signatures.
 
-The two publishes of 14 Dec 2026 (index ids 5 and 6, see the README's journey record) show these amounts on chain. The relayer went from 100,000,000 lamports to 95,643,400, then to 91,286,800. Both closes returned 4,346,600 each, and it now holds 99,980,000: two publishes cost it 20,000 lamports. The reporter paid 5,000 for each `SetWeights`. Both indices were retired before their time-to-live, so neither paid the suspension. One visitor index cost all keys together 25,000 lamports.
+The three publishes of 14 Dec 2026 (index ids 5, 6 and 7, see the README's journey record) show these amounts on chain. The relayer went from 100,000,000 lamports to 95,643,400, then to 91,286,800. Both closes returned 4,346,600 each, which left 99,980,000. Index 7 (12:11:00 UTC) took it to 95,623,400 and its close (12:22:31 UTC) back to 99,970,000, read from the two transactions and from `getBalance` at 16:52 UTC. Three publishes cost it 30,000 lamports. The reporter paid 5,000 for each `SetWeights`. All three indices were retired before their time-to-live, so none paid the suspension. One visitor index cost all keys together 25,000 lamports.
 
 In the rollup the payer rents an index state and one crank while the index is served and gets both back when the service closes them. The payer's rollup balance was 201,558,448 lamports at 09:22 UTC and at 10:52 UTC on 14 Dec 2026. In between, three cranks ran every 8 seconds and the state and crank of index 6 were made and closed. What Hydra charges for a crank run over a longer period was not measured.
 
@@ -53,7 +53,7 @@ The limits are in `deploy/cloudflare/wrangler.json`: `RELAY_MAX_PER_DAY` 5, `REL
 | Fees, gone for good (5 publishes) | 50,000 | 0.00005 |
 | Rent locked until the indices are closed (5 publishes) | 21,733,000 | 0.021733 |
 
-* The relayer was funded with 0.1 SOL on 14 Dec 2026 and holds 99,980,000 lamports. With nothing reclaimed it can pay for 19 publishes before its balance is under the 20,000,000 floor: the 19th starts at 21,561,200. The relay then answers 503 "Sponsor wallet is empty today".
+* The relayer was funded with 0.1 SOL on 14 Dec 2026 and holds 99,970,000 lamports (14 Dec 2026, 16:52 UTC). With nothing reclaimed it can pay for 19 publishes before its balance is under the 20,000,000 floor: the 19th starts at 21,551,200. The relay then answers 503 "Sponsor wallet is empty today".
 * The daily limit is seldom the binding one. The service serves at most 5 indices (`maxLive` on `/status`), 3 of them persistent, so 2 visitor indices at a time. `POST /v1/admit` refuses a third before the relayer pays. A place frees when a visitor index reaches its time-to-live (`VISITOR_TTL_S`, 48 hours by default) or is retired.
 * The rent comes back only when someone runs `scripts/reclaim.mjs`. Nothing does that on a schedule.
 * The per-wallet limit is not a spending bound. Wallets are free to make.
@@ -76,10 +76,28 @@ How the plan is built (`Config::polls` in `services/depthmarkd/src/run.rs`):
 
 * **Prices.** One `tokens/multi` call for every 30 distinct mints of the served indices, every price tick. The plan assumes the worst case: 5 served indices of 25 tokens with none shared, which is 5 calls a tick. At one tick a minute that is 216,000 calls in 30 days.
 * **Depth.** 300 calls for each persistent index, every depth pass: 900 a pass for three. A visitor's index is not measured again after its preview.
-* 270,000 planned less 216,000 for prices leaves 54,000 for depth, which is 60 passes in 30 days: one every 12 hours. The VM's env file was not read for this document, so the two intervals are inferred from the planned total.
+* 270,000 planned less 216,000 for prices leaves 54,000 for depth, which is 60 passes in 30 days: one every 12 hours (`DEPTH_EVERY_S=43200`). The VM's env file was not read for this document, so the depth interval is inferred. The price interval was measured: between 17:12:47 and 17:15:58 UTC on 14 Dec 2026 each of the 43 live board slots took 3 posts, and their publish times moved on by 180 seconds. With prices once a minute, 5 calls a tick and 900 calls a pass, only a depth interval of 43,200 to 43,932 seconds gives 270,000. The service in this tree reports the interval itself as `depthEveryS` on `/status`; the deployed one does not yet.
 * A preview is counted at 200 calls before it runs and at what it made afterwards. A preview's result is kept for 600 seconds and reused for the same rule. By 10:52 UTC the `depin` previews of the day's journey runs had made 58 calls in total.
 
 The three persistent indices hold 44 constituents today (5, 19 and 20), 43 distinct tokens, so a price tick makes 2 calls, not the planned 5.
+
+### One more visitor place
+
+A visitor's index costs CoinGecko calls in two places, both in `Config::polls` and `admit.rs`.
+
+* **Prices, planned.** The plan counts `MAX_LIVE_INDICES` indices of 25 tokens, 30 tokens a call: `ceil(MAX_LIVE_INDICES * 25 / 30)` calls a tick, 43,200 ticks in 30 days. Depth stays at 54,000, because a visitor's index is never measured again.
+* **Its preview, not planned.** One measurement, counted at 200 calls before it runs and at what it made afterwards (the `depin` previews of 14 Dec made 58 calls in all). It comes out of the previews' allowance: 300 calls an hour, and in 30 days whatever the plan leaves.
+
+| `MAX_LIVE_INDICES` | Visitor places | Price calls a tick | Prices in 30 days | Planned in all | Left for previews of 330,000 |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 5 (today) | 2 | 5 | 216,000 | 270,000 | 60,000 |
+| 6 | 3 | 5 | 216,000 | 270,000 | 60,000 |
+| 7 | 4 | 6 | 259,200 | 313,200 | 16,800 |
+| 8 | 5 | 7 | 302,400 | 356,400 | none: the service refuses to start |
+
+So a sixth index costs nothing in the plan, a seventh costs 43,200 calls in 30 days, and an eighth needs a larger `CG_MONTHLY_BUDGET` (at least 356,400) or rarer depth passes. What the indices really spend is less: a tick asks once for every 30 distinct tokens that served indices hold.
+
+Three other limits move with the number of places. Each index needs a board slot for every token no other served index holds, up to 25: `freeBoardSlots` on `/status` was 107 on 14 Dec 2026, and the service makes no new token page for a visitor's index. Each publish locks 4,346,600 lamports of the relayer's until the index is closed. And `RELAY_MAX_PER_DAY` (5) caps the publishes of one UTC day. A shorter `VISITOR_TTL_S` frees places sooner without any of this: at 21,600 (6 hours) the two places turn over four times a day.
 
 Earlier audit runs (11 Dec 2026, `depthmarkd audit ... --universe 15 --control`, `docs/depth-audit.md`): a pass over a 15-coin sector took 53 calls (meme coins), 33 (AI agents) and 75 (xStocks). Those passes also read the trades of every eligible pool for comparison.
 

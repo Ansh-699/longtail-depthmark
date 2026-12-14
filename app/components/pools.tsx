@@ -5,6 +5,7 @@ import { basketExit, methodLabel, scenario } from "../lib/analysis";
 import type { Holding, TokenRow } from "../lib/api";
 import { DEMO } from "../lib/mode";
 import { pct, short, usd } from "../lib/format";
+import { TableScroll } from "./table-scroll";
 
 export function Pools({ row, impact }: { row: TokenRow; impact: string }) {
   const [excluded, setExcluded] = useState(new Set<string>());
@@ -13,9 +14,9 @@ export function Pools({ row, impact }: { row: TokenRow; impact: string }) {
     <>
       <section className="stress">
         <div className="summary" aria-live="polite">
-          <p>{excluded.size ? "Scenario" : "Measured"} exit ratio</p>
+          <p>{excluded.size ? "Scenario exit ratio" : "Estimated exit ratio"}</p>
           <strong className="big">{pct(ratio)}</strong>
-          <p className="explain">{usd(available)} sellable at {impact} impact</p>
+          <p className="explain">{usd(available)} sellable at {impact} impact{!DEMO && " (estimate)"}</p>
           <dl className="metrics">
             <div><dt>Pools included</dt><dd>{counted.filter(p => !excluded.has(p.address)).length} of {counted.length}</dd></div>
             <div><dt>Depth lost</dt><dd>{pct(lost)}</dd></div>
@@ -47,9 +48,9 @@ export function Pools({ row, impact }: { row: TokenRow; impact: string }) {
         </div>
       </section>
       <h2>Pool measurements</h2>
-      <div className="table-scroll" role="region" tabIndex={0} aria-label="Pools"><table>
+      <TableScroll label="Pools"><table>
         <thead>
-          <tr><th>Pool</th><th>DEX</th><th>Depth method</th><th>Seasoned quote side</th><th>Depth</th><th>Sellable</th></tr>
+          <tr><th>Pool</th><th>DEX</th><th>Depth method</th><th>Seasoned quote side</th><th>Depth</th><th>Sellable{!DEMO && " (estimate)"}</th></tr>
         </thead>
         <tbody>
           {row.pools.map((pool) => (
@@ -64,7 +65,7 @@ export function Pools({ row, impact }: { row: TokenRow; impact: string }) {
             </tr>
           ))}
         </tbody>
-      </table></div>
+      </table></TableScroll>
     </>
   );
 }
@@ -124,7 +125,7 @@ export function Venues({ amounts, rows, tokens, indexId, impact }: {
     <details className="venue-test">
       <summary>What if a trading venue goes offline?</summary>
       <div className="headline">
-        <strong aria-live="polite">{usd(remaining)} sellable · {pct(1 - remaining / total)} lost</strong>
+        <strong aria-live="polite">{usd(remaining)} sellable{!DEMO && " (estimate)"} · {pct(1 - remaining / total)} lost</strong>
         <button className="text-button" type="button" disabled={!excluded.length} onClick={() => setExcluded([])}>Reset venues</button>
       </div>
       <p className="muted">Uncheck a venue to remove its liquidity from the whole sector. Membership, prices and the other pools stay fixed.</p>

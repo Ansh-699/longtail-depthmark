@@ -64,12 +64,12 @@ The program, reader crate, service, browser and scripts derive addresses from th
 
 | Value | Account | Layer | Why |
 | --- | --- | --- | --- |
-| Rule, weights in bps, epoch, status | `IndexSpec` | Solana | Depthmark's own decisions; permanent |
-| Token prices | `TokenBoard` | rollup, ephemeral | CoinGecko data: overwritten each post, cannot be committed |
-| Base prices, drifted weights, base levels | `IndexState` | rollup, ephemeral | derived from prices |
-| Levels, averages, confidence, flags | `LevelBoard` | rollup, ephemeral | derived from prices |
+| Rule, weights in bps, epoch, status | `IndexSpec` | Solana | Depthmark's own decisions, computed from CoinGecko and GeckoTerminal data. The weights stay until the next `SetWeights` (at least 6 days for a persistent index) and every `SetWeights` stays in the ledger |
+| Token prices | `TokenBoard` | rollup, ephemeral | CoinGecko data. Overwritten each post while a served index holds the token; cannot be committed. A slot nobody holds any more keeps its last price until another token is named into it |
+| Base prices, drifted weights, base levels | `IndexState` | rollup, ephemeral | Derived from prices. Rewritten by `Roll` (24 hours) and `Reseed` (a rebalance); a suspended index's state stays as it is until the index is retired |
+| Levels, averages, confidence, flags | `LevelBoard` | rollup, ephemeral | Derived from prices, about every 8 seconds for a served index |
 
-Only the payer is delegated. No instruction commits a price, level or index state to Solana.
+Only the payer is delegated. No instruction commits a price, level or index state to Solana. The README's "How CoinGecko API is used" says how long each of these stays and what that means for CoinGecko's 24-hour cache rule.
 
 ### Recovery after a full reset
 
