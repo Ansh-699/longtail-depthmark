@@ -136,6 +136,26 @@ describe("the relay's check", () => {
     expect(await check(await wire(relayer, [computeUnitLimit(1_400_000), computeUnitPrice(MAX_MICRO_LAMPORTS_PER_CU), create]))).toEqual(expected);
   });
 
+  it("accepts a compute unit limit and price and no other compute budget instruction", async () => {
+    const create = await createIndex(program, { payer: relayer, creator, ...index });
+    const budget = (...data: number[]): Instruction => ({ programAddress: COMPUTE_BUDGET_PROGRAM_ID, data: Uint8Array.from(data) });
+    const refusal = "only a compute unit limit and price are accepted";
+    // 0: the deprecated RequestUnits, whose second u32 is a fee the payer is charged.
+    expect(await reason(wire(relayer, [budget(0, 0x40, 0x0d, 0x03, 0x00, 0x00, 0xca, 0x9a, 0x3b), create]))).toBe(refusal);
+    // 1: RequestHeapFrame. 4: SetLoadedAccountsDataSizeLimit. Anything unknown, and nothing at all.
+    expect(await reason(wire(relayer, [budget(1, 0, 0, 4, 0), create]))).toBe(refusal);
+    expect(await reason(wire(relayer, [create, budget(4, 0, 0, 1, 0)]))).toBe(refusal);
+    expect(await reason(wire(relayer, [budget(5, 0, 0, 0, 0), create]))).toBe(refusal);
+    expect(await reason(wire(relayer, [budget(255), create]))).toBe(refusal);
+    expect(await reason(wire(relayer, [budget(), create]))).toBe(refusal);
+    // A limit that is not a u32 is not a limit.
+    expect(await reason(wire(relayer, [budget(2), create]))).toBe(refusal);
+    expect(await reason(wire(relayer, [budget(2, 0x40, 0x0d, 0x03, 0x00, 0x00), create]))).toBe(refusal);
+    // One refused instruction among accepted ones refuses the transaction.
+    expect(await reason(wire(relayer, [computeLimit, computePrice, budget(1, 0, 0, 4, 0), create]))).toBe(refusal);
+    expect(await reason(wire(relayer, [computeLimit, computePrice, create]))).toBe("ok");
+  });
+
   it("refuses a CreateIndex the creator has not signed", async () => {
     const create = await createIndex(program, { payer: relayer, creator, ...index });
     expect(await reason(wire(relayer, [create], "legacy", undefined, []))).toBe("the creator has not signed");

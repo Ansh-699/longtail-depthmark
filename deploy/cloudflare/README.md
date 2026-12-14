@@ -19,13 +19,17 @@ The relayer signs one thing: a transaction that is exactly one `CreateIndex` of 
 Before it pays, in this order (`workers/src/sponsor.ts`):
 
 1. Reservations older than 150 s whose IndexSpec is not on Solana are deleted. They failed or never landed.
-2. The same signed transaction again gets its first answer. Another transaction for a spec that is reserved gets 409 `{"error": "rebuild"}`: the site builds it again with the next id.
+2. Another transaction for a spec that is reserved gets 409 `{"error": "rebuild"}`: the site builds it again with the next id. The same signed transaction again gets its signature back if it was sent, and 202 `{"spec"}` without one while the first request is still sending.
 3. The wallet has had fewer than `RELAY_MAX_PER_WALLET` publishes and the day (UTC) fewer than `RELAY_MAX_PER_DAY`; otherwise 429. Wallets are free to make, so the per-wallet limit only stops one visitor taking the day's allowance. The daily limit and the relayer's balance bound the spend.
 4. The relayer holds at least `RELAY_MIN_LAMPORTS`; otherwise 503 "Sponsor wallet is empty today".
 5. The service admits the rule: `POST ${DEPTHMARK_API_URL}/v1/admit` with the decoded fields of the instruction. A refusal is passed on as 409 with the service's reason.
-6. The spec is reserved in D1 in one statement that also enforces both limits. A send the node refuses frees the reservation and costs no allowance.
+6. The spec is reserved in D1 in one statement that also enforces both limits. A send the node refuses frees the reservation and costs no allowance; the answer is a fixed sentence, not the node's.
 
-One publish takes 11,758,480 lamports from the relayer: 11,748,480 of rent, which returns when the index is closed, and two signatures.
+The relayer's signature completes the transaction, so whoever holds it can land the transaction through any node. It leaves the Worker only once the publish is recorded as sent, and a sent publish is never deleted: it counts against both limits for good, also when the node's answer was lost and the transaction never landed. A reservation can still be deleted and is never answered with a signature. The co-signed bytes go to `L1_RPC_URL` and into no response.
+
+Compute budget instructions other than a unit limit and a unit price are refused, and the price is capped at 10,000 micro-lamports a unit.
+
+One publish takes the IndexSpec's rent, which returns when the index is closed, and 10,000 lamports for two signatures. `perPublishLamports` is that sum: the Worker asks the cluster for the rent of an IndexSpec's size and keeps the answer for an hour. On devnet it is 4,346,600 + 10,000 lamports today.
 
 ## Configuration
 
@@ -36,18 +40,15 @@ Secrets, set with `wrangler secret put <NAME> --config wrangler.json` and never 
 * `SERVICE_TOKEN`: the same value the index service has. Needed for previews and for publishing.
 * `RELAYER_KEYPAIR_JSON`: the relayer's key as a JSON array of 64 bytes. Needed for publishing.
 
-D1 database `longtail-depthmark`, binding `DB`, holds the publish reservations and the preview counts (`workers/migrations/0001_init.sql`). `database_id` in `wrangler.json` is a placeholder of zeros. Create the database once and put its id there:
+D1 database `longtail-depthmark`, binding `DB`, holds the publish reservations and the preview counts (`workers/migrations/0001_init.sql`). It exists and `wrangler.json` names it. A new migration is applied with:
 
 ```sh
-wrangler d1 create longtail-depthmark
 wrangler d1 migrations apply longtail-depthmark --remote --config wrangler.json
 ```
 
 ### Read-only deployment
 
-The Worker runs without the database and without either secret. Pages and the `GET /api/*` reads work. `GET /api/relay` and `POST /api/relay` answer 503 `{"error": "Publishing is not open yet."}` and `POST /api/preview` answers 503 `{"error": "Previews are not open yet."}`. Build the site with `NEXT_PUBLIC_RELAYER` unset, so it offers no publishing.
-
-Cloudflare is expected to refuse a deployment whose D1 binding names a database that does not exist. This has not been tried with the placeholder id. To deploy before the database exists, remove the `d1_databases` block from `wrangler.json` for that deployment.
+Without `RELAYER_KEYPAIR_JSON` the site is read-only: pages and the `GET /api/*` reads work, and `GET /api/relay` and `POST /api/relay` answer 503 `{"error": "Publishing is not open yet."}`. Build the site with `NEXT_PUBLIC_RELAYER` unset, so it offers no publishing. Previews need only the database and `SERVICE_TOKEN`; without either, `POST /api/preview` answers 503 `{"error": "Previews are not open yet."}`.
 
 ## Build and verify
 
@@ -67,6 +68,6 @@ wrangler deploy --config wrangler.json --keep-vars
 node verify.mjs https://depthmark.ansht.in
 ```
 
-`verify.mjs` checks the deployed Worker against the live service: every served index has on-chain weights, an IndexSpec address and a level updated within 120 s; each page shows the CoinGecko attribution, none of the words `sample`, `invented`, `read-only` or `reserve estimate`, and requests nothing outside this host and the two RPC endpoints; `GET /api/relay` names a relayer. For a read-only deployment run `node verify.mjs https://depthmark.ansht.in --read-only`, which expects the relay to answer 503 instead.
+`verify.mjs` checks the deployed Worker against the live service: every served index has on-chain weights, an IndexSpec address and a level updated within 120 s; each page shows the CoinGecko attribution, none of the words `sample`, `invented`, `read-only` or `reserve estimate`, and requests nothing outside this host and the two RPC endpoints; `GET /api/relay` names a relayer and a cost per publish equal to the rent the cluster reports plus two signatures. For a deployment without the relayer's key run `node verify.mjs https://depthmark.ansht.in --read-only`, which expects the relay to answer 503 instead. In both modes previews may be open or closed.
 
 The `COINGECKO_API_KEY` secret of the earlier build is no longer read by this Worker and can be deleted from it.

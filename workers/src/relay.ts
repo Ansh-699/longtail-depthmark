@@ -42,11 +42,16 @@ export function checkCreateIndex(request: RelayRequest, expected: { program: Add
     const accounts = (instruction.accounts ?? []).map((meta) => meta.address);
     if (instruction.programAddress === COMPUTE_BUDGET_PROGRAM_ID) {
       if (accounts.length > 0) return refuse("a compute budget instruction takes no accounts");
-      // SetComputeUnitPrice (3, u64 LE): the relayer pays it for every unit.
       const data = instruction.data ?? new Uint8Array();
-      if (data[0] === 3 && (data.length !== 9 || data.slice(1).reduceRight((n, b) => n * 256n + BigInt(b), 0n) > MAX_MICRO_LAMPORTS_PER_CU)) {
-        return refuse("the priority fee is above what the relay pays");
+      // SetComputeUnitPrice (3, u64 LE): the relayer pays it for every unit.
+      if (data[0] === 3) {
+        if (data.length !== 9 || data.slice(1).reduceRight((n, b) => n * 256n + BigInt(b), 0n) > MAX_MICRO_LAMPORTS_PER_CU) return refuse("the priority fee is above what the relay pays");
+        continue;
       }
+      // SetComputeUnitLimit (2, u32 LE). Nothing else: the deprecated
+      // RequestUnits (0) carries a fee of its own for the payer, and the
+      // relay has no use for a heap frame or an account data limit.
+      if (data[0] !== 2 || data.length !== 5) return refuse("only a compute unit limit and price are accepted");
       continue;
     }
     if (instruction.programAddress !== expected.program) return refuse("an instruction for another program");

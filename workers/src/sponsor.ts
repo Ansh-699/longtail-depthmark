@@ -18,10 +18,18 @@
  *
  * A wallet is identified by the creator's signature on the transaction;
  * there is no login.
+ *
+ * The relayer's signature completes the transaction: whoever holds it can
+ * land the transaction through any node. It therefore leaves the Worker
+ * only for a row in state `sent`, which is never deleted and so stays
+ * counted against both limits. A reservation (`inflight`) can still be
+ * deleted, and is answered without it. The co-signed bytes go to the
+ * configured RPC node and nowhere else.
  */
 import { createKeyPairSignerFromBytes, getSignatureFromTransaction, getTransactionDecoder, type Address, type KeyPairSigner } from "@solana/kit";
 import { coSign } from "rollup-kit-web";
 
+import { LAYOUT } from "../../clients/depthmark/src/accounts.js";
 import { setting, type D1 } from "./limits.js";
 import { bodyText, fail, reply, sameOrigin, serviceUrl } from "./proxy.js";
 import { readRelay } from "./relay.js";
@@ -42,11 +50,13 @@ export interface SponsorEnv {
 }
 
 /**
- * What one publish takes from the relayer: the IndexSpec's rent,
- * (1,560 + 128) bytes x 6,960 lamports, which comes back when the index is
- * closed, and 5,000 lamports for each of the two signatures.
+ * What one publish costs the relayer for good: 5,000 lamports for each of
+ * the two signatures. The IndexSpec's rent, which it also pays, comes back
+ * when the index is closed; the cluster says how much that is (`rent`).
  */
-export const PER_PUBLISH_LAMPORTS = 11_748_480 + 2 * 5_000;
+export const FEE_LAMPORTS = 2 * 5_000;
+/** How long the cluster's answer about rent is reused. */
+export const RENT_TTL_MS = 3_600_000;
 /**
  * A reservation older than this whose IndexSpec is not on chain is dead: a
  * blockhash is accepted for about a minute, so the transaction can no
@@ -57,6 +67,9 @@ export const STALE_AFTER_S = 150;
 const CLOSED = "Publishing is not open yet.";
 const EMPTY = "Sponsor wallet is empty today";
 const NO_RPC = "Solana devnet did not answer. Try again shortly.";
+const REFUSED = "Solana devnet refused the transaction. Rebuild it and try again.";
+/** Far below `STALE_AFTER_S`: a reservation is never judged stale while its send is still out. */
+const SEND_TIMEOUT_MS = 30_000;
 
 interface Sponsor {
   db: D1;
@@ -110,6 +123,22 @@ async function balance({ rpc, relayer }: Sponsor): Promise<number | null> {
   return Number.isSafeInteger(lamports) ? lamports : null;
 }
 
+const rents = new Map<string, { lamports: number; at: number }>();
+
+/**
+ * The rent of one IndexSpec on this cluster, in lamports, or null when the
+ * node did not say. Clusters differ: it is asked for, for the account's
+ * size, and the answer is kept for an hour.
+ */
+async function rent(rpc: string): Promise<number | null> {
+  const kept = rents.get(rpc);
+  if (kept && Date.now() - kept.at < RENT_TTL_MS) return kept.lamports;
+  const lamports = await call<number>(rpc, "getMinimumBalanceForRentExemption", [LAYOUT.IndexSpec.size, { commitment: "confirmed" }]).catch(() => null);
+  if (lamports === null || !Number.isSafeInteger(lamports) || lamports <= 0) return null;
+  rents.set(rpc, { lamports, at: Date.now() });
+  return lamports;
+}
+
 const nowS = () => Math.floor(Date.now() / 1000);
 const dayStart = (now: number) => now - (now % 86_400);
 
@@ -130,11 +159,20 @@ function overLimit({ perWallet, perDay }: Sponsor, { mine, today }: { mine: numb
 }
 
 /**
- * Settles reservations whose answer never came. One that is older than
- * `STALE_AFTER_S` and whose IndexSpec is not on Solana is deleted: it
- * failed or never landed, and must not hold a limit. One whose IndexSpec
- * exists was paid for and is kept as `sent`. If the node does not answer,
- * nothing is touched.
+ * Settles reservations whose send never came back to the Worker (it was
+ * cut off in between). One that is older than `STALE_AFTER_S` and whose
+ * IndexSpec is not on Solana is deleted: it failed or never landed, its
+ * signature was never given out, and it must not hold a limit. One whose
+ * IndexSpec exists was paid for and is kept as `sent`. If the node does
+ * not answer, nothing is touched.
+ *
+ * A `sent` row is left alone even when its IndexSpec is absent. Its
+ * signature has left the Worker, and an absent spec is also what a publish
+ * that landed and was closed again looks like: a creator can close their
+ * own index, so freeing such a row would let one wallet publish, close and
+ * publish again past both limits, at the relayer's fees each time. The
+ * price is one allowance held by a rare lost answer whose transaction
+ * never landed.
  */
 async function settle({ db, rpc }: Sponsor, now: number): Promise<void> {
   const { results } = await db.prepare("SELECT spec FROM relays WHERE state = 'inflight' AND created_at < ? ORDER BY created_at LIMIT 50").bind(now - STALE_AFTER_S).all<{ spec: string }>();
@@ -148,7 +186,13 @@ async function settle({ db, rpc }: Sponsor, now: number): Promise<void> {
   }
 }
 
-/** `POST /api/relay`, body `{transaction}`: one base64 transaction signed by the creator. Answers `{signature, spec}`. */
+/**
+ * `POST /api/relay`, body `{transaction}`: one base64 transaction signed by
+ * the creator. Answers `{signature, spec}`: 200 when the node took the
+ * transaction, 202 when its answer was lost (the site confirms the
+ * signature on chain either way). The same bytes again while the first
+ * request is still sending get 202 `{spec}` and no signature.
+ */
 export async function relay(request: Request, env: SponsorEnv): Promise<Response> {
   if (!sameOrigin(request)) return fail(403, "Publish from this site.");
   const open = await sponsor(env);
@@ -180,11 +224,13 @@ export async function relay(request: Request, env: SponsorEnv): Promise<Response
 
   const now = nowS();
   await settle(open, now);
-  /** A row for this spec: the same transaction again gets its first answer, another one must take the next id. */
+  /** A row for this spec: another transaction must take the next id; the same one again is told where it stands. */
   const taken = async (): Promise<Response | null> => {
     const row = await db.prepare("SELECT signature, state FROM relays WHERE spec = ?").bind(spec).first<{ signature: string | null; state: string }>();
     if (!row) return null;
-    return row.signature === signature ? reply({ signature, spec }, row.state === "sent" ? 200 : 202) : fail(409, "rebuild");
+    if (row.signature !== signature) return fail(409, "rebuild");
+    // A reservation can still be deleted: its signature stays here.
+    return row.state === "sent" ? reply({ signature, spec }) : reply({ spec }, 202);
   };
   const before = (await taken()) ?? overLimit(open, await used(db, identity, now));
   if (before) return before;
@@ -223,36 +269,38 @@ export async function relay(request: Request, env: SponsorEnv): Promise<Response
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "sendTransaction", params: [btoa(Array.from(signed, (b) => String.fromCharCode(b)).join("")), { encoding: "base64", preflightCommitment: "confirmed" }] }),
+    signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
   }).catch(() => null);
-  const answer = (await sent?.json().catch(() => null)) as { result?: string; error?: { message?: string } } | null;
+  const answer = (await sent?.json().catch(() => null)) as { result?: unknown; error?: unknown } | null;
   if (answer?.error) {
-    // Refused before it was forwarded: the spec and the allowance are free again.
-    await db.prepare("DELETE FROM relays WHERE spec = ? AND signature = ?").bind(spec, signature).run();
-    return fail(502, answer.error.message ?? "The transaction was refused.");
+    // Refused before it was forwarded: the spec and the allowance are free
+    // again, and the signature was given to nobody. The node's own words
+    // are not passed on: they can quote the transaction.
+    await db.prepare("DELETE FROM relays WHERE spec = ? AND signature = ? AND state = 'inflight'").bind(spec, signature).run();
+    return fail(502, REFUSED);
   }
-  if (answer?.result !== signature) {
-    // A transport failure may have happened after forwarding. The row stays
-    // reserved until `settle` finds out; the browser confirms this
-    // signature on chain before it calls the index published.
-    return reply({ signature, spec }, 202);
-  }
-  await db.prepare("UPDATE relays SET state = 'sent', signature = ? WHERE spec = ?").bind(signature, spec).run();
-  return reply({ signature, spec });
+  // The node took the transaction, or its answer was lost after it may
+  // have forwarded it. Either way the transaction can land, so it is
+  // counted for good, and only then may its signature leave. The browser
+  // confirms the signature on chain before it calls the index published.
+  const counted = await db.prepare("UPDATE relays SET state = 'sent' WHERE spec = ? AND signature = ? RETURNING spec").bind(spec, signature).first<{ spec: string }>();
+  if (!counted) return reply({ spec }, 202);
+  return reply({ signature, spec }, answer?.result === signature ? 200 : 202);
 }
 
 /** `GET /api/relay`: who sponsors, what it holds, and how many publishes it will still pay for today. */
 export async function sponsorStatus(env: SponsorEnv): Promise<Response> {
   const open = await sponsor(env);
   if (!open) return fail(503, CLOSED);
-  const lamports = await balance(open);
-  if (lamports === null) return fail(503, NO_RPC);
+  const [lamports, deposit] = await Promise.all([balance(open), rent(open.rpc)]);
+  if (lamports === null || deposit === null) return fail(503, NO_RPC);
   const { today } = await used(open.db, "", nowS());
   const status = {
     relayer: open.relayer.address,
     lamports,
     remainingToday: lamports < open.minLamports ? 0 : Math.max(0, open.perDay - today),
     perWallet: open.perWallet,
-    perPublishLamports: PER_PUBLISH_LAMPORTS,
+    perPublishLamports: deposit + FEE_LAMPORTS,
   };
   return reply(status, 200, "public, max-age=15");
 }

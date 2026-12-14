@@ -3,8 +3,9 @@
 //   node verify.mjs [origin] [--read-only]
 //
 // origin defaults to a local `wrangler dev` on port 8923. --read-only is for
-// a deployment without the D1 database and the relayer's key: the relay
-// must then say that publishing is closed, and everything else must hold.
+// a deployment without the relayer's key: the relay must then say that
+// publishing is closed, and everything else must hold. Previews may be open
+// or closed in either mode; a closed preview must say so.
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
 
@@ -15,6 +16,14 @@ const RPCS = ["https://api.devnet.solana.com", "https://devnet-as.magicblock.app
 const BASE58 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 const FORBIDDEN = /sample|invented|read-only|reserve estimate/i;
 const now = () => Date.now() / 1000;
+
+/** One read from Solana devnet, where the IndexSpecs live. */
+async function solana(method, params) {
+  const response = await fetch(RPCS[0], { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
+  const answer = await response.json();
+  assert(answer.result !== undefined && answer.result !== null, `${method}: ${answer.error?.message ?? "no result"}`);
+  return answer.result;
+}
 
 async function get(path, init) {
   const response = await fetch(origin + path, init);
@@ -62,7 +71,11 @@ assert.equal((await get("/embed/" + served[0].id)).status, 404);
 assert.equal((await get("/worker.mjs")).status, 404);
 assert.equal((await get("/api/index/" + served[0].id + "/week")).status, 404);
 assert.equal((await get("/api/indices", { method: "POST" })).status, 405);
-assert.equal((await get("/api/preview", { method: "POST", headers: { "content-type": "text/plain" }, body: "{}" })).status, readOnly ? 503 : 415);
+// A preview that is not JSON: refused for that when previews are open, and nothing is measured or counted.
+const probe = await get("/api/preview", { method: "POST", headers: { "content-type": "text/plain" }, body: "{}" });
+if (probe.status === 503) assert.equal(probe.body?.error, "Previews are not open yet.", "POST /api/preview");
+else assert.equal(probe.status, 415, "POST /api/preview: " + (probe.body?.error ?? probe.status));
+console.log("PASS previews are", probe.status === 503 ? "closed, and say so" : "open");
 
 // The sponsor.
 const sponsor = await get("/api/relay");
@@ -79,8 +92,12 @@ if (readOnly) {
   assert(Number.isSafeInteger(sponsor.body.lamports) && sponsor.body.lamports >= 0);
   assert(Number.isInteger(sponsor.body.remainingToday) && sponsor.body.remainingToday >= 0);
   assert(Number.isInteger(sponsor.body.perWallet) && sponsor.body.perWallet > 0);
-  assert.equal(sponsor.body.perPublishLamports, 11_758_480);
-  console.log("PASS relay:", sponsor.body.relayer, "holds", sponsor.body.lamports, "lamports,", sponsor.body.remainingToday, "publishes left today");
+  // What a publish takes: the rent this cluster charges for an IndexSpec as large as one that exists, and two signatures.
+  const { value: account } = await solana("getAccountInfo", [views[0].accounts.spec, { commitment: "confirmed", encoding: "base64", dataSlice: { offset: 0, length: 0 } }]);
+  assert(account && Number.isInteger(account.space) && account.space > 0, "the IndexSpec of index " + views[0].id + " is not on Solana devnet");
+  const rent = await solana("getMinimumBalanceForRentExemption", [account.space, { commitment: "confirmed" }]);
+  assert.equal(sponsor.body.perPublishLamports, rent + 10_000, `GET /api/relay: perPublishLamports is not the rent of ${account.space} bytes plus two signatures`);
+  console.log("PASS relay:", sponsor.body.relayer, "holds", sponsor.body.lamports, "lamports,", sponsor.body.remainingToday, "publishes left today,", sponsor.body.perPublishLamports, "lamports each");
 }
 
 // Speed Brain can decline speculative requests for pages marked no-store.

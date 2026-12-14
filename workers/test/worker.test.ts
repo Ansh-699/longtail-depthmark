@@ -3,13 +3,21 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import worker, { type Env } from "../src/index.js";
 import { clientKey } from "../src/limits.js";
-import { PER_PUBLISH_LAMPORTS, STALE_AFTER_S } from "../src/sponsor.js";
-import { NOON, assets, harness, index, service, site, spec, type Harness } from "./harness.js";
+import { LAYOUT } from "../../clients/depthmark/src/index.js";
+import { FEE_LAMPORTS, RENT_TTL_MS, STALE_AFTER_S } from "../src/sponsor.js";
+import { NOON, assets, harness, index, rentOf, service, site, spec, type Harness } from "./harness.js";
 
 let h: Harness;
 afterEach(() => h?.close());
 
 const error = async (response: Response) => ((await response.json()) as { error: string }).error;
+/** What a publish takes from the relayer on devnet: the IndexSpec's rent and two signatures. */
+const PER_PUBLISH = rentOf(LAYOUT.IndexSpec.size) + 10_000;
+/** Lets the Worker run until `ready`: real time, since only the clock is faked. */
+const until = async (ready: () => boolean) => {
+  for (let i = 0; i < 2_000 && !ready(); i++) await new Promise((resolve) => setTimeout(resolve, 1));
+  expect(ready()).toBe(true);
+};
 const status = async (h: Harness) => (await worker.fetch(new Request(site + "/api/relay"), h.env)).json() as Promise<Record<string, unknown>>;
 
 describe("sponsored publishing", () => {
@@ -95,7 +103,7 @@ describe("sponsored publishing", () => {
     expect(h.api.admitted).toEqual([]);
     expect(h.chain.sent).toEqual([]);
     expect(h.rows()).toEqual([]);
-    expect(await status(h)).toEqual({ relayer: h.relayer, lamports: 19_999_999, remainingToday: 0, perWallet: 2, perPublishLamports: 11_758_480 });
+    expect(await status(h)).toEqual({ relayer: h.relayer, lamports: 19_999_999, remainingToday: 0, perWallet: 2, perPublishLamports: PER_PUBLISH });
     // Exactly the floor is enough.
     h.chain.lamports = 20_000_000;
     expect(await status(h)).toMatchObject({ lamports: 20_000_000, remainingToday: 5 });
@@ -156,7 +164,11 @@ describe("sponsored publishing", () => {
     h.chain.refuse = 2;
     const refused = await h.publish(alice, 1);
     expect(refused.status).toBe(502);
-    expect(await error(refused)).toBe("Transaction simulation failed: custom program error: 0x1");
+    // In the relay's words, not the node's: a node's error can quote the transaction.
+    const text = await refused.text();
+    expect(JSON.parse(text)).toEqual({ error: "Solana devnet refused the transaction. Rebuild it and try again." });
+    expect(h.wires).toHaveLength(1);
+    expect(text).not.toContain(h.wires[0]);
     expect(h.rows()).toEqual([]);
     expect(await status(h)).toMatchObject({ remainingToday: 1 });
     // Bob's refusal does not cost Alice the day's only publish, nor her own.
@@ -214,18 +226,111 @@ describe("sponsored publishing", () => {
     // The same wallet and index in a new transaction is another request for a spec that is taken.
     expect(await (await h.post(await h.body(alice, 1, "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi"))).json()).toEqual({ error: "rebuild" });
 
-    // An answer lost after forwarding: 202 both times, one send, and 200 once the chain shows the spec.
-    h.chain.lose = true;
-    const lost = await h.body(alice, 2);
-    const [once, twice] = [await h.post(lost), await h.post(lost)];
-    expect([once.status, twice.status]).toEqual([202, 202]);
-    expect(await twice.json()).toEqual(await once.json());
-    expect(h.chain.sent).toHaveLength(2);
-    expect(h.rows().map((row) => row.state).sort()).toEqual(["inflight", "sent"]);
+  });
+
+  it("gives the relayer's signature out only for a publish that is counted for good", async () => {
+    h = await harness({ RELAY_MAX_PER_DAY: "1" });
+    const [alice, bob] = [await generateKeyPairSigner(), await generateKeyPairSigner()];
+    const body = await h.body(alice, 1);
+    let release = () => {};
+    h.chain.hold = new Promise<void>((resolve) => (release = resolve));
+
+    // The first request is at the node. The same bytes again: accepted, and told nothing that completes the transaction.
+    const first = h.post(body);
+    await until(() => h.chain.asked === 1);
+    expect(h.rows().map((row) => row.state)).toEqual(["inflight"]);
+    const during = await h.post(body);
+    expect(during.status).toBe(202);
+    expect(await during.json()).toEqual({ spec: await spec(1) });
+    expect(h.chain.asked).toBe(1);
+
+    // The node then refuses. The reservation goes, and nobody outside holds a signature for it.
+    h.chain.refuse = 1;
+    release();
+    const refused = await first;
+    expect(refused.status).toBe(502);
+    expect(Object.keys((await refused.json()) as object)).toEqual(["error"]);
+    expect(h.rows()).toEqual([]);
+
+    // The replay starts from nothing: it is refused the same way, learns no signature and leaves no row.
+    h.chain.hold = null;
+    h.chain.refuse = 1;
+    const replay = await h.post(body);
+    expect(replay.status).toBe(502);
+    expect(Object.keys((await replay.json()) as object)).toEqual(["error"]);
+    expect(h.rows()).toEqual([]);
+    expect(h.chain.sent).toEqual([]);
+    expect(await status(h)).toMatchObject({ remainingToday: 1 });
+
+    // Once the node takes it, both the sender and a replay get the one signature, and it is counted.
+    h.chain.hold = new Promise<void>((resolve) => (release = resolve));
+    const second = h.post(body);
+    await until(() => h.chain.asked === 3);
+    expect(await (await h.post(body)).json()).toEqual({ spec: await spec(1) });
+    release();
+    const landed = await second;
+    expect(landed.status).toBe(200);
+    const answer = (await landed.json()) as { signature: string; spec: string };
+    expect(Object.keys(answer).sort()).toEqual(["signature", "spec"]);
+    expect(h.chain.sent).toEqual([answer.signature]);
+    expect(await (await h.post(body)).json()).toEqual(answer);
+    expect(h.rows().map((row) => row.state)).toEqual(["sent"]);
+    expect((await h.publish(bob, 2)).status).toBe(429);
+    // What went to the node, co-signed, is in no answer.
+    expect(new Set(h.wires).size).toBe(1);
+    expect(JSON.stringify(answer)).not.toContain(h.wires[0]);
+  });
+
+  it("counts a publish whose answer was lost, whether or not it lands", async () => {
+    for (const fate of ["landed", "dropped"] as const) {
+      h?.close();
+      h = await harness({ RELAY_MAX_PER_DAY: "1" });
+      const [alice, bob] = [await generateKeyPairSigner(), await generateKeyPairSigner()];
+      h.chain.lose = fate;
+      const body = await h.body(alice, 1);
+      // The node may have forwarded it: the signature is given out, so the row is `sent` first.
+      const lost = await h.post(body);
+      expect(lost.status, fate).toBe(202);
+      const answer = (await lost.json()) as { signature: string; spec: string };
+      expect(answer.spec).toBe(await spec(1));
+      expect(h.rows()).toEqual([{ spec: answer.spec, identity: `wallet:${alice.address}`, signature: answer.signature, state: "sent" }]);
+      expect(await status(h)).toMatchObject({ remainingToday: 0 });
+      expect((await h.publish(bob, 2)).status).toBe(429);
+      // A replay is not sent again and gets the same signature.
+      const again = await h.post(body);
+      expect(again.status).toBe(200);
+      expect(await again.json()).toEqual(answer);
+      expect(h.chain.asked).toBe(1);
+      // Long after, with the spec on Solana or not, the row stands: the signed transaction left the Worker.
+      vi.setSystemTime(NOON + (STALE_AFTER_S + 1) * 1_000);
+      expect(h.chain.specs.has(answer.spec)).toBe(fate === "landed");
+      expect((await h.publish(bob, 2)).status).toBe(429);
+      expect(h.rows().map((row) => row.state)).toEqual(["sent"]);
+      expect(await (await h.post(body)).json()).toEqual(answer);
+    }
+  });
+
+  it("settles a reservation whose send never came back", async () => {
+    h = await harness();
+    const alice = await generateKeyPairSigner();
+    const body = await h.body(alice, 1);
+    // The Worker is cut off mid-send: the transaction reached the node, and the request never finishes.
+    h.chain.hold = new Promise<void>(() => {});
+    void h.post(body);
+    await until(() => h.chain.asked === 1);
+    expect(h.rows().map((row) => row.state)).toEqual(["inflight"]);
+    expect(await (await h.post(body)).json()).toEqual({ spec: await spec(1) });
+    // Too early to judge.
+    vi.setSystemTime(NOON + STALE_AFTER_S * 1_000);
+    expect((await h.post(body)).status).toBe(202);
+    // Later the spec is on Solana: the publish is counted and its signature may be told.
+    h.chain.specs.add(await spec(1));
     vi.setSystemTime(NOON + (STALE_AFTER_S + 1) * 1_000);
-    expect((await h.post(lost)).status).toBe(200);
-    expect(h.chain.sent).toHaveLength(2);
-    expect(h.rows().map((row) => row.state)).toEqual(["sent", "sent"]);
+    const settled = await h.post(body);
+    expect(settled.status).toBe(200);
+    expect(Object.keys((await settled.json()) as object).sort()).toEqual(["signature", "spec"]);
+    expect(h.rows().map((row) => row.state)).toEqual(["sent"]);
+    expect(h.chain.asked).toBe(1);
   });
 
   it("reports the sponsor", async () => {
@@ -233,9 +338,40 @@ describe("sponsored publishing", () => {
     const response = await worker.fetch(new Request(site + "/api/relay"), h.env);
     expect(response.status).toBe(200);
     expect(response.headers.get("cache-control")).toBe("public, max-age=15");
-    expect(await response.json()).toEqual({ relayer: h.relayer, lamports: 150_000_000, remainingToday: 5, perWallet: 2, perPublishLamports: PER_PUBLISH_LAMPORTS });
-    expect(PER_PUBLISH_LAMPORTS).toBe(11_758_480);
+    expect(await response.json()).toEqual({ relayer: h.relayer, lamports: 150_000_000, remainingToday: 5, perWallet: 2, perPublishLamports: PER_PUBLISH });
     expect((await worker.fetch(new Request(site + "/api/relay", { method: "DELETE" }), h.env)).status).toBe(405);
+  });
+
+  it("asks the cluster what an IndexSpec's rent is, once an hour", async () => {
+    h = await harness();
+    // Devnet today: 2,575 lamports a byte, 4,346,600 for an IndexSpec.
+    expect(PER_PUBLISH).toBe(4_346_600 + FEE_LAMPORTS);
+    expect(FEE_LAMPORTS).toBe(10_000);
+    expect(await status(h)).toMatchObject({ perPublishLamports: 4_356_600 });
+    // The cluster changes its price: the answer in hand is used until the hour is over.
+    h.chain.lamportsPerByte = 6_960;
+    vi.setSystemTime(NOON + RENT_TTL_MS - 1);
+    expect(await status(h)).toMatchObject({ perPublishLamports: 4_356_600 });
+    expect(h.chain.rentAsked).toBe(1);
+    vi.setSystemTime(NOON + RENT_TTL_MS);
+    expect(await status(h)).toMatchObject({ perPublishLamports: 11_748_480 + 10_000 });
+    expect(h.chain.rentAsked).toBe(2);
+    h.close();
+
+    // A node that does not say what rent costs: no figure is made up.
+    h = await harness();
+    h.chain.lamportsPerByte = 0;
+    const unknown = await worker.fetch(new Request(site + "/api/relay"), h.env);
+    expect(unknown.status).toBe(503);
+    expect(await unknown.json()).toEqual({ error: "Solana devnet did not answer. Try again shortly." });
+    h.chain.lamportsPerByte = 2_575;
+    expect(await status(h)).toMatchObject({ perPublishLamports: 4_356_600 });
+    // Publishing does not wait on it.
+    h.close();
+    h = await harness();
+    h.chain.lamportsPerByte = 0;
+    expect((await h.publish(await generateKeyPairSigner(), 1)).status).toBe(200);
+    expect(h.chain.rentAsked).toBe(0);
   });
 
   it("answers 503 in a sentence when the deployment has no database, no key or no token", async () => {

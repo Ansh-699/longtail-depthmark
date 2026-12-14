@@ -23,13 +23,16 @@ import {
 import { decodeRelayRequest } from "rollup-kit-web";
 import { vi } from "vitest";
 
-import { createIndex, PLACEHOLDER_PROGRAM_ID, specPda } from "../../clients/depthmark/src/index.js";
+import { createIndex, LAYOUT, PLACEHOLDER_PROGRAM_ID, specPda } from "../../clients/depthmark/src/index.js";
 import worker, { type Env } from "../src/index.js";
 
 export const program = PLACEHOLDER_PROGRAM_ID;
 export const site = "https://depthmark.ansht.in";
 export const service = "https://api.example/depthmark";
-export const l1 = "https://rpc.example";
+/** What devnet charges for a byte of account, with the 128 bytes every account is charged on top. */
+export const DEVNET_LAMPORTS_PER_BYTE = 2_575;
+export const rentOf = (size: number, perByte = DEVNET_LAMPORTS_PER_BYTE) => (size + 128) * perByte;
+let harnesses = 0;
 /** What a creator asks for. `rule` is what the service is asked to admit. */
 export const index = { minN: 5, topN: 20, capBps: 2500, impactBps: 200, name: "AI agents", rule: '{"v":1,"universe":{"categories":["ai-agents"]}}' };
 /** Noon UTC: nothing in a test crosses midnight unless it moves the clock. */
@@ -48,11 +51,21 @@ export interface Harness {
     specs: Set<string>;
     /** How many of the next sends the node refuses at preflight. */
     refuse: number;
-    /** The node forwards the transaction but the answer is lost. */
-    lose: boolean;
+    /** The answer to a send is lost: after the node forwarded the transaction (`landed`) or before (`dropped`). */
+    lose: false | "landed" | "dropped";
     down: boolean;
+    /** Signatures of the transactions the node took. */
     sent: string[];
+    /** Sends that reached the node, answered or not. */
+    asked: number;
+    /** While set, the node holds its answer to every send until this resolves. */
+    hold: Promise<void> | null;
+    lamportsPerByte: number;
+    /** How many times the node was asked what rent costs. */
+    rentAsked: number;
   };
+  /** Every response body the Worker's fetches produced is the caller's to inspect; this is what went to the node. */
+  wires: string[];
   /** The index service's `/v1/admit` and `/v1/preview`. */
   api: {
     admit: { status: number; body: unknown } | null;
@@ -82,7 +95,10 @@ export async function harness(vars: Partial<Env> = {}): Promise<Harness> {
   const secret = Buffer.concat([Buffer.from(jwk.d!, "base64url"), Buffer.from(jwk.x!, "base64url")]);
   const relayer = (await createKeyPairSignerFromBytes(secret)).address;
 
-  const chain: Harness["chain"] = { lamports: 150_000_000, specs: new Set(), refuse: 0, lose: false, down: false, sent: [] };
+  // One node per harness: the Worker remembers a node's rent for an hour.
+  const l1 = `https://rpc.example/${++harnesses}`;
+  const chain: Harness["chain"] = { lamports: 150_000_000, specs: new Set(), refuse: 0, lose: false, down: false, sent: [], asked: 0, hold: null, lamportsPerByte: DEVNET_LAMPORTS_PER_BYTE, rentAsked: 0 };
+  const wires: string[] = [];
   const api: Harness["api"] = { admit: { status: 200, body: { ok: true, expiresAt: NOON / 1000 + 1_800 } }, admitted: [], previews: [], together: 0 };
   const waiting: (() => void)[] = [];
   vi.stubGlobal("fetch", async (url: string, options: RequestInit = {}) => {
@@ -108,12 +124,22 @@ export async function harness(vars: Partial<Env> = {}): Promise<Harness> {
     if (method === "getMultipleAccounts") {
       return Response.json({ result: { context: { slot: 1 }, value: (params[0] as string[]).map((spec) => (chain.specs.has(spec) ? { lamports: 11_748_480, owner: program, data: ["", "base64"], executable: false } : null)) } });
     }
+    if (method === "getMinimumBalanceForRentExemption") {
+      chain.rentAsked++;
+      if (params[0] !== LAYOUT.IndexSpec.size) throw new Error("rent was asked for another size");
+      return Response.json({ result: rentOf(params[0], chain.lamportsPerByte) });
+    }
     if (method !== "sendTransaction") throw new Error("unexpected RPC method " + method);
     if (JSON.stringify(params[1]) !== JSON.stringify({ encoding: "base64", preflightCommitment: "confirmed" })) throw new Error("unexpected send options");
+    chain.asked++;
+    wires.push(params[0]);
+    if (chain.hold) await chain.hold;
     if (chain.refuse > 0) {
       chain.refuse--;
-      return Response.json({ error: { message: "Transaction simulation failed: custom program error: 0x1" } });
+      // A node quotes what it was sent. None of it may reach the visitor.
+      return Response.json({ error: { code: -32002, message: "Transaction simulation failed: custom program error: 0x1", data: { transaction: params[0] } } });
     }
+    if (chain.lose === "dropped") throw new TypeError("connection reset");
     const wire = Buffer.from(params[0], "base64");
     const request = await decodeRelayRequest(wire);
     // Fully signed, or the node would not take it.
@@ -152,13 +178,13 @@ export async function harness(vars: Partial<Env> = {}): Promise<Harness> {
   const post = (text: string, headers: Record<string, string> = {}) =>
     worker.fetch(new Request(site + "/api/relay", { method: "POST", headers: { "content-type": "application/json", origin: site, ...headers }, body: text }), env);
   return {
-    env, db, relayer, chain, api, body, post,
+    env, db, relayer, chain, api, wires, body, post,
     publish: async (creator, id) => post(await body(creator, id)),
     rows: () => db.prepare("SELECT spec, identity, signature, state FROM relays ORDER BY created_at, spec").all() as ReturnType<Harness["rows"]>,
     close: () => {
       vi.unstubAllGlobals();
       vi.useRealTimers();
-      db.close();
+      if (db.isOpen) db.close();
     },
   };
 }
