@@ -4,10 +4,11 @@ import { Leaderboard } from "./leaderboard";
 import type { IndexView, Summary } from "../lib/api";
 import { DEMO } from "../lib/mode";
 import { holdings, reweighted, totals } from "../lib/analysis";
+import { featured } from "../lib/landscape";
 
 export function Overview({ rows, views }: { rows: Summary[]; views: (IndexView | null)[] }) {
-  const sectors = views.flatMap((view) => {
-    if (!view?.snapshot) return [];
+  const sectors = featured(views.filter((view) => view !== null)).flatMap((view) => {
+    if (!view.snapshot) return [];
     const { selection } = view.snapshot;
     // The figures are those of the weights the level uses. Where the latest
     // measurement would pick others, sum the on-chain basket instead.

@@ -195,6 +195,7 @@ fieldset { border:1px solid var(--line); border-radius:8px }
 .sector-picker label { margin:12px 0 }
 .chosen,.matches,.wallets ul { list-style:none; margin:0; padding:0 }
 .chosen li { display:flex; justify-content:space-between; align-items:baseline; gap:12px; overflow-wrap:anywhere }
+.chosen li button { flex:none; overflow-wrap:normal }
 .matches button { text-align:left; overflow-wrap:anywhere }
 .wallets h3 { margin:20px 0 12px }
 .wallets ul { display:flex; flex-wrap:wrap; gap:10px }
