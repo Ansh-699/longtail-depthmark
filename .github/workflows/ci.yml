@@ -20,7 +20,7 @@ jobs:
           repository: ${{ github.repository_owner }}/rollup-kit
           ssh-key: ${{ secrets.ROLLUP_KIT_SSH_KEY }}
           persist-credentials: false
-          ref: be1a8d137b97467d72805eb9e292a1bfe6c7ac2d
+          ref: 9b71f2bd485abb66458f1e3fd4f1c23ccebf60c3
           path: rollup-kit
       - uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
@@ -69,6 +69,50 @@ jobs:
           cargo run -q -p depthmarkd -- snapshot --rule $F/rule.sample.json --fixtures $F
           cargo run -q -p depthmarkd -- audit --rule $F/rule.sample.json --fixtures $F --quotes $F/jupiter-quotes.sample.json
 
+  # The binary the VM runs. ubuntu-24.04 has the VM's glibc (2.39) and its
+  # architecture (x86_64); TLS is rustls, so nothing links OpenSSL. The
+  # artifact is the binary, its checksum and the three files of
+  # services/depthmarkd/deploy, flat (docs/runbook.md, "Install on the VM").
+  depthmarkd-release:
+    runs-on: ubuntu-24.04
+    env:
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: depthmark
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/rollup-kit
+          ssh-key: ${{ secrets.ROLLUP_KIT_SSH_KEY }}
+          persist-credentials: false
+          ref: 9b71f2bd485abb66458f1e3fd4f1c23ccebf60c3
+          path: rollup-kit
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+
+      - name: Build the release binary
+        working-directory: depthmark
+        run: cargo build --release --locked -p depthmarkd
+
+      # Without a command the binary prints its usage line and exits 1.
+      - name: Stage the binary, its checksum and the deploy files
+        working-directory: depthmark
+        run: |
+          usage="$(target/release/depthmarkd 2>&1 || true)"
+          grep -q 'usage: depthmarkd' <<<"$usage"
+          out="$RUNNER_TEMP/depthmarkd-linux-x86_64"
+          mkdir -p "$out"
+          cp target/release/depthmarkd "$out/"
+          cp services/depthmarkd/deploy/longtail-depthmarkd.service services/depthmarkd/deploy/depthmark.env.example services/depthmarkd/deploy/Caddyfile.snippet "$out/"
+          (cd "$out" && sha256sum depthmarkd > depthmarkd.sha256 && sha256sum -c depthmarkd.sha256)
+          ls -l "$out"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: depthmarkd-linux-x86_64
+          path: ${{ runner.temp }}/depthmarkd-linux-x86_64
+          if-no-files-found: error
+
   typescript:
     runs-on: ubuntu-24.04
     steps:
@@ -80,7 +124,7 @@ jobs:
           repository: ${{ github.repository_owner }}/rollup-kit
           ssh-key: ${{ secrets.ROLLUP_KIT_SSH_KEY }}
           persist-credentials: false
-          ref: be1a8d137b97467d72805eb9e292a1bfe6c7ac2d
+          ref: 9b71f2bd485abb66458f1e3fd4f1c23ccebf60c3
           path: rollup-kit
       - uses: pnpm/action-setup@v4
         with:
@@ -116,4 +160,8 @@ jobs:
           pnpm test:browser
       - name: The scripts as dry runs
         working-directory: depthmark
-        run: pnpm build:client && node scripts/init.mjs && node scripts/devnet-e2e.mjs && node scripts/local-e2e.mjs
+        run: |
+          pnpm build:client && node scripts/init.mjs && node scripts/devnet-e2e.mjs && node scripts/local-e2e.mjs
+          node scripts/set-roles.mjs --reporter 11111111111111111111111111111111
+          node scripts/seed-indices.mjs
+          node scripts/reclaim.mjs --relayer 11111111111111111111111111111111

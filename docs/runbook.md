@@ -40,6 +40,23 @@ DEPTHMARK_PROGRAM_ID=<id> node scripts/init.mjs --validator <rollup validator> -
 
 `InitRegistry` takes only the program's upgrade authority (the program checks its ProgramData account), so `--keypair` must be the key that deployed it, unless the authority was handed on; nobody else can initialise a fresh deploy first. In rollup mode it creates and delegates the payer, tops it up in the rollup (`--topup-lamports`, default 0.1 SOL) and waits until the lamports are there, then creates board page 0 and level page 0, each at a fresh nonce the payer keeps (a nonce whose address someone funded is refused with `AddressTaken`, 0x6b0a, and the next is tried), and prints their addresses as the payer's nonces give them. Without `--validator` everything stays on Solana (local mode).
 
+## Roles, persistent indices, status and reclaim
+
+Four operator scripts. Like the others they take `--l1`, `--er`, `--keypair` and `DEPTHMARK_PROGRAM_ID` and are dry runs until given `--send`, which refuses any cluster but Solana devnet. A dry run reads only public state (nothing at all with the placeholder program id) and no key file.
+
+```sh
+export DEPTHMARK_PROGRAM_ID=<id>
+node scripts/status.mjs
+node scripts/set-roles.mjs --reporter <reporter address> --keypair <admin> --send
+node scripts/seed-indices.mjs --keypair <admin> --send
+node scripts/reclaim.mjs --relayer <relayer address> --api https://api.ansht.in/depthmark --keypair <admin>
+```
+
+* `status.mjs` only reads and has no `--send`. It prints the registry, the payer's balance in the rollup, the pages the payer keeps, every open spec (id, status, epoch, n, creator, payer), every level slot (level, seq, age) and every named board slot (mint, price, age, refs, flags). Its warnings: a board slot that is not retired although no open spec holds its mint, a level slot whose spec is retired or closed (the service's sweep has not reached it), an admin that is also a reporter. It also says how many of the five invented mints of `devnet-e2e.mjs` are still on the board. Run it before and after each of the steps below.
+* `set-roles.mjs --reporter <addr> [--reporter2 <addr>] [--guardian <addr>] [--new-admin <addr>]`: one `SetRoles`, signed by the registry's admin. `SetRoles` overwrites the guardian, both reporter slots and `max_per_creator` together, so the script reads the registry first and sends back every field it was not asked to change; `none` unsets a reporter slot or the guardian. It prints the registry before and after and stops if the keypair is not the admin. The service's reporter is a key of its own (`reporter.json`, made for the VM); the admin key never goes to the VM, and `--new-admin` hands the admin role on for good.
+* `seed-indices.mjs [--rules <dir>] [--names "<file stem>=<name>,..."]`: one `CreateIndex` per rule file of `docs/pinned-rules` (three canonical rules; their CoinGecko category ids `solana-meme-coins`, `xstocks-ecosystem` and `ai-agents` were checked against `coins/categories/list` on 14 Dec 2026), with the keypair as payer and creator, so the admin can retire them and gets the rent back (11,748,480 lamports each). A rule that a spec which is not retired already holds is skipped, and the line says who created and paid for that spec: `CreateIndex` is open to anyone. It prints each id, spec address and signature, then the `PINNED_INDEX_IDS=` line for the service's env file; restart the service after setting it.
+* `reclaim.mjs --relayer <addr> [--api <url>] [--ids 5,6] [--older-than-hours 48]`: returns the rent of visitor indices to the relayer with `RetireIndex` and `CloseIndex` on Solana. It touches only a spec whose on-chain `payer` is `--relayer` (the persistent indices are paid by the admin, so they never match) and that is at least `--older-than-hours` old (a spec already retired is closed whatever its age); with `--api` it also refuses every id that the service's `/status` lists as pinned or served, and stops if that answer lists neither. It sends nothing in the rollup: the service cancels the crank and closes the state of a retired or closed spec. **`RetireIndex` is final.** Read the dry run first: it lists each spec it would retire with id, creator, payer, status and age, and each one it leaves alone with the reason. With `--send` (the admin's keypair) it prints the lamports returned per index and the relayer's balance before and after.
+
 ## The service
 
 Use invented prices on a single ledger. For live data, `depthmarkd run` verifies that the registry names a nonzero validator and the separate rollup RPC returns that identity from `getIdentity`. A mismatch stops startup before polling, funding or posting. Use `depthmarkd demo` for the sample sectors without a wallet or validator.
@@ -54,6 +71,38 @@ depthmarkd run          # every variable in .env.example's depthmarkd section
 * Rollup accounts: the service finds every page, state and crank through the nonce its parent keeps (the payer for the pages, the level slot for a state, the state for its cranks; `docs/architecture.md`) and makes each one it needs at a fresh random nonce. A make that fails (`AddressTaken` included) is tried again on the next pass at another nonce.
 * Cranks: after each reseed the service schedules a fresh `UpdateLevel` crank (every 160 slots, about 8 s on the local rollup) and `Roll` crank (every 1,800,000 slots, a day and an hour), each at a random nonce the state keeps, then cancels the pair the reseed replaced, by the nonces the state held before; a retired or suspended index's cranks are cancelled the same way. An index in step whose state names no crank of a kind, or the crank of older weights (a replacement that did not land), gets one, and the older crank is cancelled once it has: a crank's nonce is four random bytes and the epoch of the weights it runs, which is how a pass tells them apart. The payer is every crank's authority, so only `CancelCrank` (a reporter) can end one; a wallet cannot in the rollup. A crank whose instruction keeps failing is parked by Hydra's runner after 10 failures and holds its rent until cancelled.
 * The single-sector budget allows 194,400 calls per month on the default polling plan. One new preview per hour fits the remaining pro allowance. Identical rules reuse a preview for ten minutes. A fresh preview can activate a matching draft during the next reconciliation. Other drafts wait for the depth pass.
+
+## Install on the VM
+
+The VM is x86_64, Ubuntu 24.04 (glibc 2.39) and also hosts unrelated production sites: these steps add one binary, one env file, one key file, one systemd unit and one Caddy route, and change nothing else. Nothing is compiled there. The CI job `depthmarkd-release` builds the binary on `ubuntu-24.04` and uploads the artifact `depthmarkd-linux-x86_64`: `depthmarkd`, `depthmarkd.sha256` and the three files of `services/depthmarkd/deploy`.
+
+On the operator machine:
+
+```sh
+gh run download <run-id> -R <owner>/depthmark -n depthmarkd-linux-x86_64 -D depthmarkd-linux-x86_64
+(cd depthmarkd-linux-x86_64 && sha256sum -c depthmarkd.sha256)
+scp -r depthmarkd-linux-x86_64 <vm>:
+```
+
+On the VM, as root, from that directory. The steps assume the `longtail` user and group exist (`id longtail`) and that nothing listens on 8802 (`ss -ltn | grep 8802` prints nothing); they do not create the account. `mkdir -p` leaves a directory that is already there as it is.
+
+```sh
+mkdir -p /opt/longtail /etc/longtail
+install -d -o root -g longtail -m 0750 /opt/longtail/depthmark /etc/longtail/depthmark
+install -o root -g longtail -m 0750 depthmarkd /opt/longtail/depthmark/depthmarkd
+install -o root -g longtail -m 0640 depthmark.env.example /etc/longtail/depthmark.env
+install -o longtail -g longtail -m 0600 <reporter.json> /etc/longtail/depthmark/reporter.json
+install -o root -g root -m 0644 longtail-depthmarkd.service /etc/systemd/system/longtail-depthmarkd.service
+systemctl daemon-reload && systemctl enable --now longtail-depthmarkd
+```
+
+* The artifact does not keep the executable bit; `install -m 0750` sets it.
+* `/etc/longtail/depthmark.env`: fill in `COINGECKO_API_KEY` and `SERVICE_TOKEN` before the unit starts; every other line of `depthmark.env.example` has a working devnet value. `PINNED_INDEX_IDS` stays empty until `seed-indices.mjs` has run.
+* `reporter.json` is the reporter's key file and must be mode 0600: the service refuses a key file that group or others can read. The unit mounts `/etc/longtail/depthmark` read-only for the service.
+* The unit runs `depthmarkd run` as `longtail` with `ProtectSystem=strict`, `ProtectHome=true`, `PrivateTmp=true`, `NoNewPrivileges=true`, `MemoryMax=1G` and `CPUQuota=50%` (half a core), and restarts it after 5 s. The service writes no file; its log is `journalctl -u longtail-depthmarkd`.
+* Check: `systemctl status longtail-depthmarkd`, then `curl -fsS http://127.0.0.1:8802/status`. `/healthz` answers 503 until the first price post has landed, so with no served index it stays 503.
+* Caddy: paste `Caddyfile.snippet` (`handle_path /depthmark/* { reverse_proxy 127.0.0.1:8802 }`) inside the existing `api.ansht.in` site block and change nothing else in the Caddyfile. Then `caddy validate --config /etc/caddy/Caddyfile && systemctl reload caddy` and `curl -fsS https://api.ansht.in/depthmark/status`.
+* Upgrade: install the new binary over the old one and `systemctl restart longtail-depthmarkd`. Remove: `systemctl disable --now longtail-depthmarkd`, take the route out of the Caddyfile and reload Caddy.
 
 ## The Worker and the app
 

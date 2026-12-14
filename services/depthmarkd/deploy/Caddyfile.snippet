@@ -1,0 +1,10 @@
+# Goes inside the existing `api.ansht.in { ... }` site block of the VM's
+# Caddyfile. Nothing else in the Caddyfile changes: no new site, no global
+# option, no other route of that block.
+#
+# handle_path strips the /depthmark prefix, so
+# https://api.ansht.in/depthmark/status reaches depthmarkd's /status.
+# Then: caddy validate --config /etc/caddy/Caddyfile && systemctl reload caddy
+handle_path /depthmark/* {
+	reverse_proxy 127.0.0.1:8802
+}

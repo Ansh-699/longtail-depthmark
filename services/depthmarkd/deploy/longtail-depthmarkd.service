@@ -1,0 +1,30 @@
+# depthmarkd on the shared VM: depth passes, weights, the price reporter and
+# the read API on 127.0.0.1:8802 (Caddy publishes it, Caddyfile.snippet).
+# Install steps: docs/runbook.md, "Install on the VM".
+[Unit]
+Description=Depthmark service (depth, weights, price reporter, read API)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=longtail
+# Variable names in depthmark.env.example; the file itself is not in the repository.
+EnvironmentFile=/etc/longtail/depthmark.env
+ExecStart=/opt/longtail/depthmark/depthmarkd run
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+# The service writes no file: its logs go to the journal and what it reads
+# from CoinGecko stays in memory.
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+# The reporter's key file lives here; the service only reads it.
+ReadOnlyPaths=/etc/longtail/depthmark
+# The VM also hosts unrelated production sites: this service may not take
+# more than 1 GB or half a core from them.
+MemoryMax=1G
+CPUQuota=50%
+
+[Install]
+WantedBy=multi-user.target
