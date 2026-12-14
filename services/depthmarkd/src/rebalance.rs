@@ -24,8 +24,10 @@ pub struct Candidate {
     /// In the index's current weights: it stays down to half the entry
     /// threshold.
     pub was_member: bool,
-    /// The reporter can post its price: the feed has one, and its counted
-    /// pools agree within the confidence a post may carry (2%).
+    /// The reporter can post its price: the feed has one, its counted
+    /// pools agree within the confidence a post may carry (2%), and, for
+    /// a token the index does not hold yet, the feed and its deepest pool
+    /// agree within the cross-check (2%).
     pub priceable: bool,
 }
 
@@ -55,8 +57,9 @@ pub enum Reason {
     NotInTop,
     /// The address is not a Solana address.
     BadMint,
-    /// No price the reporter may post: the feed has none, or its pools
-    /// disagree by more than a post's confidence allows. A constituent
+    /// No price the reporter may post or an index should start on: the
+    /// feed has none, its pools disagree by more than a post's confidence
+    /// allows, or the feed and its deepest pool disagree. A constituent
     /// without a price would hold up the index's reseed.
     Unpriceable,
 }

@@ -171,6 +171,10 @@ pub struct IndexView {
     pub waiting: Option<&'static str>,
     pub accounts: Accounts,
     pub level: Option<LevelView>,
+    /// What the latest depth pass found wrong with a constituent the
+    /// index holds: a sentence each, naming the token, e.g. "feed and
+    /// pool prices disagree by 2.9%". Empty when nothing was.
+    pub notes: Vec<String>,
     /// The latest depth pass.
     pub snapshot: Option<Snapshot>,
     pub history: Vec<Point>,
@@ -348,6 +352,7 @@ impl App {
             if view.snapshot.as_ref().is_some_and(|s| s.as_of <= cutoff) {
                 view.snapshot = None;
                 view.history.clear();
+                view.notes.clear();
             }
             if view
                 .level
@@ -854,6 +859,7 @@ async fn sample_view(
         pinned: true,
         served: true,
         waiting: None,
+        notes: vec![],
         accounts: Accounts {
             registry: SAMPLE_ADDRESS.into(),
             spec: SAMPLE_ADDRESS.into(),
@@ -919,7 +925,7 @@ pub fn routes(app: Arc<App>) -> Router {
 /// The read API under `/v1`, with feed-kit's `/status` and `/healthz`,
 /// which answers 503 once no price post has landed for `max_silence_s`
 /// (counted from the start before the first). Pass the price age the
-/// indices accept (`Config::price_max_age_s`, two price intervals): a
+/// indices accept (`Config::price_max_age_s`, three price intervals): a
 /// fixed 30 s went 503 for about half of every minute.
 pub fn router(app: Arc<App>, max_silence_s: u64) -> Router {
     let (for_status, for_health) = (app.clone(), app.clone());
@@ -941,7 +947,7 @@ mod tests {
 
     const NOW: u64 = 1_796_817_600;
     /// The limit the service gives `/healthz` at its default price interval.
-    const MAX_SILENCE_S: u64 = 120;
+    const MAX_SILENCE_S: u64 = 180;
     const RULE: &str = r#"{"v":1,"universe":{"categories":["artificial-intelligence"]},"filter":{"sellable_min":5000,"pool_age_h_min":72},"select":{"by":"sellable","top":20},"weight":{"by":"sellable","cap_bps":2500},"impact_bps":200}"#;
 
     fn fixtures() -> Source {
@@ -1502,6 +1508,7 @@ mod tests {
                 "level",
                 "minN",
                 "name",
+                "notes",
                 "pinned",
                 "rebalancedAt",
                 "rule",

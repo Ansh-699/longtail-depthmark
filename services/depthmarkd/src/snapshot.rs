@@ -20,7 +20,7 @@ use serde_json::Value;
 use crate::{
     cg::{self, Listed, PoolInfo, NETWORK},
     onchain,
-    rebalance::{select, Candidate, Selection},
+    rebalance::{select, Candidate, Reason, Selection},
     source::Source,
 };
 
@@ -102,6 +102,42 @@ pub struct TokenRow {
     pub pools: Vec<PoolRow>,
 }
 
+/// A token whose two prices, both read in this pass, are further apart
+/// than the reporter's cross-check allows (`reporter::CROSS_CHECK_BPS`):
+/// the feed's (`tokens/multi`) and its deepest counted pool's.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Disagreement {
+    pub mint: String,
+    pub symbol: String,
+    pub feed_usd: f64,
+    pub pool_usd: f64,
+    /// How far the feed is from the pool, in basis points.
+    pub bps: u32,
+    /// In the index's current weights: it stays there and stays priced
+    /// from the feed. Any other token is not selected.
+    pub held: bool,
+}
+
+impl Disagreement {
+    /// One line for the snapshot's notes: the token and both prices.
+    pub fn note(&self) -> String {
+        format!(
+            "{} ({}): feed and pool prices disagree by {:.1}% (feed ${}, deepest pool ${}): {}",
+            self.symbol,
+            self.mint,
+            f64::from(self.bps) / 100.0,
+            self.feed_usd,
+            self.pool_usd,
+            if self.held {
+                "it is in the index's weights and stays priced from the feed"
+            } else {
+                "not selected"
+            }
+        )
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
@@ -109,6 +145,9 @@ pub struct Snapshot {
     pub impact_bps: u16,
     pub as_of: u64,
     pub selection: Selection,
+    /// The tokens this pass's price cross-check turned on: one it left
+    /// out of the selection for it, or a current constituent it kept.
+    pub price_disagreements: Vec<Disagreement>,
     /// Every token of the universe with its pools, selected or not.
     pub tokens: Vec<TokenRow>,
     /// Parts of the rule this pass did not apply.
@@ -218,6 +257,7 @@ pub async fn build_with(
 ) -> Result<Snapshot> {
     let mut calls = 0;
     let mut notes = vec![];
+    let mut disagreements: Vec<Disagreement> = vec![];
     if rule.universe.megafilter.is_some() {
         notes.push("universe.megafilter is not applied yet: new launches enter through a category or the include list".to_string());
     }
@@ -442,13 +482,34 @@ pub async fn build_with(
             })
             .collect();
         let spread = crate::reporter::dispersion_bps(&prices);
+        let feed = token.and_then(|t| cg::positive(t.price_usd));
+        let was_member = members.contains(&coin.mint);
+        // The cross-check, on two prices of this pass: a feed price its
+        // own deepest pool does not bear out is not one to start an index
+        // on. (It was once made at every post, against this pass's pool
+        // price for ten minutes after: a live price against an old one,
+        // which halted indices over ordinary moves.)
+        let disagrees = match (feed, prices.first()) {
+            (Some(feed), Some(pool)) if !crate::reporter::cross_checked(feed, *pool) => {
+                disagreements.push(Disagreement {
+                    mint: coin.mint.clone(),
+                    symbol: coin.symbol.clone(),
+                    feed_usd: feed,
+                    pool_usd: *pool,
+                    bps: ((feed / pool - 1.0).abs() * 10_000.0).round() as u32,
+                    held: was_member,
+                });
+                true
+            }
+            _ => false,
+        };
         rows.push(TokenRow {
             pool_price_usd: prices.first().copied(),
             price_spread_bps: spread,
             mint: coin.mint.clone(),
             symbol: coin.symbol.clone(),
             name: coin.name.clone(),
-            price_usd: token.and_then(|t| cg::positive(t.price_usd)),
+            price_usd: feed,
             decimals: token.and_then(|t| t.decimals),
             market_cap_usd: coin.market_cap_usd,
             fdv_as_cap: coin.fdv_as_cap,
@@ -465,19 +526,32 @@ pub async fn build_with(
             sellable_usd: sellable.usd,
             market_cap_usd: coin.market_cap_usd,
             fdv_usd: coin.fdv_usd,
-            was_member: members.contains(&coin.mint),
-            priceable: crate::reporter::priceable(
-                token.and_then(|t| cg::positive(t.price_usd)),
-                spread,
-            ),
+            was_member,
+            // A constituent the index already holds is kept through a
+            // disagreement: it is on chain and is posted from the feed
+            // whatever this pass says, and dropping it could leave the
+            // index under its minimum over one reading.
+            priceable: crate::reporter::priceable(feed, spread) && (was_member || !disagrees),
         });
     }
 
+    let selection = select(rule, &candidates);
+    // Only the disagreements that decided something: a constituent kept,
+    // or a token that passed every other filter and was left out.
+    disagreements.retain(|d| {
+        d.held
+            || selection
+                .dropped
+                .iter()
+                .any(|dropped| dropped.mint == d.mint && dropped.reason == Reason::Unpriceable)
+    });
+    notes.extend(disagreements.iter().map(Disagreement::note));
     Ok(Snapshot {
         rule: rule.clone(),
         impact_bps: rule.impact_bps,
         as_of: now_s,
-        selection: select(rule, &candidates),
+        selection,
+        price_disagreements: disagreements,
         tokens: rows,
         notes,
         calls,
@@ -923,10 +997,38 @@ pub fn render_audit(rows: &[AuditRow]) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    use crate::rebalance::Reason;
     use std::path::PathBuf;
+
+    /// CCC's one pool, and DDD's, in the sample sector.
+    pub const CCC_POOL: &str = "solana_8Zv72jA9EQGNd91qrTXub3SSLnZYS7tqaheVXa26gK8B";
+    const DDD_POOL: &str = "solana_8qbHbw2BbbTHBW1sbeqakYXVKRQM8Ne7pLK7m6CVfeR1";
+
+    /// The sample sector with the base-token price of some pools changed:
+    /// a copy named `name` in the repository's own (ignored) target/.
+    pub fn fixtures_with_pool_prices(name: &str, prices: &[(&str, &str)]) -> PathBuf {
+        let from = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures"));
+        let dir = PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../target/test-fixtures"
+        ))
+        .join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        for entry in std::fs::read_dir(&from).unwrap() {
+            let path = entry.unwrap().path();
+            std::fs::copy(&path, dir.join(path.file_name().unwrap())).unwrap();
+        }
+        let pools = std::fs::read_to_string(from.join("pools-multi.sample.json")).unwrap();
+        let mut pools: serde_json::Value = serde_json::from_str(&pools).unwrap();
+        for pool in pools["data"].as_array_mut().unwrap() {
+            if let Some((_, price)) = prices.iter().find(|(id, _)| pool["id"] == *id) {
+                pool["attributes"]["base_token_price_usd"] = (*price).into();
+            }
+        }
+        std::fs::write(dir.join("pools-multi.sample.json"), pools.to_string()).unwrap();
+        dir
+    }
 
     pub const NOW: u64 = 1_796_817_600; // 2026-12-09 12:00 UTC
     const RULE: &str = r#"{"v":1,"universe":{"categories":["artificial-intelligence"]},"filter":{"sellable_min":5000,"pool_age_h_min":72},"select":{"by":"sellable","top":20},"weight":{"by":"sellable","cap_bps":2500},"impact_bps":200}"#;
@@ -1093,25 +1195,9 @@ mod tests {
         use crate::reporter::{decide_post, Reading};
         use depthmark::state::TokenSlot;
         // The sample sector, with one of AAA's two pools priced 3.7% above
-        // the other: a copy in the repository's own (ignored) target/.
-        let from = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures"));
-        let dir = PathBuf::from(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../target/test-fixtures/pools-disagree"
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        for entry in std::fs::read_dir(&from).unwrap() {
-            let path = entry.unwrap().path();
-            std::fs::copy(&path, dir.join(path.file_name().unwrap())).unwrap();
-        }
-        let pools = std::fs::read_to_string(from.join("pools-multi.sample.json")).unwrap();
-        let mut pools: serde_json::Value = serde_json::from_str(&pools).unwrap();
-        for pool in pools["data"].as_array_mut().unwrap() {
-            if pool["id"] == "solana_86V32cu56KBneWGHoNFUYv36dg68ig66fqyu7uhuSysE" {
-                pool["attributes"]["base_token_price_usd"] = "0.85".into();
-            }
-        }
-        std::fs::write(dir.join("pools-multi.sample.json"), pools.to_string()).unwrap();
+        // the other.
+        let pool = "solana_86V32cu56KBneWGHoNFUYv36dg68ig66fqyu7uhuSysE";
+        let dir = fixtures_with_pool_prices("pools-disagree", &[(pool, "0.85")]);
 
         let snapshot = build(&Source::Dir(dir), &Rule::parse(RULE).unwrap(), &[], NOW)
             .await
@@ -1138,6 +1224,96 @@ mod tests {
             .dropped
             .iter()
             .any(|d| d.symbol == "AAA" && d.reason == Reason::Unpriceable));
+    }
+
+    /// Devnet, 14 Dec 2026: a token entered an index with its feed 2.7%
+    /// under its deepest pool, and the reporter then withheld its price
+    /// for ten minutes. The check belongs to the measurement.
+    #[tokio::test]
+    async fn a_token_whose_feed_and_deepest_pool_disagree_is_left_out_and_noted() {
+        // CCC's only pool prices it 3% above the feed's 0.0421; DDD's is
+        // further off still, and DDD is left out for its depth anyway.
+        let prices = [(CCC_POOL, "0.0434"), (DDD_POOL, "0.009")];
+        let dir = fixtures_with_pool_prices("feed-disagrees", &prices);
+        let rule = Rule::parse(RULE).unwrap();
+        let chosen = |snapshot: &Snapshot| -> Vec<String> {
+            let chosen = &snapshot.selection.constituents;
+            chosen.iter().map(|c| c.symbol.clone()).collect()
+        };
+        // As the samples are, CCC is in the index and nothing is noted.
+        let plain = snapshot(RULE).await;
+        assert!(chosen(&plain).contains(&"CCC".to_string()));
+        assert!(plain.price_disagreements.is_empty() && plain.notes.is_empty());
+
+        let snapshot = build(&Source::Dir(dir.clone()), &rule, &[], NOW)
+            .await
+            .unwrap();
+        let ccc = token(&snapshot, "CCC");
+        // One pool: no spread, and a price the reporter would post.
+        assert_eq!(
+            (ccc.price_usd, ccc.pool_price_usd, ccc.price_spread_bps),
+            (Some(0.0421), Some(0.0434), Some(0))
+        );
+        assert!(crate::reporter::priceable(
+            ccc.price_usd,
+            ccc.price_spread_bps
+        ));
+        // It is not selected all the same...
+        assert!(snapshot.selection.active);
+        assert!(!chosen(&snapshot).contains(&"CCC".to_string()));
+        assert_eq!(chosen(&snapshot).len(), chosen(&plain).len() - 1);
+        let dropped = &snapshot.selection.dropped;
+        assert!(dropped
+            .iter()
+            .any(|d| d.symbol == "CCC" && d.reason == Reason::Unpriceable));
+        // ...and the snapshot says why, with both prices. DDD's
+        // disagreement decided nothing and is not listed.
+        let ddd = token(&snapshot, "DDD");
+        assert_eq!(
+            (ddd.price_usd, ddd.pool_price_usd),
+            (Some(0.0077), Some(0.009))
+        );
+        assert!(dropped
+            .iter()
+            .any(|d| d.symbol == "DDD" && d.reason == Reason::BelowSellableMin));
+        let found = Disagreement {
+            mint: ccc.mint.clone(),
+            symbol: "CCC".into(),
+            feed_usd: 0.0421,
+            pool_usd: 0.0434,
+            bps: 300,
+            held: false,
+        };
+        assert_eq!(snapshot.price_disagreements, [found.clone()]);
+        assert_eq!(snapshot.notes, [found.note()]);
+        assert_eq!(
+            found.note(),
+            format!(
+                "CCC ({}): feed and pool prices disagree by 3.0% (feed $0.0421, deepest pool $0.0434): not selected",
+                ccc.mint
+            )
+        );
+        let json = serde_json::to_value(&snapshot).unwrap();
+        assert_eq!(
+            json["priceDisagreements"][0],
+            serde_json::json!({"mint": ccc.mint, "symbol": "CCC", "feedUsd": 0.0421, "poolUsd": 0.0434, "bps": 300, "held": false})
+        );
+
+        // A constituent the index already holds is kept, and noted as held.
+        let members = [ccc.mint.clone()];
+        let held = build(&Source::Dir(dir), &rule, &members, NOW)
+            .await
+            .unwrap();
+        assert_eq!(chosen(&held), chosen(&plain));
+        let kept = Disagreement {
+            held: true,
+            ..found
+        };
+        assert_eq!(held.price_disagreements, [kept.clone()]);
+        assert!(kept
+            .note()
+            .ends_with("it is in the index's weights and stays priced from the feed"));
+        assert_eq!(held.notes, [kept.note()]);
     }
 
     #[tokio::test]

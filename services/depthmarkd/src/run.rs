@@ -52,8 +52,8 @@ use crate::{
     history::Point,
     http::{history_of, level_view, slug, Accounts, App, PayerStatus, ReporterStatus, Weight},
     rebalance::weekly_due,
-    reporter::{assign_slots, crank_lagging, cross_checked, plan_posts, Reading, DEFAULT_CONF_BPS},
-    snapshot::{self, Snapshot, MULTI},
+    reporter::{assign_slots, crank_lagging, plan_posts, Reading, DEFAULT_CONF_BPS},
+    snapshot::{self, Disagreement, Snapshot, MULTI},
 };
 
 /// Check drafts and run the level crank every eight seconds. Neither
@@ -67,8 +67,6 @@ const SLOT_SAMPLE: Duration = Duration::from_secs(10);
 /// the measurement is wrong or the endpoint is not a rollup.
 const SLOT_MS_MIN: f64 = 1.0;
 const SLOT_MS_MAX: f64 = 1_000.0;
-/// A snapshot's pool price is compared with the feed while it is this fresh.
-const CROSS_CHECK_AGE_S: u64 = 600;
 /// A constituent without a fresh price for this long is dead.
 pub const DEAD_AFTER_S: i64 = 1_800;
 /// The most CoinGecko calls one depth pass is planned to make.
@@ -317,14 +315,20 @@ impl Config {
         )
     }
 
-    /// How long an index holds a price fresh, given to every `Reseed`: two
-    /// of the service's own price intervals, so a price posted at one tick
-    /// lasts until the next tick's post has landed, with one tick to spare.
-    /// The program's default (30 s) is shorter than the default interval
-    /// (60 s): every index would halt for half of each minute.
+    /// How long an index holds a price fresh, given to every `Reseed`:
+    /// three of the service's own price intervals, within what the program
+    /// takes. A price posted at one tick then outlasts one tick that is
+    /// slow or fails; at two intervals a single late post halted an index
+    /// with no constituent to spare. The program's default (30 s) is
+    /// shorter than the default interval (60 s): every index would halt
+    /// for half of each minute.
+    ///
+    /// A state keeps the age its last `Reseed` gave it (`level.rs`), so an
+    /// index seeded under another value holds that one until it is
+    /// reseeded, at its next weights.
     pub fn price_max_age_s(&self) -> u16 {
-        let twice = self.price_every.as_secs().saturating_mul(2);
-        twice.clamp(u64::from(DEFAULT_MAX_AGE_S), u64::from(MAX_MAX_AGE_S)) as u16
+        let thrice = self.price_every.as_secs().saturating_mul(3);
+        thrice.clamp(u64::from(DEFAULT_MAX_AGE_S), u64::from(MAX_MAX_AGE_S)) as u16
     }
 
     /// The most this configuration will poll, for the budget to accept or
@@ -942,6 +946,26 @@ pub async fn depth_pass(config: &Config, app: &App) -> Result<()> {
             seconds = started.elapsed().as_secs(),
             "depth measured"
         );
+        // A constituent whose feed and pool prices disagree in this pass
+        // stays in the index and is posted from the feed all the same:
+        // said here, once a token, and on the index's view.
+        let disputed: Vec<&Disagreement> = snapshot
+            .price_disagreements
+            .iter()
+            .filter(|d| d.held)
+            .collect();
+        for d in &disputed {
+            tracing::warn!(
+                index = index.id,
+                mint = d.mint,
+                symbol = d.symbol,
+                feed_usd = d.feed_usd,
+                pool_usd = d.pool_usd,
+                bps = d.bps,
+                "feed and pool prices of a constituent disagree; it is still posted from the feed"
+            );
+        }
+        let disputes: Vec<String> = disputed.iter().map(|d| d.note()).collect();
 
         let scheduled = spec.epoch == 0
             || (weekly_due(spec.rebalanced_at, now as i64)
@@ -972,6 +996,7 @@ pub async fn depth_pass(config: &Config, app: &App) -> Result<()> {
         if let Some(view) = app.indices.write().expect("index lock").get_mut(&index.id) {
             view.snapshot = Some(snapshot);
             view.history = history;
+            view.notes = disputes;
         }
     }
     Ok(())
@@ -979,6 +1004,12 @@ pub async fn depth_pass(config: &Config, app: &App) -> Result<()> {
 
 /// Posts every price that is due, of the tokens served indices hold
 /// ([`priced_mints`]) and of no other.
+///
+/// A reading is posted as the feed gives it, under the program's move cap
+/// and with the confidence the last depth pass measured. Whether the feed
+/// and a token's pools agree is asked when the token is measured
+/// (`snapshot`), not here: a pool price minutes old says nothing against
+/// a live one.
 pub async fn price_tick(config: &Config, app: &App) -> Result<()> {
     let now = feed_kit::now_s();
     let payer = payer_state(config).await?;
@@ -995,25 +1026,15 @@ pub async fn price_tick(config: &Config, app: &App) -> Result<()> {
         .iter()
         .map(|mint| b58(mint))
         .collect();
-    // What the last depth pass saw of each token: its spread across pools
-    // and, while fresh, its price in the deepest one.
-    let seen: HashMap<String, (Option<u16>, Option<f64>)> = {
+    // What the last depth pass saw of each token: its spread across
+    // pools, which is the confidence its posts carry.
+    let seen: HashMap<String, Option<u16>> = {
         let views = app.indices.read().expect("index lock");
         views
             .values()
             .filter_map(|view| view.snapshot.as_ref())
-            .flat_map(|snapshot| {
-                let fresh = now.saturating_sub(snapshot.as_of) <= CROSS_CHECK_AGE_S;
-                snapshot.tokens.iter().map(move |token| {
-                    (
-                        token.mint.clone(),
-                        (
-                            token.price_spread_bps,
-                            token.pool_price_usd.filter(|_| fresh),
-                        ),
-                    )
-                })
-            })
+            .flat_map(|snapshot| snapshot.tokens.iter())
+            .map(|token| (token.mint.clone(), token.price_spread_bps))
             .collect()
     };
     let mut readings: HashMap<Pubkey, Reading> = HashMap::new();
@@ -1029,16 +1050,7 @@ pub async fn price_tick(config: &Config, app: &App) -> Result<()> {
             else {
                 continue;
             };
-            let (spread, pool_price) = seen.get(&token.address).copied().unwrap_or((None, None));
-            if pool_price.is_some_and(|other| !cross_checked(price_usd, other)) {
-                tracing::warn!(
-                    mint = token.address,
-                    price_usd,
-                    pool_price,
-                    "the feed and the deepest pool disagree; not posted"
-                );
-                continue;
-            }
+            let spread = seen.get(&token.address).copied().flatten();
             // ponytail: tokens/multi carries no observation time, so the
             // time of the request stands in for it. The source cache is
             // far shorter than the reporter's age limit.
@@ -2418,7 +2430,7 @@ mod tests {
     /// Round 2 suspected that `/healthz` flaps: feed-kit's route answers
     /// 503 once no post has landed for 30 s, and prices land once a minute.
     #[tokio::test]
-    async fn health_holds_between_two_price_ticks() {
+    async fn health_holds_through_one_missed_price_tick() {
         use axum::{body::Body, http::Request, http::StatusCode};
         use tower::ServiceExt;
 
@@ -2436,7 +2448,8 @@ mod tests {
         };
         // A reporter that lands a post every tick: its last post is up to
         // one interval old, plus the seconds the next tick takes to land.
-        for age in [1, every / 2, every - 1, every + 15] {
+        // And one tick that is slow or fails does not take it down.
+        for age in [1, every / 2, every - 1, every + 15, 2 * every + 15] {
             app.last_landed
                 .store(feed_kit::now_s() - age, Ordering::Relaxed);
             assert_eq!(
@@ -2445,9 +2458,9 @@ mod tests {
                 "unhealthy {age} s after a post, with posts due every {every} s"
             );
         }
-        // One that missed two ticks is down: every index's prices are stale.
+        // One that missed three ticks is down: every index's prices are stale.
         app.last_landed
-            .store(feed_kit::now_s() - 2 * every - 1, Ordering::Relaxed);
+            .store(feed_kit::now_s() - 3 * every - 1, Ordering::Relaxed);
         assert_eq!(health(app.clone()).await, StatusCode::SERVICE_UNAVAILABLE);
     }
 
@@ -2478,7 +2491,8 @@ mod tests {
             ..empty
         };
         // ...is what `UpdateLevel` values it at until the next tick's post
-        // lands, some seconds after that tick.
+        // lands, some seconds after that tick, or the one after it if
+        // that tick was slow or failed.
         let held = StateConstituent {
             mint: [1; 32],
             base_price: price,
@@ -2487,7 +2501,7 @@ mod tests {
             ..StateConstituent::default()
         };
         let max_age = i64::from(config.price_max_age_s());
-        for now in [tick + every / 2, tick + every + 10] {
+        for now in [tick + every / 2, tick + every + 10, tick + 2 * every + 10] {
             let mut totals = Totals::default();
             totals.add(&held, &posted, now, max_age).unwrap();
             assert_eq!(
@@ -2497,11 +2511,11 @@ mod tests {
                 now - tick
             );
         }
-        // The program takes it, and a price that missed two ticks is stale.
+        // The program takes it, and a price that missed three ticks is stale.
         assert!((5..=900).contains(&config.price_max_age_s()));
         let mut totals = Totals::default();
         totals
-            .add(&held, &posted, tick + 3 * every, max_age)
+            .add(&held, &posted, tick + 3 * every + 10, max_age)
             .unwrap();
         assert_eq!(totals.live, 0);
     }
@@ -4502,5 +4516,165 @@ mod tests {
         );
         // No page at all is no room.
         assert_eq!(capacity_of(5, &[], &indices, 77).free_slots, 0);
+    }
+
+    #[test]
+    fn a_price_is_held_fresh_for_three_price_intervals_within_the_programs_limits() {
+        let age = |every_s: u64| {
+            let config = Config {
+                price_every: Duration::from_secs(every_s),
+                ..config("http://127.0.0.1:1", "http://127.0.0.1:2")
+            };
+            config.price_max_age_s()
+        };
+        // The default: a post a minute, fresh for three.
+        assert_eq!(age(60), 180);
+        assert_eq!((age(20), age(45), age(120)), (60, 135, 360));
+        // Never under the program's default of 30 s...
+        assert_eq!((age(0), age(1), age(5), age(10)), (30, 30, 30, 30));
+        // ...nor over the 900 s it accepts at a `Reseed`.
+        assert_eq!((age(300), age(301), age(3_600)), (900, 900, 900));
+        assert_eq!(
+            (DEFAULT_MAX_AGE_S, MAX_MAX_AGE_S),
+            (30, 900),
+            "the program's limits moved"
+        );
+    }
+
+    /// The posts of a `PostPrices`: `(slot, price in 1e-12 dollars)`.
+    fn posts(wire: &[u8]) -> Vec<(u8, u64)> {
+        let data = &decode(wire).1[0].2;
+        (0..usize::from(data[1]))
+            .map(|i| {
+                let at = 2 + 19 * i;
+                let price = u64::from_le_bytes(data[at + 1..at + 9].try_into().unwrap());
+                (data[at], price)
+            })
+            .collect()
+    }
+
+    /// Devnet, 14 Dec 2026: for ten minutes after a depth pass a reading
+    /// 2% from the pool price that pass saw was not posted. A token's
+    /// price went stale and its five-token index halted.
+    #[tokio::test]
+    async fn a_price_tick_posts_the_feeds_reading_whatever_the_last_pass_saw_in_a_pool() {
+        use depthmark::opcode::POST_PRICES;
+        let chain = Arc::new(Mutex::new(Ledger::default()));
+        let url = chain_server([9; 32], chain.clone()).await;
+        let config = config(&url, &url);
+        let app = App::new(
+            crate::source::Source::Dir(concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures").into()),
+            None,
+        );
+        let now = feed_kit::now_s() as i64;
+        // Index 1 holds the sample sector's first five tokens.
+        resting(now).install(&config.program, &mut chain.lock().unwrap());
+        reconcile(&config, &app).await.unwrap();
+        assert_eq!(opcodes(&chain), Vec::<u8>::new());
+        // A depth pass a moment ago saw every one of them at half the
+        // feed's price in its deepest pool, and their pools 40 bps apart.
+        let (_, mut snapshot, _) = measured().await;
+        snapshot.as_of = now as u64;
+        for token in &mut snapshot.tokens {
+            token.pool_price_usd = token.price_usd.map(|price| price / 2.0);
+            token.price_spread_bps = Some(40);
+        }
+        app.indices.write().unwrap().get_mut(&1).unwrap().snapshot = Some(snapshot);
+
+        price_tick(&config, &app).await.unwrap();
+        let sent = taken(&chain);
+        assert_eq!(ops(&sent), [POST_PRICES]);
+        // All five are posted, towards the feed's price (the board held a
+        // millionth of a dollar; the program's cap walks it in)...
+        let posted = posts(&sent[0].1);
+        assert_eq!(
+            posted.iter().map(|(slot, _)| *slot).collect::<Vec<_>>(),
+            [0, 1, 2, 3, 4]
+        );
+        assert!(posted.iter().all(|(_, price)| *price > 1_000_000));
+        // ...with the confidence the pass measured.
+        let data = &decode(&sent[0].1).1[0].2;
+        assert_eq!(u16::from_le_bytes([data[11], data[12]]), 40);
+        assert!(app.last_landed.load(Ordering::Relaxed) > 0);
+    }
+
+    #[tokio::test]
+    async fn a_constituent_whose_prices_disagree_at_a_pass_is_warned_about_and_still_posted() {
+        use crate::snapshot::tests::{fixtures_with_pool_prices, CCC_POOL};
+        use depthmark::opcode::POST_PRICES;
+        use tracing_subscriber::layer::SubscriberExt;
+        let faults = crate::log::Faults::default();
+        let _guard = tracing::subscriber::set_default(
+            tracing_subscriber::registry().with(crate::log::Capture(faults.clone())),
+        );
+        let chain = Arc::new(Mutex::new(Ledger::default()));
+        let url = chain_server([9; 32], chain.clone()).await;
+        let config = config(&url, &url);
+        let now = feed_kit::now_s() as i64;
+        // Index 1, pinned, holds the sample sector's first five tokens at
+        // weights set a moment ago, under the sample rule.
+        let rule = crate::chain::tests::fixture()["inputs"]["index"]["rule"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let mut world = resting(now);
+        world.spec = with_rule(world.spec, &rule);
+        world.install(&config.program, &mut chain.lock().unwrap());
+        // At this pass CCC's only pool prices it 3% above the feed.
+        let dir = fixtures_with_pool_prices("held-disagrees", &[(CCC_POOL, "0.0434")]);
+        let app = App::new(crate::source::Source::Dir(dir), None);
+
+        depth_pass(&config, &app).await.unwrap();
+        // Nothing is due, so nothing is sent; the pass says what it saw.
+        assert_eq!(opcodes(&chain), Vec::<u8>::new());
+        let fault = faults.lock().unwrap().clone().expect("a warning");
+        assert!(
+            fault.message.starts_with(
+                "feed and pool prices of a constituent disagree; it is still posted from the feed index=1"
+            ),
+            "{}",
+            fault.message
+        );
+        for part in [
+            r#"symbol="CCC""#,
+            "feed_usd=0.0421",
+            "pool_usd=0.0434",
+            "bps=300",
+        ] {
+            assert!(fault.message.contains(part), "{}", fault.message);
+        }
+        {
+            let views = app.indices.read().unwrap();
+            let view = serde_json::to_value(&views[&1]).unwrap();
+            let notes = view["notes"].as_array().unwrap();
+            assert_eq!(notes.len(), 1, "{notes:?}");
+            let note = notes[0].as_str().unwrap();
+            assert!(
+                note.starts_with("CCC (") && note.contains("disagree by 3.0%"),
+                "{note}"
+            );
+            assert!(note.ends_with("stays priced from the feed"), "{note}");
+            // It stays in the measured selection: nothing drops it at the
+            // next weights over one reading.
+            let chosen = &views[&1].snapshot.as_ref().unwrap().selection.constituents;
+            assert!(chosen.iter().any(|c| c.symbol == "CCC"));
+        }
+
+        // And its price goes on being posted, with the others'.
+        price_tick(&config, &app).await.unwrap();
+        let sent = taken(&chain);
+        assert_eq!(ops(&sent), [POST_PRICES]);
+        let slots: Vec<u8> = posts(&sent[0].1).iter().map(|(slot, _)| *slot).collect();
+        assert_eq!(slots, [0, 1, 2, 3, 4]);
+
+        // A later pass that finds them agreeing takes the note away.
+        let plain = App::new(
+            crate::source::Source::Dir(concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures").into()),
+            None,
+        );
+        *faults.lock().unwrap() = None;
+        depth_pass(&config, &plain).await.unwrap();
+        assert!(plain.indices.read().unwrap()[&1].notes.is_empty());
+        assert_eq!(*faults.lock().unwrap(), None);
     }
 }
