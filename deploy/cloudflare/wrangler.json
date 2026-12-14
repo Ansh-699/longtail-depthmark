@@ -16,7 +16,7 @@
     {
       "binding": "DB",
       "database_name": "longtail-depthmark",
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_id": "14003248-9446-4ba3-b86c-56df8d929a70",
       "migrations_dir": "../../workers/migrations"
     }
   ],
