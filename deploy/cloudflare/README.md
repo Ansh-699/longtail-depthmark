@@ -4,7 +4,7 @@
 
 | Route | What answers |
 | --- | --- |
-| `GET /`, `/create`, `/methodology`, `/i/<slug>-<id>`, `/token/<mint>` | A page shell captured from the Next.js build: layout and loading state only |
+| `GET /`, `/create`, `/methodology`, `/docs`, `/i/<slug>-<id>`, `/token/<mint>` | A page shell captured from the Next.js build: layout and loading state only |
 | `GET /api/indices`, `/api/index/{id}`, `/api/index/{id}/history`, `/api/token/{mint}`, `/api/categories` | The index service (`depthmarkd`) at `${DEPTHMARK_API_URL}/v1/...`, cacheable for 5 s (categories for an hour) |
 | `POST /api/preview` | The service's `/v1/preview`, called with `SERVICE_TOKEN`. No login. 12 an hour per client: an IPv4 address or an IPv6 /64. Body up to 16 KiB, rule up to 510 bytes |
 | `POST /api/relay` | A `CreateIndex` its creator signed. The relayer pays the fee and the rent |
@@ -81,7 +81,7 @@ NEXT_PUBLIC_RELAYER=<relayer address> python3 prepare.py
 wrangler deploy --config wrangler.json --dry-run
 ```
 
-`prepare.py` builds the Next.js app and captures five shells and the static files into `public/`. It sets every public setting itself: the program id comes from `wrangler.json`, the browser's RPC endpoints are `https://api.devnet.solana.com` and `https://devnet-as.magicblock.app`, and `/api` is same-origin. Only `NEXT_PUBLIC_RELAYER` is read from the environment. The build stops if `NEXT_PUBLIC_DEMO` or `NEXT_PUBLIC_MARKET_DATA` is set, or if a shell lacks the CoinGecko attribution or carries a label of the fixture demo or the retired reserve estimator. Wrangler bundles `workers/src`; nothing else is compiled.
+`prepare.py` builds the Next.js app and captures six shells (`/docs` among them, the one page that carries its own content) and the static files into `public/`. It sets every public setting itself: the program id comes from `wrangler.json`, the browser's RPC endpoints are `https://api.devnet.solana.com` and `https://devnet-as.magicblock.app`, and `/api` is same-origin. Only `NEXT_PUBLIC_RELAYER` is read from the environment. The build stops if `NEXT_PUBLIC_DEMO` or `NEXT_PUBLIC_MARKET_DATA` is set, or if a shell lacks the CoinGecko attribution or carries a label of the fixture demo or the retired reserve estimator. Wrangler bundles `workers/src`; nothing else is compiled.
 
 ## Publish
 

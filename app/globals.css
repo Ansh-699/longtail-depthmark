@@ -47,8 +47,8 @@ nav { margin-left:18px; margin-right:auto; gap:26px; font-size:14px; font-weight
 a, .text-button { color:var(--accent); text-decoration:none }
 a:hover, .text-button:enabled:hover { text-decoration:underline; text-underline-offset:4px }
 nav a { color:var(--ink-2); padding:6px 0 }
-.brand, nav a:hover, body:has(.landscape) nav a:first-child, body:has(.method) nav a:last-child { color:var(--ink); text-decoration:none }
-body:has(.landscape) nav a:first-child, body:has(.method) nav a:last-child { box-shadow:inset 0 -2px var(--accent) }
+.brand, nav a:hover, body:has(.landscape) nav a:first-child, body:has(.method) nav a[href="/methodology"], body:has(.docs) nav a[href="/docs"] { color:var(--ink); text-decoration:none }
+body:has(.landscape) nav a:first-child, body:has(.method) nav a[href="/methodology"], body:has(.docs) nav a[href="/docs"] { box-shadow:inset 0 -2px var(--accent) }
 .brand:hover, a.primary:hover, a.secondary:hover { text-decoration:none }
 .demo-flag { font-family:var(--mono),monospace; font-size:12px; color:var(--ink-2); font-weight:500 }
 .demo-flag::before { content:""; display:inline-block; width:7px; height:7px; background:var(--warn); margin-right:8px; vertical-align:1px }
@@ -401,3 +401,46 @@ code,pre { font-family:var(--mono),monospace; font-size:.9em }
 .basket-amount { display:block; font-size:clamp(28px,3.6vw,40px); font-weight:620; letter-spacing:-.035em }
 .basket-amount small { font-size:14px; letter-spacing:0; color:var(--muted) }
 @media (max-width:740px) { .baskets { grid-template-columns:minmax(0,1fr) } .basket-result {padding:15px} }
+
+/* /docs: the docs hub, generated from docs/README.md by scripts/build-docs.py. Contents beside the text on wide screens. */
+.docs { display:grid; grid-template-columns:minmax(0,220px) minmax(0,1fr); gap:clamp(32px,4vw,64px); align-items:start }
+.docs-aside, .docs-main { min-width:0 }
+.docs-aside { position:sticky; top:24px; max-height:calc(100vh - 48px); overflow-y:auto; padding:36px 0 24px }
+.docs nav.toc { display:block; margin:0; font-size:14px; font-weight:450 }
+.docs .toc .eyebrow { margin:0 0 12px }
+.docs ol { list-style:none; margin:0; padding:0 }
+.docs .toc li a, .docs-toc-small li a { display:block; padding:5px 0 5px 12px; color:var(--ink-2); border-left:1px solid var(--line); line-height:1.35 }
+.docs .toc li.sub a, .docs-toc-small li.sub a { padding-left:26px; font-size:13px; color:var(--muted) }
+.docs .toc li a:hover, .docs-toc-small li a:hover { color:var(--ink); border-left-color:var(--accent); text-decoration:none }
+.docs-toc-small { display:none }
+.docs-body { color:var(--ink-2); font-size:16px; line-height:1.7; padding-bottom:24px }
+.docs-body > p, .docs-body > ul, .docs-body > h1 { max-width:80ch }
+.docs-body h1 { margin-bottom:18px }
+.docs-body h2 { margin-top:52px; padding-top:28px; border-top:1px solid var(--line); scroll-margin-top:16px }
+.docs-body h3 { margin:34px 0 10px; font-size:17px; scroll-margin-top:16px }
+.docs-body h1 + p { font-size:18px; color:var(--ink) }
+.docs-body > p, .docs-body > ul { margin:0 0 16px }
+.docs-body > ul > li { margin-block:8px }
+.docs-body > * strong { color:var(--ink); font-weight:620 }
+.docs-body :not(pre) > code { font-size:.86em; padding:1px 5px; border-radius:3px; background:var(--wash); color:var(--ink); overflow-wrap:anywhere }
+.docs-body pre { margin:0 0 18px; padding:14px 16px; background:var(--wash); border:1px solid var(--line); white-space:pre; overflow-x:auto; overflow-wrap:normal; line-height:1.55 }
+.docs-body pre code { font-size:12.5px; color:var(--ink) }
+.docs-body .table-scroll { margin:0 0 20px }
+.docs-body table { font-size:14px; white-space:normal; line-height:1.5 }
+.docs-body th, .docs-body td { text-align:left; vertical-align:top; padding:11px 14px; min-width:9ch }
+.docs-body th:first-child, .docs-body td:first-child { position:static; max-width:none }
+.docs-figure { margin:8px 0 26px; padding:clamp(14px,2vw,24px); background:var(--panel); border:1px solid var(--line); border-radius:6px; overflow-x:auto }
+.docs-figure svg { display:block; width:100%; height:auto; margin:0 auto; font-variant-numeric:normal; line-height:1.5 }
+.docs-figure p { margin:0 }
+@media (max-width:970px) {
+  .docs { grid-template-columns:minmax(0,1fr) }
+  .docs-aside { display:none }
+  .docs-toc-small { display:block; margin:28px 0 0; padding:12px 0; border-top:1px solid var(--line); border-bottom:1px solid var(--line) }
+  .docs-toc-small summary { font-size:14px }
+  .docs-toc-small ol { margin-top:10px }
+}
+@media (max-width:620px) {
+  .docs-body { font-size:15px }
+  .docs-body h2 { margin-top:40px; padding-top:22px }
+  .docs-body th, .docs-body td { padding:10px 11px }
+}

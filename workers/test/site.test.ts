@@ -17,10 +17,11 @@ const get = (path: string, init: RequestInit = {}, env: Env = readOnly) => worke
 afterEach(() => vi.unstubAllGlobals());
 
 describe("page shells", () => {
-  it("maps every page of the site to one of five shells", () => {
+  it("maps every page of the site to one of six shells", () => {
     expect(shellOf("/")).toBe("/index");
     expect(shellOf("/create")).toBe("/create");
     expect(shellOf("/methodology")).toBe("/methodology");
+    expect(shellOf("/docs")).toBe("/docs");
     for (const path of ["/i/2", "/i/8191", "/i/solana-meme-coins-2", "/i/ai-agents-4", "/i/x-12"]) expect(shellOf(path), path).toBe("/sector");
     expect(shellOf("/token/" + mint)).toBe("/token");
     // No id at the end, an id of zero, a mint that is not base58, pages the site does not have.

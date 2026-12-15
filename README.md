@@ -6,6 +6,8 @@ It runs on Solana devnet with real mainnet tokens, measured from CoinGecko and G
 
 [Live site](https://depthmark.ansht.in) · [AI agents](https://depthmark.ansht.in/i/ai-agents-2) · [Solana meme coins](https://depthmark.ansht.in/i/solana-meme-coins-3) · [xStocks](https://depthmark.ansht.in/i/xstocks-4) · [Publish an index](https://depthmark.ansht.in/create) · [Method](https://depthmark.ansht.in/methodology)
 
+Docs: [docs/README.md](docs/README.md), the end-to-end docs hub with diagrams.
+
 Built for the Analytics, Data & Media track.
 
 ## What you can do on the live site

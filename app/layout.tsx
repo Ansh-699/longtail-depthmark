@@ -41,6 +41,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
               <a href="/">Indices</a>
               <a href="/#sectors">Sectors</a>
               <a href="/methodology">Methodology</a>
+              <a href="/docs">Docs</a>
             </nav>
             {demo && <span className="demo-flag">Sample data</span>}
             <button type="button" className="theme-toggle" data-theme-toggle aria-label="Switch between light and dark theme" title="Light or dark">

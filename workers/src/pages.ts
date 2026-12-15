@@ -1,5 +1,5 @@
 /**
- * The site's pages. The Next.js build is captured once as five shells
+ * The site's pages. The Next.js build is captured once as six shells
  * (`deploy/cloudflare/frontend.py`): each holds layout and loading state
  * only, and the browser fills it from same-origin `/api` and from the two
  * RPC endpoints the policy below names. One shell serves every index and
@@ -27,7 +27,7 @@ const TOKEN = /^\/token\/[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 /** The captured shell for a page path, or null when the site has no such page. */
 export function shellOf(path: string): string | null {
   if (path === "/") return "/index";
-  if (path === "/create" || path === "/methodology") return path;
+  if (path === "/create" || path === "/methodology" || path === "/docs") return path;
   if (INDEX.test(path)) return "/sector";
   if (TOKEN.test(path)) return "/token";
   return null;

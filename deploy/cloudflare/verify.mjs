@@ -108,7 +108,7 @@ const planned = served.some((row) => typeof row.nextDepthAt === "number" && row.
 // Speed Brain can decline speculative requests for pages marked no-store.
 const refusedPrefetch = (r) => r.status() === 503 && r.headers()["cf-speculation-refused"] !== undefined && r.request().headers()["sec-purpose"] === "prefetch";
 const first = views[0];
-const pages = ["/", "/create", "/methodology", "/i/" + first.id, `/token/${first.weights[0].mint}?index=${first.id}`];
+const pages = ["/", "/create", "/methodology", "/docs", "/i/" + first.id, `/token/${first.weights[0].mint}?index=${first.id}`];
 const browser = await chromium.launch({ channel: "chrome" });
 try {
   for (const path of pages) {

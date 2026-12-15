@@ -5,7 +5,7 @@
  *
  * | Route | |
  * | --- | --- |
- * | `GET /`, `/create`, `/methodology`, `/i/<slug>-<id>`, `/token/<mint>` | a captured page shell |
+ * | `GET /`, `/create`, `/methodology`, `/docs`, `/i/<slug>-<id>`, `/token/<mint>` | a captured page shell |
  * | `GET /api/indices`, `/api/index/{id}`, `/api/index/{id}/history`, `/api/token/{mint}`, `/api/categories` | the service's `/v1/...` |
  * | `POST /api/preview` | the service's preview, a few an hour per client |
  * | `POST /api/relay` | a creator's signed `CreateIndex`; the relayer co-signs and sends it |

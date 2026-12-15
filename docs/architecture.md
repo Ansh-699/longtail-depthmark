@@ -37,7 +37,7 @@ The service decides in one place (`served` in `services/depthmarkd/src/run.rs`).
 
 ## Browser data
 
-The hosted pages are five static shells. The browser fills them from same-origin `/api`, again every 30 s while the tab is visible. It reads the registry and IndexSpecs from `https://api.devnet.solana.com` and the level page from `https://devnet-as.magicblock.app`. The page policy allows those two hosts and the site itself, nothing else.
+The hosted pages are five static shells and `/docs`, which carries its own content. The browser fills the five from same-origin `/api`, again every 30 s while the tab is visible. It reads the registry and IndexSpecs from `https://api.devnet.solana.com` and the level page from `https://devnet-as.magicblock.app`. The page policy allows those two hosts and the site itself, nothing else.
 
 The chart is a backtest of a set of weights over daily closes. It is not the on-chain level history, which may not be stored. It uses UTC timestamps for the horizontal scale. A seven-day return requires a closing price on that exact date. Each candle measures the constituent’s side of the pool. The direct rollup reader updates every two seconds or falls back to eight-second Worker polling when no rollup endpoint is configured. The age clock runs independently of network requests.
 

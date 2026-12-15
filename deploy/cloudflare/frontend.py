@@ -52,7 +52,7 @@ def capture():
     }
     subprocess.run(["pnpm", "build:app"], env=env, cwd=root, check=True)
     subprocess.run(["bash", "scripts/check-bundle.sh"], cwd=root, check=True)
-    pages = {path: path for path in ("/", "/create", "/methodology")}
+    pages = {path: path for path in ("/", "/create", "/methodology", "/docs")}
     # One shell for every index and one for every token: the browser reads the address bar.
     pages["/i/1"] = "/sector"
     pages["/token/So11111111111111111111111111111111111111112"] = "/token"
