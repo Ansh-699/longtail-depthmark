@@ -12,7 +12,6 @@
 
 <p align="center">
   <a href="https://depthmark.ansht.in"><b>Live app</b> ↗</a> ·
-  <a href="https://youtu.be/N95nDPLC644"><b>Demo video</b> ↗</a> ·
   <a href="docs/README.md"><b>Docs</b></a> ·
   <a href="https://depthmark.ansht.in/docs">Docs on the site ↗</a> ·
   <a href="#how-it-works-in-short">How it works</a> ·
