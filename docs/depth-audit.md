@@ -16,10 +16,10 @@ The audit has not been run again since, and not for the tokens the three persist
 
 ## Reproduction
 
-Load the service environment from a private file. Run from the repository root after installing `depthmarkd`. Use an API plan that supports the requested data, skip storage of responses and do not log credentials.
+Load the service environment from a private file. Run from the repository root. Use an API plan that supports the requested data, skip storage of responses and do not log credentials.
 
 ```sh
-depthmarkd audit --rule docs/audit-rules/solana-meme-coins.json --rule docs/audit-rules/ai-agents.json \
+cargo run -p depthmarkd -- audit --rule docs/audit-rules/solana-meme-coins.json --rule docs/audit-rules/ai-agents.json \
     --rule docs/audit-rules/xstocks-ecosystem.json --jupiter --universe 15 --audit-tokens 8 --control
 ```
 

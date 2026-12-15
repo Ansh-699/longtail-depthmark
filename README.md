@@ -152,7 +152,7 @@ Times are UTC on 14 Dec 2026, read from the transactions through public RPC. The
 | `pnpm typecheck` | exit 0 |
 | `pnpm test` | 112 tests in 13 files passed: the relay's checks, limits, replays and lost answers, the visitor places it reports, the Worker's routes and page policy, the publish flow, the rule form, categories, the basket analysis, the home table's count and share, the next-measurement line, attribution, the client against the program's ABI fixtures |
 | `cargo test -p indexmath` | 35 passed |
-| `cargo test -p depthmarkd` | 121 passed, 6 ignored (the live tests, which need a CoinGecko key): the read API, the status with the depth schedule and the visitors' places, previews, admission and capacity, visitor expiry, the sweep, the slot-time and crank arithmetic, the budget plan, recovery after a wipe against a mock RPC |
+| `cargo test -p depthmarkd` | 121 passed, 6 ignored (the network tests: 3 need a CoinGecko key, 1 asks Jupiter's public quote API, 2 read Solana's public mainnet RPC): the read API, the status with the depth schedule and the visitors' places, previews, admission and capacity, visitor expiry, the sweep, the slot-time and crank arithmetic, the budget plan, recovery after a wipe against a mock RPC |
 | Fixture build, then `node scripts/smoke-app.mjs --demo` | 93 checks passed |
 | Fixture build, then `pnpm test:browser` (headless Chrome) | passed, with the phone-width table: a symbol on one line, and the edge cue until the last column is in view |
 | `python3 prepare.py` in `deploy/cloudflare` (the hosted build and its five shells) | exit 0 |
@@ -252,10 +252,11 @@ Three ways in, shortest first.
 
 **Use the live site.** Nothing to install: the links at the top.
 
-**Run the web app on this machine.** Rust (stable), Node 24, pnpm 10 and, for the browser test, Chrome. Clone the two repositories into sibling directories; the crates depend on rollup-kit by path and the client on its built `dist/`.
+**Run the web app on this machine.** Rust (stable), Node 24, pnpm 10 and, for the browser test, Chrome. Clone the two repositories into sibling directories, with the kit at the commit CI tests; the crates depend on rollup-kit by path and the client on its built `dist/`.
 
 ```sh
 git clone https://github.com/Ansh-699/longtail-rollup-kit.git rollup-kit
+git -C rollup-kit checkout 653b91a022e0a3da1eba3ff4c58be076f8f50b1f
 git clone https://github.com/Ansh-699/longtail-depthmark.git depthmark
 (cd rollup-kit && pnpm install)           # builds rollup-kit-web's dist/
 cd depthmark && pnpm install
@@ -276,7 +277,7 @@ npm i -g @magicblock-labs/ephemeral-validator@2.0.3
 
 cargo test -p indexmath                                               # 35
 REQUIRE_REAL_DLP=1 cargo test -p depthmark --features runtime-tests   # 92 on 12 Dec
-cargo test -p depthmarkd                                              # 121 (6 live tests ignored)
+cargo test -p depthmarkd                                              # 121 (6 network tests ignored)
 pnpm test && pnpm typecheck                                           # 112
 
 # The method on the fixture rule, and its audit against fixture quotes
@@ -284,7 +285,7 @@ pnpm run snapshot
 cargo run -p depthmarkd -- audit --rule services/depthmarkd/fixtures/rule.sample.json \
     --fixtures services/depthmarkd/fixtures --quotes services/depthmarkd/fixtures/jupiter-quotes.sample.json --control
 
-# The web app in both of its builds, as CI runs them (see the next section)
+# No keypair, key or .env file in the tree (the web app's two builds, as CI runs them, are in the next section)
 bash scripts/secret-scan.sh
 
 # The scripts, as dry runs: nothing is sent and no key file is read
@@ -321,7 +322,7 @@ LOCAL_ROLLUP_CRANKER=1 ../rollup-kit/scripts/local-rollup.sh "$ID=target/e2e/dep
 With a CoinGecko key (`COINGECKO_API_KEY`, `COINGECKO_PLAN=pro`; never committed): `cargo test -p depthmarkd live -- --ignored --test-threads=1` checks the response shapes, and the live audit is
 
 ```sh
-depthmarkd audit --rule docs/audit-rules/solana-meme-coins.json --rule docs/audit-rules/ai-agents.json \
+cargo run -p depthmarkd -- audit --rule docs/audit-rules/solana-meme-coins.json --rule docs/audit-rules/ai-agents.json \
     --rule docs/audit-rules/xstocks-ecosystem.json --jupiter --universe 15 --control
 ```
 
@@ -349,10 +350,14 @@ cargo run -p depthmarkd -- demo &                             # 127.0.0.1:8788/a
 NEXT_PUBLIC_DEMO=1 NEXT_PUBLIC_API_URL=http://127.0.0.1:8788 pnpm build:app
 bash scripts/check-bundle.sh
 pnpm start:app -p 3100 -H 127.0.0.1 &
+for i in $(seq 600); do curl -fs http://127.0.0.1:8788/api/indices >/dev/null && break; sleep 1; done
+for i in $(seq 30); do curl -fs http://127.0.0.1:3100/ >/dev/null && break; sleep 1; done
 node scripts/smoke-app.mjs --demo --app http://127.0.0.1:3100 --api http://127.0.0.1:8788
 pnpm test:browser                         # Playwright with headless Chrome
 DEPTHMARK_SCREENSHOTS=1 pnpm test:browser # also writes nine sample images to the ignored target/screenshots/
 ```
+
+The two loops wait until each server answers. The first `cargo run` compiles `depthmarkd`, so the API's loop allows up to 10 minutes. The app's loop allows 30 seconds.
 
 Its three sample sectors are AI agents (7 tokens), Cloud compute (6) and Data networks (5), at `http://127.0.0.1:3100/i/1` to `/i/3`. Shared tokens use the same mint and prices across sectors. The browser test walks them: sector selection, sorting and search, the chart windows by keyboard, venue and pool scenarios, pinning a preview and comparing rules, draft links, the script-free embed, and widths from 320 to 1336 px. The images in this README are not from the fixture demo.
 
