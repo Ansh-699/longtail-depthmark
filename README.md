@@ -1,4 +1,25 @@
-# Depthmark · Long Tail Analytics, Data & Media
+<p align="center">
+  <img src="docs/media/banner.jpg" alt="Depthmark: what could you really sell?" width="860">
+</p>
+
+<h1 align="center">Depthmark</h1>
+
+<p align="center">
+  <b>CoinGecko Long Tail · Analytics, Data & Media track</b><br>
+  Two indices from the same Solana tokens: one weighted by market cap, one by what a seller could take out of the pools before a 2% drop.<br>
+  Solana devnet and a MagicBlock rollup, measured with the CoinGecko API.
+</p>
+
+<p align="center">
+  <a href="https://depthmark.ansht.in"><b>Live app</b> ↗</a> ·
+  <a href="https://youtu.be/N95nDPLC644"><b>Demo video</b> ↗</a> ·
+  <a href="docs/README.md"><b>Docs</b></a> ·
+  <a href="https://depthmark.ansht.in/docs">Docs on the site ↗</a> ·
+  <a href="#how-it-works-in-short">How it works</a> ·
+  <a href="#setup">Setup</a> ·
+  <a href="#how-coingecko-api-is-used">CoinGecko</a> ·
+  <a href="#how-solana-is-used">Solana</a>
+</p>
 
 **How much of a sector could you sell before its pools move 2%?** Depthmark builds two indices from the same Solana tokens. One weights each token by market cap. The other weights it by the dollars a seller could take out of its liquidity pools before the price falls 2%. The gap between the two shows where market cap is not backed by liquidity.
 
@@ -9,6 +30,34 @@ It runs on Solana devnet with real mainnet tokens, measured from CoinGecko and G
 Docs: [docs/README.md](docs/README.md), the end-to-end docs hub with diagrams.
 
 Built for the Analytics, Data & Media track.
+
+## How it works, in short
+
+1. **Measure.** The service reads a sector's coins and market caps from CoinGecko (`coins/markets` by category), then each token's pools, depth, age and trades from the onchain endpoints, and estimates the dollars a seller could take out before the price falls 2%.
+2. **Weigh.** It writes two sets of weights, by market cap and by sellable value, into each index's `IndexSpec` on Solana devnet.
+3. **Price.** It posts prices from `tokens/multi` once a minute to a board in the MagicBlock rollup.
+4. **Compute.** A Hydra crank runs `UpdateLevel` on chain in the rollup about every 8 seconds, and the browser reads the level every 2 seconds. The gap between the two levels shows where market cap is not backed by liquidity.
+5. **Publish.** A visitor previews a rule without a wallet, then signs one `CreateIndex` transaction. The relayer pays the fee and the rent, so the wallet needs no SOL.
+
+```mermaid
+flowchart TB
+  WAL["Wallet Standard wallet, 0 SOL"] -->|"signs CreateIndex"| UI["Browser: page shells"]
+  UI -->|"page shells, /api"| WK["Cloudflare Worker longtail-depthmark, D1"]
+  WK -->|"/v1 reads, preview, admit"| SVC["depthmarkd on the VM, Rust"]
+  WK -->|"CreateIndex, relayer pays"| SPEC["Solana devnet: Registry, IndexSpec with rule and weights"]
+  CG["CoinGecko API"] -->|"categories, markets, pools, trades, prices"| SVC
+  MAIN["Solana mainnet RPC"] -->|"Orca, Raydium CLMM, Meteora DLMM pool accounts"| SVC
+  SVC -->|"SetWeights"| SPEC
+  subgraph ER["MagicBlock rollup devnet-as"]
+    TB["TokenBoard: prices"] --> HY["Hydra crank: UpdateLevel every 800 slots"]
+    ST["IndexState: base prices, weights"] --> HY
+    HY --> LB["LevelBoard: levels"]
+  end
+  SVC -->|"PostPrices, Reseed, Roll, payer top-up"| TB
+  UI -.->|"reads the level every 2 s"| LB
+```
+
+More diagrams, covering the user journey, the data path, the program and the deployment, are in [the docs hub](docs/README.md) and on the site at https://depthmark.ansht.in/docs.
 
 ## What you can do on the live site
 
@@ -264,9 +313,9 @@ Three ways in, shortest first.
 `pnpm install` in rollup-kit builds rollup-kit-web's `dist/`.
 
 ```sh
-git clone https://github.com/Ansh-699/longtail-rollup-kit.git rollup-kit
+git clone https://github.com/Ansh-699/rollup-kit.git rollup-kit
 git -C rollup-kit checkout 653b91a022e0a3da1eba3ff4c58be076f8f50b1f
-git clone https://github.com/Ansh-699/longtail-depthmark.git depthmark
+git clone https://github.com/Ansh-699/depthmark.git depthmark
 (cd rollup-kit && pnpm install)
 cd depthmark && pnpm install
 pnpm typecheck && pnpm test
