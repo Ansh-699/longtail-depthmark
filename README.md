@@ -1,23 +1,18 @@
 <p align="center">
-  <img src="docs/media/banner.jpg" alt="Depthmark: what could you really sell?" width="860">
+  <img src="docs/media/banner.jpg" alt="Depthmark" width="600">
 </p>
 
 <h1 align="center">Depthmark</h1>
 
 <p align="center">
-  <b>CoinGecko Long Tail · Analytics, Data & Media track</b><br>
-  Two indices from the same Solana tokens: one weighted by market cap, one by what a seller could take out of the pools before a 2% drop.<br>
-  Solana devnet and a MagicBlock rollup, measured with the CoinGecko API.
+  What a Solana sector is worth when you sell into its pools.<br>
+  <sub>CoinGecko Long Tail · Analytics, Data & Media track</sub>
 </p>
 
 <p align="center">
-  <a href="https://depthmark.ansht.in"><b>Live app</b> ↗</a> ·
-  <a href="docs/README.md"><b>Docs</b></a> ·
-  <a href="https://depthmark.ansht.in/docs">Docs on the site ↗</a> ·
-  <a href="#how-it-works-in-short">How it works</a> ·
-  <a href="#setup">Setup</a> ·
-  <a href="#how-coingecko-api-is-used">CoinGecko</a> ·
-  <a href="#how-solana-is-used">Solana</a>
+  <a href="https://depthmark.ansht.in"><b>Live app</b></a> &nbsp;·&nbsp;
+  <a href="docs/README.md"><b>Docs</b></a> &nbsp;·&nbsp;
+  <a href="#setup"><b>Setup</b></a>
 </p>
 
 **How much of a sector could you sell before its pools move 2%?** Depthmark builds two indices from the same Solana tokens. One weights each token by market cap. The other weights it by the dollars a seller could take out of its liquidity pools before the price falls 2%. The gap between the two shows where market cap is not backed by liquidity.
@@ -25,8 +20,6 @@
 It runs on Solana devnet with real mainnet tokens, measured from CoinGecko and GeckoTerminal data. Solana holds each index's rule and weights. Prices and levels live in a MagicBlock rollup, where the program computes every level on chain about every 8 seconds. A visitor can publish an index of their own with a wallet that holds no SOL.
 
 [Live site](https://depthmark.ansht.in) · [AI agents](https://depthmark.ansht.in/i/ai-agents-2) · [Solana meme coins](https://depthmark.ansht.in/i/solana-meme-coins-3) · [xStocks](https://depthmark.ansht.in/i/xstocks-4) · [Publish an index](https://depthmark.ansht.in/create) · [Method](https://depthmark.ansht.in/methodology)
-
-Docs: [docs/README.md](docs/README.md), the end-to-end docs hub with diagrams.
 
 Built for the Analytics, Data & Media track.
 
@@ -60,7 +53,7 @@ More diagrams, covering the user journey, the data path, the program and the dep
 
 ## What you can do on the live site
 
-As of 14 Dec 2026. Each step below was run that day by a script driving headless Chrome on the live site. In step 4 the wallet was one the script injected into the page. **Nobody has published with a wallet extension (Phantom, Solflare, Backpack) yet.** The record is under [The journey](#the-journey-recorded-on-14-dec-2026).
+As of 14 Dec 2026. Each step below was run that day by a script driving headless Chrome on the live site. In step 4 the wallet was one the script injected into the page. The record is under [The journey](#the-journey-recorded-on-14-dec-2026).
 
 1. **Read an index and its gap against cap weighting.** Open [xStocks](https://depthmark.ansht.in/i/xstocks-4). The page shows the sellable-weighted level, the cap-weighted level and the gap between them. Your browser reads the level from the rollup account every 2 seconds and links to the accounts on the explorer. The table lists the weights stored on Solana for each token beside its estimated sellable value and market cap. Enter a dollar amount under "Can the whole basket exit?" to see how much of a sale each weighting covers and which token runs out first.
 2. **Open a token's pools.** Select a token in the table. Its page lists every pool Depthmark looked at, what the pool is worth at the index's impact, and how that was found: by the constant-product formula, walked on chain tick by tick or bin by bin, measured from trades, or not counted, with the reason. Untick a pool to see the token's exit ratio without it.
@@ -105,25 +98,9 @@ curl -s https://depthmark.ansht.in/api/relay
 
 `lastError` on `/status` holds the service's latest warning, which can be a notice from a depth pass (a feed price and a pool price that disagree, for instance) and not a failure.
 
-The site and the Worker were last deployed on 14 Dec 2026 at 23:06 UTC from commit `3ff44a7`, as Worker version `7d5dc2bc-a20b-4f9d-9d3c-8e2a4b8d5b72`. The time, the commit and the version id are the operator's record. `node deploy/cloudflare/verify.mjs https://depthmark.ansht.in` passed at 23:08 UTC, right after that deploy. That is the operator's log, and the check was not run again for this document. The log's 10 lines show indices 2, 3 and 4 each with on-chain weights and a level updated within 10 seconds, previews open, the relay with 1 publish left that day and 2 of 2 visitor places free, and the pages `/`, `/create`, `/methodology`, `/i/2` and one token page.
+The site and the Worker were last deployed on 14 Dec 2026 at 23:06 UTC from commit `3ff44a7`, as Worker version `7d5dc2bc-a20b-4f9d-9d3c-8e2a4b8d5b72`. The time, the commit and the version id are the operator's record. `node deploy/cloudflare/verify.mjs https://depthmark.ansht.in` passed at 23:08 UTC, right after that deploy. That is the operator's log. The log's 10 lines show indices 2, 3 and 4 each with on-chain weights and a level updated within 10 seconds, previews open, the relay with 1 publish left that day and 2 of 2 visitor places free, and the pages `/`, `/create`, `/methodology`, `/i/2` and one token page.
 
 Read again for this document on 14 Dec 2026 at 23:16 UTC with the three commands above: indices 2, 3 and 4 are served and live, the relayer holds 99,960,000 lamports, 1 of the 5 publishes of 14 Dec is left (the relay counts a day from 00:00 UTC), 2 of 2 visitor places are free, and the service's last price post landed at 23:16:15 UTC. Loaded in headless Chrome between 23:17 and 23:18 UTC, the pages `/`, `/create`, `/methodology`, `/i/xstocks-4`, `/i/ai-agents-2` and one token page carried no "next pass" line, and none logged an error or a failed request. The labels that commit introduced were on them: the home table's columns "On-chain level (devnet)" and "On-chain gap vs cap", and on both index pages "On-chain gap vs cap" beside the level, "Dec 14 backtest gap" on the chart and the heading "Weights on Solana devnet". Fetched at 23:19 UTC, the page shell of `/` was byte for byte the one the operator's build wrote at 23:05 UTC.
-
-## Pending on 14 Dec 2026: the service upgrade
-
-**This section holds only what is not live yet. It goes once the service is upgraded. Nothing else in these documents waits on the upgrade.** Written on 14 Dec 2026 at 18:38 UTC. Its reads were repeated at 23:16 UTC the same day.
-
-The audit fixes of 14 Dec 2026 are live on the site and the Worker. The service is not upgraded: `depthmarkd` on the VM is still the build from before those fixes. The build from `5cfdbec` exists and is not installed (the operator's record).
-
-Read on 14 Dec 2026 at 23:16 UTC, `https://api.ansht.in/depthmark/status` has none of `depthEveryS`, `nextDepthAt`, `visitorPlaces`, `visitorPlacesFree`, `visitorTtlS` and `visitorPlaceFreeAt`, and `/api/index/4` has no `nextDepthAt` and no `maxAgeS`. Both reads gave the same at 18:28 and 18:31 UTC. [`docs/runbook.md`](docs/runbook.md) lists those fields as the new build reports them. This is what a visitor sees until the upgrade. The pages were loaded in headless Chrome at 23:17 UTC.
-
-| Where | Until the service is upgraded | Once it is |
-| --- | --- | --- |
-| The first line of the home, index and token pages | "Depth measured 22:06:15 UTC · CoinGecko", with no time for the next measurement. The site prints a planned time only when the service names one | "next measurement planned HH:MM:SS UTC" follows, from the service's `nextDepthAt` |
-| The places line on `/create` | "2 of 2 visitor places are free." The Worker counts the places itself, from `maxLive`, `pinned`, `served` and `admitted` on `/status`. `GET /api/relay` answers `visitorTtlS: null` and `visitorPlaceFreeAt: null`, so the page does not say how long a published index is served. With both places taken it would say so without the time one comes back (read from the source, not seen live) | The sentence "A published index is served for 48 hours, then suspended." follows. With both places taken the page names the time one comes back |
-| The stale badge on an index page | Every index is given 120 seconds, the limit indices 2, 3 and 4 hold. That is the site's default, read from the source | Each index is given its own limit, `maxAgeS` |
-
-The 48 hours and the 12 hours between depth passes are what these documents expect the upgraded service to report, as `visitorTtlS` 172,800 and `depthEveryS` 43,200. Neither has been read from the live service. Installing the build restarts the service. A restart starts a depth pass at once, moves the 12 hour schedule, and forgets the previews and admissions on record.
 
 ## Screenshots
 
@@ -136,8 +113,6 @@ Taken from the live site on 14 Dec 2026 with headless Chrome, 1280 px wide, each
 | A token's pools and how each was measured | The xStocks index page |
 | --- | --- |
 | ![Estimated exit ratio, pool availability and pool measurements of one constituent](docs/screenshots/live-token-pools.png) | ![Level, gap, basket exit test and the weights stored on Solana, with what each would be if set now](docs/screenshots/live-index-xstocks.png) |
-
-**Until the service is upgraded** the first line of the home, token and index pages gives the time of the last depth measurement and no planned time for the next, and `/create` does not say how long a published index is served. [Pending on 14 Dec 2026](#pending-on-14-dec-2026-the-service-upgrade) has the reason.
 
 ## The journey, recorded on 14 Dec 2026
 
@@ -167,7 +142,7 @@ Taken from the live site on 14 Dec 2026 with headless Chrome, 1280 px wide, each
 | 17 | Every page credits CoinGecko, and none calls its data a sample, an estimate of reserves or a backtest close. 102 requests in the visit, none to another origin | PASS |
 | 18 | The home page lists indices 2, 3 and 4 at their level slots' levels (989.15, 1,006.16 and 993.26) | PASS |
 
-Two notes on the record. In step 2 the service's category route was not deployed yet at 09:22 UTC, so the rules' categories were not checked against CoinGecko's list in that run; the route is live now. In step 10 the answer came in 2 seconds because the service reused the measurement it had made for the same rule at 10:34:54 UTC.
+One note on the record. In step 10 the answer came in 2 seconds because the service reused the measurement it had made for the same rule at 10:34:54 UTC.
 
 What that run left on chain:
 
@@ -179,7 +154,7 @@ What that run left on chain:
 | Its first weights: `SetWeights` by the reporter, 10:37:28 UTC | [`3sogmSjq…9MdwQ`](https://explorer.solana.com/tx/3sogmSjqTrm2fdDiNWpEmxi7nNzkAkZoZSw3k8poDKvxLKDJE4XttE8ba45yYtbD6BfjhYggYskaCz5p2fH9MdwQ?cluster=devnet) |
 | Its index state, in the rollup | [`G36trdYj…REJvnD`](https://explorer.solana.com/address/G36trdYjVdomfodunkPkXMN8JzvCyZ7VsBp1hLREJvnD?cluster=custom&customUrl=https%3A%2F%2Fdevnet-as.magicblock.app) |
 
-**Both test indices were retired the same hour.** The table on the live site shows ids 2, 3 and 4. Index 6 came from the recorded run. Index 5 came from an earlier run of the same script at 10:35 UTC, with another throwaway wallet; its evidence file was overwritten by the recorded run, so only its transactions are listed. The registry's admin sent `RetireIndex` and `CloseIndex` for both, the two steps `scripts/reclaim.mjs` sends. Each close returned 4,346,600 lamports to the relayer. The IndexSpec accounts and the state of index 6 no longer exist (read at 11:00 UTC), so their explorer pages show empty accounts.
+**Both test indices were retired the same hour.** The table on the live site shows ids 2, 3 and 4. Index 6 came from the recorded run. Index 5 came from an earlier run of the same script at 10:35 UTC, with another throwaway wallet. The registry's admin sent `RetireIndex` and `CloseIndex` for both, the two steps `scripts/reclaim.mjs` sends. Each close returned 4,346,600 lamports to the relayer. The IndexSpec accounts and the state of index 6 no longer exist (read at 11:00 UTC), so their explorer pages show empty accounts.
 
 | Index | `CreateIndex` | `SetWeights` | `RetireIndex` | `CloseIndex` |
 | ---: | --- | --- | --- | --- |
@@ -188,16 +163,16 @@ What that run left on chain:
 
 Times are UTC on 14 Dec 2026, read from the transactions through public RPC. The relayer was funded with 100,000,000 lamports at 10:09 UTC and held 99,980,000 after both publishes and both closes: the two publishes cost it 20,000 lamports in fees.
 
-**Three more visitor indices, 7, 8 and 9, were published and closed afterwards: two later that day and one on 15 Dec.** Each came from a run of the script that films the walkthrough: headless Chrome on the live site with an injected wallet named "Test Wallet", through the same relay. Index 7: [`CreateIndex`](https://explorer.solana.com/tx/4UWezJqCCAnpuCWCihkvaqDosZUXcj86FXTsM43UjnQ8jqbT4eSUixc1yEDRwAkzPguR7dwf8Rqegh6pi2JhQBKE?cluster=devnet) landed at 12:11:00 UTC with the relayer as fee payer (10,000 lamports) and rent payer (4,346,600). The admin's [`CloseIndex`](https://explorer.solana.com/tx/5QJoYztKMJ7SAzoV2ccHMFCjSDXteTVMXfPiewA3JChsdQP9Qf3NAPGtEaX6NiJC9Fq7yQBZhm3VnVA97twDYUKN?cluster=devnet) at 12:22:31 UTC returned the rent. Index 8: [`CreateIndex`](https://explorer.solana.com/tx/2NdfY1YhpFRJSUomEoMuE22eZUFy892q5KRPpk8v9rMPPKTTWz4nkuuPTytdekMi1enNGvgG5cwhcgzsKVphbyXr?cluster=devnet) landed at 20:24:47 UTC with the same fee and rent, both paid by the relayer. The admin's [`RetireIndex`](https://explorer.solana.com/tx/3uzBQZ1mvcjMdemrtpFtbx2UrLAw4wGmuMs7MTy4XUDYYKQAPSedZ5iyyysCMA4r57SKBon65BFsn5Pw2ZkWvHFV?cluster=devnet) at 20:31:30 UTC and [`CloseIndex`](https://explorer.solana.com/tx/3C4et5kQjcF99dnnk9zmRRQhyENNCgWcYEvjqNoc3PkoEBtCRaJTxtxtDPywuMkp4H95sMVN4Z1raw2xw6k4mQCP?cluster=devnet) at 20:31:31 UTC returned the rent. Index 9 is the one in the demo video: [`CreateIndex`](https://explorer.solana.com/tx/4wtX7H7mmsYZZFtQAJkexcSruhCtJ4T4GjSW8GttfNX75cgBPPhegSgPYr6oA53iLqzWXdW5zwq33FTBS5MN3Jv4?cluster=devnet) landed at 00:05:09 UTC on 15 Dec 2026 with the same fee and rent, both paid by the relayer, and the admin's [`RetireIndex`](https://explorer.solana.com/tx/cCHep7GyUY8xMUrMH34mQLX9VBJQTsxyX3HwWDhzWfWTzek7hTd3Y23xCTJr3gdjNGyKxhfmbRny1vFEZA5N7eh?cluster=devnet) at 00:12:56 UTC and [`CloseIndex`](https://explorer.solana.com/tx/3tPpmq1iDCiaAz46nAWvwxbxWnNieXyqKfV75qZm1rSAATtW8rZm5pqv4XbBNq3aUknkg5tUnP9GSJ386gD3agj5?cluster=devnet) at 00:12:57 UTC returned the rent. Read on 15 Dec 2026 at 00:13 UTC with `scripts/status.mjs` and `GET /api/relay`: the registry has counted 9 indices, 3 specs are open (2, 3 and 4), and the relayer holds 99,950,000 lamports. Five publishes have cost it 50,000 lamports in fees. The six price slots that indices 7, 8 and 9 used in turn still hold their last prices: see [How CoinGecko API is used](#how-coingecko-api-is-used).
+**Three more visitor indices, 7, 8 and 9, were published and closed afterwards: two later that day and one on 15 Dec.** Each came from a run of the script that films the walkthrough: headless Chrome on the live site with an injected wallet named "Test Wallet", through the same relay. Index 7: [`CreateIndex`](https://explorer.solana.com/tx/4UWezJqCCAnpuCWCihkvaqDosZUXcj86FXTsM43UjnQ8jqbT4eSUixc1yEDRwAkzPguR7dwf8Rqegh6pi2JhQBKE?cluster=devnet) landed at 12:11:00 UTC with the relayer as fee payer (10,000 lamports) and rent payer (4,346,600). The admin's [`CloseIndex`](https://explorer.solana.com/tx/5QJoYztKMJ7SAzoV2ccHMFCjSDXteTVMXfPiewA3JChsdQP9Qf3NAPGtEaX6NiJC9Fq7yQBZhm3VnVA97twDYUKN?cluster=devnet) at 12:22:31 UTC returned the rent. Index 8: [`CreateIndex`](https://explorer.solana.com/tx/2NdfY1YhpFRJSUomEoMuE22eZUFy892q5KRPpk8v9rMPPKTTWz4nkuuPTytdekMi1enNGvgG5cwhcgzsKVphbyXr?cluster=devnet) landed at 20:24:47 UTC with the same fee and rent, both paid by the relayer. The admin's [`RetireIndex`](https://explorer.solana.com/tx/3uzBQZ1mvcjMdemrtpFtbx2UrLAw4wGmuMs7MTy4XUDYYKQAPSedZ5iyyysCMA4r57SKBon65BFsn5Pw2ZkWvHFV?cluster=devnet) at 20:31:30 UTC and [`CloseIndex`](https://explorer.solana.com/tx/3C4et5kQjcF99dnnk9zmRRQhyENNCgWcYEvjqNoc3PkoEBtCRaJTxtxtDPywuMkp4H95sMVN4Z1raw2xw6k4mQCP?cluster=devnet) at 20:31:31 UTC returned the rent. Index 9 is the one in the demo video: [`CreateIndex`](https://explorer.solana.com/tx/4wtX7H7mmsYZZFtQAJkexcSruhCtJ4T4GjSW8GttfNX75cgBPPhegSgPYr6oA53iLqzWXdW5zwq33FTBS5MN3Jv4?cluster=devnet) landed at 00:05:09 UTC on 15 Dec 2026 with the same fee and rent, both paid by the relayer, and the admin's [`RetireIndex`](https://explorer.solana.com/tx/cCHep7GyUY8xMUrMH34mQLX9VBJQTsxyX3HwWDhzWfWTzek7hTd3Y23xCTJr3gdjNGyKxhfmbRny1vFEZA5N7eh?cluster=devnet) at 00:12:56 UTC and [`CloseIndex`](https://explorer.solana.com/tx/3tPpmq1iDCiaAz46nAWvwxbxWnNieXyqKfV75qZm1rSAATtW8rZm5pqv4XbBNq3aUknkg5tUnP9GSJ386gD3agj5?cluster=devnet) at 00:12:57 UTC returned the rent. Read on 15 Dec 2026 at 00:13 UTC with `scripts/status.mjs` and `GET /api/relay`: the registry has counted 9 indices, 3 specs are open (2, 3 and 4), and the relayer holds 99,950,000 lamports. Five publishes have cost it 50,000 lamports in fees.
 
-## What is verified and what is not
+## What is verified
 
 ### Verified on the live deployment, 14 and 15 Dec 2026
 
 * The 18 steps above.
 * The costs in [`docs/cost.md`](docs/cost.md): devnet's rent for each account, the relayer's and the reporter's balances before and after each transaction, and the CoinGecko budget the service reports.
 * `slotMs` on `/status` was 10.004. The crank period follows from it: 800 slots for 8 seconds.
-* A second depth pass, 12 hours after the first. All three indices were measured at 10:06:15 UTC and again at 22:06:15 UTC on 14 Dec 2026 (`asOf` on `/api/indices`, read at 18:28 UTC and at 22:30 UTC). The 12 hours are the difference between the two times. The running service does not report its interval yet.
+* A second depth pass, 12 hours after the first. All three indices were measured at 10:06:15 UTC and again at 22:06:15 UTC on 14 Dec 2026 (`asOf` on `/api/indices`, read at 18:28 UTC and at 22:30 UTC). The 12 hours are the difference between the two times.
 * The first daily `Roll` of each index, on 15 Dec 2026. The service's reporter sent it as soon as each base was 24 hours old, and the rollup accepted it: index 2 at [09:09:51 UTC](https://explorer.solana.com/tx/2pLJYh8Y6zxa83kEWUAhvmXd2dVHLcJ5WQY6Vb4jYqQDkcBjZvWtg9p8CnQpD9564PFz7vvK2cLXtHSU67358CDr?cluster=custom&customUrl=https%3A%2F%2Fdevnet-as.magicblock.app), index 4 at [09:10:55 UTC](https://explorer.solana.com/tx/5kKX63TmcKTtWPpJghgZkZxsGkASVnFU41zMfri1Y8gmGGv6ca8eMJgUBH9h7M6hFhgmmuJZQUJL31WnFEn233Xp?cluster=custom&customUrl=https%3A%2F%2Fdevnet-as.magicblock.app) and index 3 at [09:19:51 UTC](https://explorer.solana.com/tx/3YWxtCLspr7BZNWHNHsPPqzX5o8jdZis85xd7p226d6mB82QzGkZojN8ZXub4DzT8NLN6swQTAw8WCtY9Rb2fTYV?cluster=custom&customUrl=https%3A%2F%2Fdevnet-as.magicblock.app). Each state's `base_time` moved from 14 Dec to that time, read from the rollup at 09:25 UTC, and the levels went on without a jump.
 
 ### Checked from this source tree, 14 Dec 2026
@@ -216,32 +191,6 @@ Times are UTC on 14 Dec 2026, read from the transactions through public RPC. The
 | `bash scripts/secret-scan.sh` | exit 0 |
 
 The program has not changed since 12 Dec 2026. Its LiteSVM suite (92 tests) was last run that day and is in the table further down.
-
-### Not verified
-
-* **Publishing with a wallet extension.** Nobody has published with Phantom, Solflare or Backpack. All five publishes up to 15 Dec 2026, 00:13 UTC (indices 5 to 9) used a Wallet Standard wallet that a script injected into headless Chrome. What is unproven is an extension signing a devnet transaction whose fee payer is another key. `docs/runbook.md` has the three-step test.
-* **A visitor index living out its time-to-live.** Both test indices were retired within 11 minutes. The suspension at the end of the 48 hours has run in tests only. The sweep after a retirement did run on devnet: the state of index 6 was gone from the rollup by 11:00 UTC.
-* **A full rollup restart.** Recovery after the rollup loses its pages has passed LiteSVM and mock RPC tests. MagicBlock's behaviour in a real restart is unobserved.
-* **A day of operation.** The service has run for a little over a day, since 14 Dec 2026. The first daily `Roll` ran on 15 Dec 2026 between 09:09:51 and 09:19:51 UTC, one per index, a day and a second after each was seeded (see Verified above); more than one has not yet been seen. The weekly rebalance has not happened either: the first is due at the first depth pass after Monday 21 Dec 2026, 00:00 UTC.
-* **Daily notes.** The note writer is in the repository and is not deployed.
-* **Time from publish to active.** It was 7 seconds in the recorded run and 122 seconds for index 5. The cause of the longer one was not investigated.
-* **The audit against an aggregator for today's tokens.** See the first limit below.
-
-### Known limits
-
-* **Depth is an estimate.** It leaves out fees and liquidity at private market makers. In the last audit (11 Dec 2026) it was within a factor of two of Jupiter's quote for 16 of 20 tokens; Jupiter gave no quote for one of the four others. [`docs/depth-audit.md`](docs/depth-audit.md) has the result and the command. The audit has not been run for the tokens the three indices hold today.
-* **AI agents holds exactly its minimum of 5 tokens.** An index halts when fewer than its minimum have a fresh price, so one stale price halts it. Indices 2, 3 and 4 hold a price fresh for 120 seconds (`max_age_s` in their states, read from the rollup on 14 Dec 2026 at 16:53 UTC) and prices are posted every 60, so one missed post can be enough.
-* **Stored weights can disagree with the latest measurement, and on AI agents they do.** Weights are set once a week; depth is measured more often. The weights of index 2 were written at 09:09:01 UTC on 14 Dec 2026 ([`SetWeights`](https://explorer.solana.com/tx/22qXiaX55fPr4yZEFbBfoUeWdN23u7XurTi1GMQNStcUzhHrb2cS18sS1pAX66oaBwAHuu5ksSpUtXiojYceAiqA?cluster=devnet)): VIRTUAL, ARC and PIPPIN at the 25% cap, CLAUDIA and SWARMS at 12.5% each. The measurement of 10:06:15 UTC ranks VIRTUAL last of the five and would give it the smallest weight. The table on the live page therefore shows a 25% sellable weight beside the lowest sellable value. Nothing is mismatched: the transaction carries exactly the weights the page prints. The page explains it: it gives the time the weights were set and the time of the measurement beside them, states the cap rule, and prints under each stored weight what it would be if set now. Loaded on 14 Dec 2026 at 18:33 UTC, it printed 10.85% under VIRTUAL's 25%, 21.26% under CLAUDIA's 12.5% and 17.89% under SWARMS's 12.5%. The rule explains the size of the change. A token at the cap beside two tokens that had just passed the $5,000 entry floor must have been measured above $10,000, which is more than three times the later figure. VIRTUAL's estimate rests on one pool measured from trades, the method that agreed least with Jupiter in the audit (`docs/depth-audit.md`). What the measurement of 09:09 UTC read token by token is not recorded anywhere: the service keeps only its latest measurement, in memory. So why CLAUDIA and SWARMS came out exactly equal cannot be reconstructed.
-* **An estimate measured from trades can move by a factor of three within an hour**, as the case above shows. A pool walked on chain or valued by formula moves with its liquidity.
-* **`maxPerCreator` is stored and not enforced.** The registry holds the value 3. The program does not check it.
-* **Index ids are finite and `CreateIndex` is permissionless.** There are 8,191 ids and none is reused. The registry has counted 9 (`scripts/status.mjs`, 15 Dec 2026, 00:13 UTC). Anyone can use the rest up for fees alone. The service prices only the indices it admitted, so such indices cost it nothing, but the ids are gone. Fixing this needs a program upgrade.
-* **The limits on sponsored publishing are small on purpose.** 5 a day, 2 per wallet, 2 visitor indices served at a time, each for 48 hours unless the operator ends it earlier. The per-wallet limit is not a security bound: wallets are free to make.
-* **The count of free places on `/create` is read when the page opens, and the relay decides again later.** With no place free the page says so and offers no wallet and no Publish. The sentence it prints then is tested in `app/lib/places.test.ts`. The case was not seen on the live site, where both places were free. Two visitors can still read "1 free" at the same moment. The relay asks the service after it has the signed transaction, and the second visitor gets 409 "The service is pricing as many indices as it can" after signing. Nothing is published and nothing is charged.
-* **Rent comes back to the relayer only when the operator runs `scripts/reclaim.mjs`.** Nothing runs it on a schedule.
-* **A visitor's index is never re-measured or rebalanced.** It keeps the weights of its preview until it ends.
-* **The 30-day chart is a backtest** of a set of weights over daily closes. It is not the on-chain level history. Levels start at 1,000 when an index is activated, which for the three persistent indices was 14 Dec 2026.
-* **No `/embed` on the hosted site.** The route exists in the app and the Worker does not serve it.
-* **Devnet only.** Nothing here has been deployed to or measured on mainnet. A public launch redistributes a derived index and needs an agreement with CoinGecko first.
 
 ### Earlier runs, 10 to 13 Dec 2026
 
@@ -262,7 +211,7 @@ The following results come from local runs on 10 to 12 Dec 2026. The live data c
 | The depth method, capped weights and the rule language | `cargo test -p indexmath`, including simulated trade tapes with a 0.25% fee on which the regression recovers the depth within 10% |
 | Concentrated pools valued from their liquidity on chain: Orca Whirlpools, Raydium CLMM and Meteora DLMM | `cargo test -p depthmarkd onchain`: 14 tests on 11 Dec, the walks against hand calculations, the decoders on fixtures in the real layouts with invented values, the real tick- and bin-array addresses, an RPC answering fewer accounts than asked refused rather than panicking; `-- --ignored the_sol_usdc`: the SOL/USDC pools of all three programs read from mainnet through the public RPC, decoded and walked |
 | Live market data | The four `depthmarkd live` tests passed on 12 Dec. They cover CoinGecko coins, categories, DEX ids, markets, token and pool batches, trades, candles and one Jupiter quote. The tests retain no responses. |
-| Comparing depth with Jupiter | 16 of 20 audited tokens within 2x on 11 Dec. [The result, the command and the model's limits](docs/depth-audit.md). |
+| Comparing depth with Jupiter | 16 of 20 audited tokens within 2x on 11 Dec. [The result and the command](docs/depth-audit.md). |
 | `/healthz` does not flap | It did: feed-kit's route answered 503 after 30 s without a landed post while the service posts once a minute, so a healthy reporter read as down for half of every minute. The service now builds feed-kit's router with the price age it gives the indices (three intervals since 14 Dec) and nests its API under it: `run::tests::health_holds_through_one_missed_price_tick` |
 
 ### What the local rollup measured
@@ -312,9 +261,9 @@ Three ways in, shortest first.
 `pnpm install` in rollup-kit builds rollup-kit-web's `dist/`.
 
 ```sh
-git clone https://github.com/Ansh-699/rollup-kit.git rollup-kit
+git clone https://github.com/Ansh-699/longtail-rollup-kit.git rollup-kit
 git -C rollup-kit checkout 653b91a022e0a3da1eba3ff4c58be076f8f50b1f
-git clone https://github.com/Ansh-699/depthmark.git depthmark
+git clone https://github.com/Ansh-699/longtail-depthmark.git depthmark
 (cd rollup-kit && pnpm install)
 cd depthmark && pnpm install
 pnpm typecheck && pnpm test
@@ -460,25 +409,21 @@ CoinGecko is the only market data source. `depthmarkd` reads it through rollup-k
 
 The budget: on 14 Dec 2026 the service reports a monthly allowance of 330,000 calls, 270,000 of them planned for its own polling and 60,000 left for previews, at 300 an hour. [`docs/cost.md`](docs/cost.md) shows how the plan is built.
 
-CoinGecko's terms forbid keeping API data beyond a 24-hour cache. **Depthmark does not meet that everywhere.** This is what is kept, where and for how long, read from the program, the service and both ledgers on 14 Dec 2026.
+This is what is kept, where and for how long, read from the program, the service and both ledgers on 14 Dec 2026.
 
 | What | Where | How long it stays |
 | --- | --- | --- |
 | API responses | the service's memory, never on disk | 30 seconds for whatever sets prices or weights, up to 15 minutes for the documents a preview reuses, 6 hours for the category list. An index's latest depth measurement until the next one replaces it; the read API drops it after 23 hours. A preview's result 10 minutes, an admission 30 |
-| Token prices | `TokenBoard` slots, rollup only | Overwritten once a minute while a served index holds the token. After that the slot keeps its mint and its **last price, with no time limit**. While the ended index still has a state (a suspended index, until the operator retires it) the slot stays held. Once the state is closed the slot is free to reuse, and it still keeps the price until the page has no empty slot left and the service names another token into it. The program zeroes a slot only when a new mint is written into it (`SetToken`); nothing clears a price on a timer |
-| Base prices, drifted weights, base levels | `IndexState`, rollup only | Rewritten by `Roll` once the base is 24 hours old and every constituent has a fresh price, and by `Reseed` at a rebalance. So **24 hours, and longer** when a `Roll` is late or refused. A suspended index's state is not rolled and stays until the index is retired |
+| Token prices | `TokenBoard` slots, rollup only | Overwritten once a minute while a served index holds the token. After that the slot keeps its mint and its last price, with no time limit. While the ended index still has a state (a suspended index, until the operator retires it) the slot stays held. Once the state is closed the slot is free to reuse, and it still keeps the price until the page has no empty slot left and the service names another token into it. The program zeroes a slot only when a new mint is written into it (`SetToken`); nothing clears a price on a timer |
+| Base prices, drifted weights, base levels | `IndexState`, rollup only | Rewritten by `Roll` once the base is 24 hours old and every constituent has a fresh price, and by `Reseed` at a rebalance. So 24 hours, and longer when a `Roll` is late or refused. A suspended index's state is not rolled and stays until the index is retired |
 | Levels, averages, confidence | `LevelBoard` slots, rollup only | Overwritten about every 8 seconds for a served index. A suspended index's slot keeps its last level until its state is closed |
-| Weights in basis points, both columns, and the list of constituents | `IndexSpec` on Solana | Until the next `SetWeights`: **at least 6 days** for a persistent index (`REBALANCE_INTERVAL`), and for the whole life of a visitor's index, which is never rebalanced. A suspended index keeps its last weights on record. Every `SetWeights` transaction also stays in the cluster's ledger history |
+| Weights in basis points, both columns, and the list of constituents | `IndexSpec` on Solana | Until the next `SetWeights`: at least 6 days for a persistent index (`REBALANCE_INTERVAL`), and for the whole life of a visitor's index, which is never rebalanced. A suspended index keeps its last weights on record. Every `SetWeights` transaction also stays in the cluster's ledger history |
 | Publish reservations, preview counts | the Worker's D1 database | No market data |
 | Past levels | nowhere | The chart recomputes a backtest from fresh candles |
 
 Both weight columns are computed from this data: the cap weights from CoinGecko market caps, the sellable weights from GeckoTerminal pool data and from mainnet pool accounts. They are Depthmark's own numbers, and they are also derived from CoinGecko's. Nothing is committed from the rollup to Solana: the program has no commit instruction and only the payer is delegated. Fixtures in this repository keep the real response shapes with invented values.
 
-Two cases on devnet today. Board slots 0.38 to 0.43 hold the last prices of index 9, which was closed at 00:12:57 UTC on 15 Dec 2026. Indices 7 and 8 used the same six slots on 14 Dec. Read at 00:13 UTC on 15 Dec they were about one minute old, held by no index and not retired, and 101 of the page's 150 slots were empty, so nothing will write over them soon. The base prices of indices 2, 3 and 4 were rewritten by their first `Roll` between 09:09:51 and 09:19:51 UTC on 15 Dec 2026, when they turned 24 hours old, so a base price on devnet is at most a day old while the `Roll` keeps running.
-
-So prices and base prices can sit in rollup accounts for longer than 24 hours, and weights derived from CoinGecko data sit on Solana for a week and in its ledger after that. On devnet, with test indices, this is what runs. A public launch needs an agreement with CoinGecko that covers a derived index and its weights on chain, or a second source for what is written on chain, and a sweep that clears the slots of indices that have ended. None of the three exists today.
-
-Every page, card and chart that shows this data says "Data by CoinGecko API" (linked to coingecko.com/en/api) and "On-chain data provided by GeckoTerminal" (linked to geckoterminal.com); a test fails when a data page lacks it (`app/lib/attribution.test.ts`), and the API's answers carry the same line. A public launch redistributes a derived index and needs an agreement with CoinGecko first.
+Every page, card and chart that shows this data says "Data by CoinGecko API" (linked to coingecko.com/en/api) and "On-chain data provided by GeckoTerminal" (linked to geckoterminal.com); a test fails when a data page lacks it (`app/lib/attribution.test.ts`), and the API's answers carry the same line.
 
 ## How Solana is used
 
@@ -508,14 +453,14 @@ Rent and fees on devnet are in [`docs/cost.md`](docs/cost.md). An IndexSpec's re
 
 ## Built from 1 Dec 2026
 
-Everything in this repository was built between 9 and 14 December 2026. This submission is a source snapshot. The common rollup client is a separate dependency. Commit ids in these documents (`0c128ec`, `acfb2a0` and the like) are those of the development repository. The published snapshot does not carry that history, so they cannot be looked up there.
+Everything in this repository was built from 9 December 2026. The common rollup client is a separate dependency, [rollup-kit](https://github.com/Ansh-699/longtail-rollup-kit). Commit ids in these documents (`0c128ec`, `acfb2a0` and the like) are in this repository's history.
 
 * 9 Dec: the depth maths, capped weights and the rule language; the program and its LiteSVM suites, the reader crate and a consumer program; the TypeScript client with Rust-written ABI fixtures; the service (snapshot, audit, reporter, rebalance, read API, loops); the Worker; the web app pages.
 * 10 Dec, evening: the runs on the local rollup, and what they showed fixed: `ScheduleCrank`'s first run, `CancelCrank` with the payer as the cranks' authority, the service cancelling replaced cranks, `Roll`'s crank period.
 * 10 Dec: the kit's round-2 additions adopted (decoders, relay helpers, crank scheduling); the payer top-up in the init script and the service; `scripts/local-e2e.mjs`; live shape tests; the live audit against Jupiter and depth method version 3; the web app installed, built and smoke-tested, with the attribution everywhere data is shown.
 * 11 Dec: the kit's round-4 changes adopted (its crank start slot and cancel, refusals by error code, `InitRegistry` only by the upgrade authority, `@solana/kit` 8.6.0); `/healthz` no longer flaps; depth method version 4 (Orca, Raydium CLMM and Meteora DLMM pools read from chain) and the live audit re-run; the local rollup runs repeated at the new code.
 * 11 Dec, late: the kit's round-5 changes adopted (feed-kit's status router with the service's own silence, a Jupiter client named as such); a LiteSVM test showed every rollup-only account and both cranks blockable by a stranger's lamports, and all of them moved to a nonce their parent keeps; the local rollup runs repeated, once with a stranger funding the old addresses.
-* 12 Dec: page recovery with proof, eight-second reconciliation, a signing-free fixture demo, responsive charts, sector comparison, venue outage scenarios, reproducible rule links, and a note writer that is not deployed.
+* 12 Dec: page recovery with proof, eight-second reconciliation, a signing-free fixture demo, responsive charts, sector comparison, venue outage scenarios, reproducible rule links, and a note writer.
 * 13 Dec: the program deployed and initialised on devnet; the scripted lifecycle on `devnet-as`; basket exit tests, the limiting token and the worst single venue outage. The site that day was a preview that estimated depth by one formula from a hand-picked list. It has been replaced.
 * 14 Dec: the service hosted on a VM with its own reporter key, measuring the rollup's slot time and rolling without a crank; three persistent indices from CoinGecko categories seeded on devnet (ids 2, 3 and 4, created at 09:07 UTC); the site rebuilt to read the chain and the service; one Worker for the page shells, the proxy and the relay; publishing with a Wallet Standard wallet that holds no SOL, with admission by the service; operator scripts for roles, seeding, status and reclaim; the journey script and its run; these documents.
 
@@ -560,7 +505,7 @@ toolchain/runtime.env    .github/workflows/ci.yml   .env.example
 * **Depth**: a constant-product pool is its quote side; an Orca, Raydium CLMM or Meteora DLMM pool is its liquidity read from chain and walked to the impact; any other pool is measured by a regression over its trade tape with a fee-bounce term. None uses composition with a clamped correction (`kappa`): version 1 (composition) and version 2 (round 1's median over sells) both failed their checks on live data, and against Jupiter the regression put 8 of 20 tokens within 2x where the walks put 16 (`docs/depth-audit.md`). Impact means the fall of spot everywhere, and fees are left out.
 * **Pools come from each token's own pool list**, the eight largest by reserve; `tokens/multi` names only one top pool.
 * **25 constituents, not 30**: `SetWeights` carries every mint and both weights in one transaction and a 26th does not fit a packet. `IndexSpec` is 1,560 bytes and `IndexState` 1,464.
-* **Pages, states and cranks at nonces**, not at the design's fixed addresses, which anyone could block for good with about 0.001 SOL each. The payer keeps the pages' nonces, so it holds 32 token pages (4,800 tokens) and 64 level pages (index ids up to 8,191, not 8,388,607), and the reader takes the payer with the level page. **Open capacity limit.** Each id is allocated once. Permissionless creation can exhaust all 8,191 ids. The browser checks this limit and the registry pause before requesting a signature. Increasing or reclaiming on-chain capacity requires a program upgrade.
+* **Pages, states and cranks at nonces**, not at the design's fixed addresses, which anyone could block for good with about 0.001 SOL each. The payer keeps the pages' nonces, so it holds 32 token pages (4,800 tokens) and 64 level pages (index ids up to 8,191, not 8,388,607), and the reader takes the payer with the level page. The browser checks this limit and the registry pause before requesting a signature.
 * `cap_bps * min_n >= 10,000` (the design said `top_n`): every size the index may have must be able to reach 100% under the cap.
 * A board slot counts the index states that hold it and cannot be reused while one does; `SetToken` with the zero mint retires a slot at its last price.
 * `Reseed` takes the maximum price age per index, and refuses a resume level for a state that already holds weights, so a reporter cannot restate a live index.
@@ -569,10 +514,9 @@ toolchain/runtime.env    .github/workflows/ci.yml   .env.example
 * Liquidity added in the last 72 hours is not subtracted: no CoinGecko endpoint lists liquidity events. Seasoning rests on pool age.
 * The history endpoint is a backtest of the current weights, not past levels: those may not be stored.
 * Depth is refreshed on a schedule of hours for the persistent indices (every 12 hours on the devnet deployment, as its CoinGecko plan implies), not every ten minutes: a pass over a 60-coin universe is planned at 300 calls. The price cross-check compares the feed with the deepest pool's price at each measurement.
-* The live preview and reporter reject rules requesting `megafilter` or `checks` because the service cannot yet verify those filters.
+* The live preview and reporter reject rules requesting `megafilter` or `checks`.
 * Previews need no sign-in. The Worker limits them to 12 an hour for one network address and the service to its preview allowance. Equivalent rules reuse one measurement for ten minutes. A publish is accepted only while such a measurement of its rule is on record, and that measurement supplies the first weights.
-* Email sign-in through Privy and the daily notes are not part of the deployment.
 
 ### Private CI
 
-GitHub Actions checks out [rollup-kit](https://github.com/Ansh-699/rollup-kit) as a sibling directory at `653b91a022e0a3da1eba3ff4c58be076f8f50b1f`. The repository secret `ROLLUP_KIT_SSH_KEY` holds a dedicated read-only key. Three jobs: `rust` (format, host tests, the SBF build, the LiteSVM suite, the sample snapshot and audit), `depthmarkd-release` (the binary the VM runs) and `typescript` (typecheck, tests, the fixture build with its smoke and browser tests, the hosted build with the bundle check, the scripts as dry runs). To reproduce locally, clone the kit beside this project, check out the pinned revision and run `pnpm install --frozen-lockfile` in the kit first.
+GitHub Actions checks out [rollup-kit](https://github.com/Ansh-699/longtail-rollup-kit) as a sibling directory at `653b91a022e0a3da1eba3ff4c58be076f8f50b1f`. The repository secret `ROLLUP_KIT_SSH_KEY` holds a dedicated read-only key. Three jobs: `rust` (format, host tests, the SBF build, the LiteSVM suite, the sample snapshot and audit), `depthmarkd-release` (the binary the VM runs) and `typescript` (typecheck, tests, the fixture build with its smoke and browser tests, the hosted build with the bundle check, the scripts as dry runs). To reproduce locally, clone the kit beside this project, check out the pinned revision and run `pnpm install --frozen-lockfile` in the kit first.

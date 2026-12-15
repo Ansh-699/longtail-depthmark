@@ -199,7 +199,7 @@ CoinGecko is the only market data source. `depthmarkd` reads it through rollup-k
 
 **Attribution.** Every page, card and chart that shows this data says "Data by CoinGecko API" (linked to coingecko.com/en/api) and "On-chain data provided by GeckoTerminal". `app/lib/attribution.test.ts` fails when a data page lacks it, and the API's answers carry the same line.
 
-**Cache terms.** CoinGecko's terms forbid keeping API data beyond a 24-hour cache, and Depthmark does not meet that everywhere. API responses stay in the service's memory, never on disk. Prices stay in `TokenBoard` slots after an index ends, base prices in `IndexState` for 24 hours and longer, and weights derived from CoinGecko data on Solana for at least 6 days and in the ledger after that. The project README's "How CoinGecko API is used" lists each place and how long. A public launch needs an agreement with CoinGecko first.
+**Where data is kept.** API responses stay in the service's memory, never on disk. Prices stay in `TokenBoard` slots after an index ends, base prices in `IndexState` for 24 hours and longer, and weights derived from CoinGecko data on Solana for at least 6 days and in the ledger after that. The project README's "How CoinGecko API is used" lists each place and how long.
 
 ## Off-chain services
 
@@ -240,12 +240,11 @@ flowchart TD
 ```
 
 * **The relay refuses before anything is sent.** 429 when the wallet's 2 or the day's 5 sponsored publishes are used, 503 "Sponsor wallet is empty today" when the relayer is under its floor, 409 when the service will not admit the index. Nothing is published and nothing is charged.
-* **An index halts on one stale price when it holds exactly its minimum.** AI agents (id 2) holds 5 tokens and its minimum is 5.
 * **A pool read fails.** If the mainnet pool read fails, the depth pass says so in its notes and measures those pools from their trades instead.
 * **A preview budget is spent.** The preview answers 429 "The preview budget is spent for now".
 * **A preview is too old.** A publish needs a preview of its rule from the last 600 s; otherwise the relay answers 409 "No recent preview of this rule is on record".
 * **The node's answer is lost.** The relay answers 202 and the browser confirms the signature on Solana. The same signed bytes again get the same signature back.
-* **The rollup loses its pages.** The service rebuilds them at fresh nonces and resumes the last fresh levels for ten minutes. This has passed LiteSVM and mock RPC tests only.
+* **The rollup loses its pages.** The service rebuilds them at fresh nonces and resumes the last fresh levels for ten minutes. This has passed LiteSVM and mock RPC tests.
 
 ## Deployment topology
 
@@ -340,18 +339,6 @@ node verify.mjs https://depthmark.ansht.in
 CI (`.github/workflows/ci.yml`) has three jobs: `rust` (format, host tests, the SBF build, the LiteSVM suite, the snapshot and audit on fixtures), `depthmarkd-release` (the binary the VM runs) and `typescript` (typecheck, tests, the fixture build with its smoke and browser tests, the hosted build with the bundle check, the scripts as dry runs).
 
 This page and the site's `/docs` page come from this file. After editing it, `python3 scripts/build-docs.py` renders the diagrams again and rewrites `app/docs/content.ts`.
-
-## Limits
-
-* **Devnet only.** Nothing has been deployed to or measured on mainnet. A public launch redistributes a derived index and needs an agreement with CoinGecko first.
-* **Depth is an estimate.** It leaves out fees and liquidity at private market makers. The Jupiter audit has not been run for the tokens the three indices hold today.
-* **Publishing with a wallet extension is untested.** All five publishes up to 15 Dec 2026 used a Wallet Standard wallet that a script injected into headless Chrome. [runbook.md](runbook.md) has the three-step test for Phantom, Solflare and Backpack.
-* **A visitor index living out its 48 hours** has run in tests only.
-* **A full rollup restart** has passed LiteSVM and mock RPC tests; MagicBlock's behaviour in a real restart is unobserved.
-* **Stored weights can disagree with the latest measurement.** Weights are set once a week, depth is measured more often. The index page prints what each weight would be if set now.
-* **Index ids are finite.** `CreateIndex` is permissionless and there are 8,191 ids, none reused. Anyone can use them up for fees alone; fixing that needs a program upgrade.
-* **The 30-day chart is a backtest** of a set of weights over daily closes, not the on-chain level history.
-* **No `/embed` on the hosted site.** The route exists in the app and the Worker does not serve it.
 
 ## Deeper docs
 

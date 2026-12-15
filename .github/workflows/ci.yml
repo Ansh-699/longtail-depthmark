@@ -17,7 +17,7 @@ jobs:
           path: depthmark
       - uses: actions/checkout@v4
         with:
-          repository: ${{ github.repository_owner }}/rollup-kit
+          repository: ${{ github.repository_owner }}/longtail-rollup-kit
           ssh-key: ${{ secrets.ROLLUP_KIT_SSH_KEY }}
           persist-credentials: false
           ref: 653b91a022e0a3da1eba3ff4c58be076f8f50b1f
@@ -83,7 +83,7 @@ jobs:
           path: depthmark
       - uses: actions/checkout@v4
         with:
-          repository: ${{ github.repository_owner }}/rollup-kit
+          repository: ${{ github.repository_owner }}/longtail-rollup-kit
           ssh-key: ${{ secrets.ROLLUP_KIT_SSH_KEY }}
           persist-credentials: false
           ref: 653b91a022e0a3da1eba3ff4c58be076f8f50b1f
@@ -121,7 +121,7 @@ jobs:
           path: depthmark
       - uses: actions/checkout@v4
         with:
-          repository: ${{ github.repository_owner }}/rollup-kit
+          repository: ${{ github.repository_owner }}/longtail-rollup-kit
           ssh-key: ${{ secrets.ROLLUP_KIT_SSH_KEY }}
           persist-credentials: false
           ref: 653b91a022e0a3da1eba3ff4c58be076f8f50b1f
