@@ -29,6 +29,13 @@ export function Pools({ row, impact }: { row: TokenRow; impact: string }) {
           </div>
           <p className="muted">Remove a pool to see how much liquidity would remain. Other pools stay unchanged.</p>
           {!counted.length && <p>No pool met the rule’s requirements. Review the reasons below.</p>}
+          {counted.length > 0 && <>
+            <p className="depth-label"><span>Sellable by pool{!DEMO && " (estimate)"}</span><b>{usd(available)} of {usd(base)}</b></p>
+            <div className="depth-stack" aria-hidden="true">
+              {counted.map((pool) => <i key={pool.address} className={excluded.has(pool.address) ? "out" : undefined}
+                style={{ flexGrow: pool.sellableUsd }} title={`${pool.dex} ${short(pool.address)}: ${usd(pool.sellableUsd)}, ${pct(pool.sellableUsd / base)}`} />)}
+            </div>
+          </>}
           {counted.map((pool) => {
             const percent = pool.sellableUsd / base;
             const included = !excluded.has(pool.address);
@@ -45,6 +52,9 @@ export function Pools({ row, impact }: { row: TokenRow; impact: string }) {
               </label>
             );
           })}
+          {counted.length > 0 && <div className="depth-axis" aria-hidden="true">
+            {[0, 25, 50, 75, 100].map((tick) => <span key={tick} style={{ left: tick + "%" }}>{tick}%</span>)}
+          </div>}
         </div>
       </section>
       <h2>Pool measurements</h2>
