@@ -142,12 +142,13 @@ Times are UTC on 14 Dec 2026, read from the transactions through public RPC. The
 
 ## What is verified and what is not
 
-### Verified on the live deployment, 14 Dec 2026
+### Verified on the live deployment, 14 and 15 Dec 2026
 
 * The 18 steps above.
 * The costs in [`docs/cost.md`](docs/cost.md): devnet's rent for each account, the relayer's and the reporter's balances before and after each transaction, and the CoinGecko budget the service reports.
 * `slotMs` on `/status` was 10.004. The crank period follows from it: 800 slots for 8 seconds.
 * A second depth pass, 12 hours after the first. All three indices were measured at 10:06:15 UTC and again at 22:06:15 UTC on 14 Dec 2026 (`asOf` on `/api/indices`, read at 18:28 UTC and at 22:30 UTC). The 12 hours are the difference between the two times. The running service does not report its interval yet.
+* The first daily `Roll` of each index, on 15 Dec 2026. The service's reporter sent it as soon as each base was 24 hours old, and the rollup accepted it: index 2 at [09:09:51 UTC](https://explorer.solana.com/tx/2pLJYh8Y6zxa83kEWUAhvmXd2dVHLcJ5WQY6Vb4jYqQDkcBjZvWtg9p8CnQpD9564PFz7vvK2cLXtHSU67358CDr?cluster=custom&customUrl=https%3A%2F%2Fdevnet-as.magicblock.app), index 4 at [09:10:55 UTC](https://explorer.solana.com/tx/5kKX63TmcKTtWPpJghgZkZxsGkASVnFU41zMfri1Y8gmGGv6ca8eMJgUBH9h7M6hFhgmmuJZQUJL31WnFEn233Xp?cluster=custom&customUrl=https%3A%2F%2Fdevnet-as.magicblock.app) and index 3 at [09:19:51 UTC](https://explorer.solana.com/tx/3YWxtCLspr7BZNWHNHsPPqzX5o8jdZis85xd7p226d6mB82QzGkZojN8ZXub4DzT8NLN6swQTAw8WCtY9Rb2fTYV?cluster=custom&customUrl=https%3A%2F%2Fdevnet-as.magicblock.app). Each state's `base_time` moved from 14 Dec to that time, read from the rollup at 09:25 UTC, and the levels went on without a jump.
 
 ### Checked from this source tree, 14 Dec 2026
 
@@ -171,7 +172,7 @@ The program has not changed since 12 Dec 2026. Its LiteSVM suite (92 tests) was 
 * **Publishing with a wallet extension.** Nobody has published with Phantom, Solflare or Backpack. All five publishes up to 15 Dec 2026, 00:13 UTC (indices 5 to 9) used a Wallet Standard wallet that a script injected into headless Chrome. What is unproven is an extension signing a devnet transaction whose fee payer is another key. `docs/runbook.md` has the three-step test.
 * **A visitor index living out its time-to-live.** Both test indices were retired within 11 minutes. The suspension at the end of the 48 hours has run in tests only. The sweep after a retirement did run on devnet: the state of index 6 was gone from the rollup by 11:00 UTC.
 * **A full rollup restart.** Recovery after the rollup loses its pages has passed LiteSVM and mock RPC tests. MagicBlock's behaviour in a real restart is unobserved.
-* **A day of operation.** The service has run for hours, not days. A `Roll`, which is due 24 hours after an index is seeded, has not happened on devnet yet: the three states were seeded at 09:09:50, 09:19:50 and 09:10:54 UTC on 14 Dec 2026 (`base_time`, read from the rollup at 16:53 UTC), so the first is due on 15 Dec at about 09:10 UTC. The weekly rebalance has not happened either: the first is due at the first depth pass after Monday 21 Dec 2026, 00:00 UTC.
+* **A day of operation.** The service has run for a little over a day, since 14 Dec 2026. The first daily `Roll` ran on 15 Dec 2026 between 09:09:51 and 09:19:51 UTC, one per index, a day and a second after each was seeded (see Verified above); more than one has not yet been seen. The weekly rebalance has not happened either: the first is due at the first depth pass after Monday 21 Dec 2026, 00:00 UTC.
 * **Daily notes.** The note writer is in the repository and is not deployed.
 * **Time from publish to active.** It was 7 seconds in the recorded run and 122 seconds for index 5. The cause of the longer one was not investigated.
 * **The audit against an aggregator for today's tokens.** See the first limit below.
@@ -423,7 +424,7 @@ CoinGecko's terms forbid keeping API data beyond a 24-hour cache. **Depthmark do
 
 Both weight columns are computed from this data: the cap weights from CoinGecko market caps, the sellable weights from GeckoTerminal pool data and from mainnet pool accounts. They are Depthmark's own numbers, and they are also derived from CoinGecko's. Nothing is committed from the rollup to Solana: the program has no commit instruction and only the payer is delegated. Fixtures in this repository keep the real response shapes with invented values.
 
-Two cases on devnet today. Board slots 0.38 to 0.43 hold the last prices of index 9, which was closed at 00:12:57 UTC on 15 Dec 2026. Indices 7 and 8 used the same six slots on 14 Dec. Read at 00:13 UTC on 15 Dec they were about one minute old, held by no index and not retired, and 101 of the page's 150 slots were empty, so nothing will write over them soon. The base prices of indices 2, 3 and 4 date from 09:09 to 09:20 UTC on 14 Dec and turn 24 hours old on 15 Dec, when the first `Roll` is due. That `Roll` has not been observed.
+Two cases on devnet today. Board slots 0.38 to 0.43 hold the last prices of index 9, which was closed at 00:12:57 UTC on 15 Dec 2026. Indices 7 and 8 used the same six slots on 14 Dec. Read at 00:13 UTC on 15 Dec they were about one minute old, held by no index and not retired, and 101 of the page's 150 slots were empty, so nothing will write over them soon. The base prices of indices 2, 3 and 4 were rewritten by their first `Roll` between 09:09:51 and 09:19:51 UTC on 15 Dec 2026, when they turned 24 hours old, so a base price on devnet is at most a day old while the `Roll` keeps running.
 
 So prices and base prices can sit in rollup accounts for longer than 24 hours, and weights derived from CoinGecko data sit on Solana for a week and in its ledger after that. On devnet, with test indices, this is what runs. A public launch needs an agreement with CoinGecko that covers a derived index and its weights on chain, or a second source for what is written on chain, and a sweep that clears the slots of indices that have ended. None of the three exists today.
 
