@@ -44,10 +44,14 @@ The tokens are mainnet tokens. Devnet holds no copies of them: the program store
 Live state, without a browser:
 
 ```sh
-curl -s https://depthmark.ansht.in/api/indices          # the indices, their levels and slugs
-curl -s https://api.ansht.in/depthmark/status           # served ids, slotMs, CoinGecko budget, payer and reporter balances
-curl -s https://depthmark.ansht.in/api/relay            # the relayer, its balance, publishes left today
+curl -s https://depthmark.ansht.in/api/indices
+curl -s https://api.ansht.in/depthmark/status
+curl -s https://depthmark.ansht.in/api/relay
 ```
+
+* `/api/indices` lists the indices, their levels and slugs.
+* `/status` gives the served ids, `slotMs`, the CoinGecko budget, and the payer and reporter balances.
+* `/api/relay` gives the relayer, its balance and the publishes left today.
 
 `lastError` on `/status` holds the service's latest warning, which can be a notice from a depth pass (a feed price and a pool price that disagree, for instance) and not a failure.
 
@@ -254,11 +258,13 @@ Three ways in, shortest first.
 
 **Run the web app on this machine.** Rust (stable), Node 24, pnpm 10 and, for the browser test, Chrome. Clone the two repositories into sibling directories, with the kit at the commit CI tests; the crates depend on rollup-kit by path and the client on its built `dist/`.
 
+`pnpm install` in rollup-kit builds rollup-kit-web's `dist/`.
+
 ```sh
 git clone https://github.com/Ansh-699/longtail-rollup-kit.git rollup-kit
 git -C rollup-kit checkout 653b91a022e0a3da1eba3ff4c58be076f8f50b1f
 git clone https://github.com/Ansh-699/longtail-depthmark.git depthmark
-(cd rollup-kit && pnpm install)           # builds rollup-kit-web's dist/
+(cd rollup-kit && pnpm install)
 cd depthmark && pnpm install
 pnpm typecheck && pnpm test
 ```
@@ -267,43 +273,41 @@ Then the commands under [The fixture demo](#the-fixture-demo-sample-data). That 
 
 **Build and test everything.** Add rustfmt and clippy, and an Agave release that provides `cargo-build-sbf` (`toolchain/runtime.env` has the pins and what was used).
 
+What the commands below do:
+
+* `pnpm run build:program` builds `depthmark.so` and the consumer test program.
+* The `npm i -g` line gets the real delegation program for the rollup tests (or put it at `target/deploy/dlp.so`).
+* `pnpm run snapshot` runs the method on the fixture rule. The `audit` command runs its audit against fixture quotes.
+* `scripts/secret-scan.sh` checks that there is no keypair, key or `.env` file in the tree. The web app's two builds, as CI runs them, are in the next section.
+* The four lines after it run the scripts as dry runs: nothing is sent and no key file is read.
+* `scripts/status.mjs` reads what is deployed from both layers, and only reads.
+* From `mkdir -p target/e2e` on, the commands run one index's whole life on MagicBlock's own validators, on this machine. One local rollup runs at a time: the launcher, `local-rollup.sh`, waits for the lock in arrival order, wants 8.1 GB + 0.17 GB a minute + 0.3 GB free and stops at 0.3 GB. A run is under 2 minutes. The throwaway program key and the upgrade authority (`InitRegistry` takes only that key) stay in the ignored `target/`. `target/deploy` keeps the placeholder build the tests use. The last run is the same with a stranger who funds the old fixed addresses, and the address of each first nonce, before the accounts are made.
+
 ```sh
 export CARGO_INCREMENTAL=0
 export PATH="$HOME/.local/share/solana/install/active_release/bin:$PATH"
-pnpm run build:program                    # depthmark.so and the consumer test program
+pnpm run build:program
 
-# The real delegation program for the rollup tests (or put it at target/deploy/dlp.so)
 npm i -g @magicblock-labs/ephemeral-validator@2.0.3
 
-cargo test -p indexmath                                               # 35
-REQUIRE_REAL_DLP=1 cargo test -p depthmark --features runtime-tests   # 92 on 12 Dec
-cargo test -p depthmarkd                                              # 121 (6 network tests ignored)
-pnpm test && pnpm typecheck                                           # 112
+cargo test -p indexmath
+REQUIRE_REAL_DLP=1 cargo test -p depthmark --features runtime-tests
+cargo test -p depthmarkd
+pnpm test && pnpm typecheck
 
-# The method on the fixture rule, and its audit against fixture quotes
 pnpm run snapshot
 cargo run -p depthmarkd -- audit --rule services/depthmarkd/fixtures/rule.sample.json \
     --fixtures services/depthmarkd/fixtures --quotes services/depthmarkd/fixtures/jupiter-quotes.sample.json --control
 
-# No keypair, key or .env file in the tree (the web app's two builds, as CI runs them, are in the next section)
 bash scripts/secret-scan.sh
 
-# The scripts, as dry runs: nothing is sent and no key file is read
 pnpm run build:client && node scripts/init.mjs && node scripts/devnet-e2e.mjs && node scripts/local-e2e.mjs
 node scripts/set-roles.mjs --reporter 11111111111111111111111111111111
 node scripts/seed-indices.mjs
 node scripts/reclaim.mjs --relayer 11111111111111111111111111111111
 
-# What is deployed, read from both layers (reads only)
 DEPTHMARK_PROGRAM_ID=4n32ENpsAYucUnNH61Gq7Xuac2tde23iZ9f1rUZkcpvb node scripts/status.mjs
 
-# One index's whole life on MagicBlock's own validators, on this machine
-# (one local rollup at a time; the launcher waits for the lock in arrival
-# order, wants 8.1 GB + 0.17 GB a minute + 0.3 GB free and stops at 0.3 GB:
-# exit 73 or 74 means disk, 75 that it gave up waiting, 70 that a validator
-# did not come up; a run is under 2 minutes). The throwaway program key
-# and the upgrade authority (InitRegistry takes only that key) stay in the
-# ignored target/; target/deploy keeps the placeholder build the tests use.
 mkdir -p target/e2e
 solana-keygen new --no-bip39-passphrase --silent -o target/e2e/depthmark-keypair.json
 solana-keygen new --no-bip39-passphrase --silent -o target/e2e/authority.json
@@ -313,11 +317,11 @@ DEPTHMARK_PROGRAM_ID=$ID cargo build-sbf --manifest-path programs/depthmark/Carg
     node scripts/local-e2e.mjs --program "$ID" --authority target/e2e/authority.json --send
 LOCAL_ROLLUP_CRANKER=1 ../rollup-kit/scripts/local-rollup.sh "$ID=target/e2e/depthmark.so@target/e2e/authority.json" -- \
     node scripts/local-e2e.mjs --program "$ID" --authority target/e2e/authority.json --send --require-crank
-# The same with a stranger who funds the old fixed addresses, and the
-# address of each first nonce, before the accounts are made
 LOCAL_ROLLUP_CRANKER=1 ../rollup-kit/scripts/local-rollup.sh "$ID=target/e2e/depthmark.so@target/e2e/authority.json" -- \
     node scripts/local-e2e.mjs --program "$ID" --authority target/e2e/authority.json --send --require-crank --squat
 ```
+
+Expected test counts: 35 for `indexmath`, 92 for `depthmark` on 12 Dec, 121 for `depthmarkd` with 6 network tests ignored, and 112 for `pnpm test`. The launcher's exit codes: 73 or 74 means disk, 75 that it gave up waiting, 70 that a validator did not come up.
 
 With a CoinGecko key (`COINGECKO_API_KEY`, `COINGECKO_PLAN=pro`; never committed): `cargo test -p depthmarkd live -- --ignored --test-threads=1` checks the response shapes, and the live audit is
 
@@ -345,16 +349,18 @@ The web app has two builds. They are kept apart, and only the second is deployed
 
 The fixture demo exists so that the interface can be tested and photographed the same way every time, without a key, a wallet or a network. `frontend.py` refuses to build the hosted site with `NEXT_PUBLIC_DEMO` set, and stops if a captured page carries the label "Sample data".
 
+`depthmarkd demo` answers at `127.0.0.1:8788/api`. `pnpm test:browser` is Playwright with headless Chrome. With `DEPTHMARK_SCREENSHOTS=1` it also writes nine sample images to the ignored `target/screenshots/`.
+
 ```sh
-cargo run -p depthmarkd -- demo &                             # 127.0.0.1:8788/api
+cargo run -p depthmarkd -- demo &
 NEXT_PUBLIC_DEMO=1 NEXT_PUBLIC_API_URL=http://127.0.0.1:8788 pnpm build:app
 bash scripts/check-bundle.sh
 pnpm start:app -p 3100 -H 127.0.0.1 &
 for i in $(seq 600); do curl -fs http://127.0.0.1:8788/api/indices >/dev/null && break; sleep 1; done
 for i in $(seq 30); do curl -fs http://127.0.0.1:3100/ >/dev/null && break; sleep 1; done
 node scripts/smoke-app.mjs --demo --app http://127.0.0.1:3100 --api http://127.0.0.1:8788
-pnpm test:browser                         # Playwright with headless Chrome
-DEPTHMARK_SCREENSHOTS=1 pnpm test:browser # also writes nine sample images to the ignored target/screenshots/
+pnpm test:browser
+DEPTHMARK_SCREENSHOTS=1 pnpm test:browser
 ```
 
 The two loops wait until each server answers. The first `cargo run` compiles `depthmarkd`, so the API's loop allows up to 10 minutes. The app's loop allows 30 seconds.
@@ -470,10 +476,12 @@ Everything in this repository was built between 9 and 14 December 2026. This sub
 
 ## Verification
 
+`scripts/secret-scan.sh` checks that there is no keypair, key or `.env` file in tracked files or the tree. `deploy/cloudflare/verify.mjs` checks the deployed Worker against the live service.
+
 ```sh
-bash scripts/secret-scan.sh          # no keypair, key or .env file in tracked files or the tree
+bash scripts/secret-scan.sh
 pnpm build:app && bash scripts/check-bundle.sh
-node deploy/cloudflare/verify.mjs https://depthmark.ansht.in   # the deployed Worker against the live service
+node deploy/cloudflare/verify.mjs https://depthmark.ansht.in
 ```
 
 `scripts/check-bundle.sh` greps the built app (`.next/static`, what browsers get, and `.next/server`) for the name of every secret (`COINGECKO_API_KEY`, `COINGECKO_PLAN`, `SERVICE_TOKEN`, `PRIVY_APP_SECRET`, `PRIVY_VERIFICATION_KEY`, `RELAYER_KEYPAIR_JSON`, `REPORTER_KEYPAIR_JSON`, `ANTHROPIC_API_KEY`, the `x-cg-*-api-key` headers) and for anything shaped like a key (a `CG-` key, an Anthropic key, a PEM private key, a 64-byte JSON array that is not all zeros), and exits 1 on any hit. On 14 Dec 2026 it found nothing in the fixture build or in the hosted build.
